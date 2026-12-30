@@ -52,6 +52,9 @@ mod v1_disk_log;
 pub mod v5;
 pub mod ws;
 
+/// Callback cancelling all pending delayed wills for one tenant.
+pub type WillDelayCancelTenantFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Shared node state injected into every management endpoint: the rule
 /// engine (mutable via the rules API), session directory, subscription
 /// router, delivery directory (shared with the BrokerLink plane so the
@@ -84,6 +87,9 @@ pub struct TenantSinkGuard<'a> {
 ///    within one tenant without blocking unrelated tenants.
 /// 3. `ApiState::quota_tx_lock` (`std::sync::Mutex<()>`).
 /// 4. Store locks (`ConnectorStore`, `ActionStore`, `NamespaceStore`, etc.).
+///
+/// Cross-fence order: tenant sink lock -> delayed-dispatch gate (code holding
+/// the delayed-dispatch gate must NOT take the sink lock).
 ///
 /// Invariant: never hold any guard from levels 1-4 across `.await` network I/O.
 pub struct ActionSinkLocks {
@@ -154,6 +160,66 @@ impl Default for ActionSinkLocks {
     }
 }
 
+/// Coordinates delayed-message driver batches against tenant deletion.
+///
+/// `claim_lock` orders `tick_due` and delete-epoch capture against the
+/// delete-epoch bump in `purge_tenant`; per-tenant `RwLock` entries hold off
+/// a tenant's purge only while a delivery for that same tenant is in flight,
+/// without blocking other tenants.
+pub struct DelayedDispatchFence {
+    claim_lock: std::sync::Mutex<()>,
+    tenant_gates: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
+}
+
+impl Default for DelayedDispatchFence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DelayedDispatchFence {
+    /// Create an empty delayed-dispatch fence.
+    pub fn new() -> Self {
+        Self {
+            claim_lock: std::sync::Mutex::new(()),
+            tenant_gates: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Guard batch claiming (`tick_due` + epoch snapshot) against epoch bumps.
+    pub fn lock_claim(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.claim_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Return the per-tenant dispatch/purge gate for `tenant`.
+    pub fn tenant_gate(&self, tenant: &str) -> Arc<tokio::sync::RwLock<()>> {
+        let mut gates = self
+            .tenant_gates
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        gates
+            .entry(tenant.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::RwLock::new(())))
+            .clone()
+    }
+
+    /// Drop the cached gate entry for `tenant` when no caller still holds it.
+    pub fn prune_tenant_gate(&self, tenant: &str) {
+        let mut gates = self
+            .tenant_gates
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if gates
+            .get(tenant)
+            .is_some_and(|gate| Arc::strong_count(gate) == 1)
+        {
+            gates.remove(tenant);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ApiState {
     pub engine: Arc<RuleEngine>,
@@ -187,6 +253,12 @@ pub struct ApiState {
             u32,
         )>,
     >,
+    /// Cancels all pending delayed wills for one tenant during tenant deletion.
+    pub will_delay_cancel_tenant: Option<WillDelayCancelTenantFn>,
+    /// Serializes tenant session purge against in-flight CONNECT session binds.
+    pub reconnect_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Fences delayed-message dispatch batches against tenant deletion.
+    pub delayed_dispatch_fence: Arc<DelayedDispatchFence>,
     /// Ban directory for `/api/v1/banned` (W1-01): bounded matcher map
     /// with lazy expiry. Management-plane only; never touched on the
     /// per-message path.
@@ -767,6 +839,9 @@ impl ApiState {
             node_id,
             edge_tx,
             will_delay_tx: None,
+            will_delay_cancel_tenant: None,
+            reconnect_gate: Arc::new(tokio::sync::Mutex::new(())),
+            delayed_dispatch_fence: Arc::new(DelayedDispatchFence::new()),
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms,
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),
@@ -892,6 +967,9 @@ impl ApiState {
             node_id: "indra-node-1".to_string(),
             edge_tx,
             will_delay_tx: None,
+            will_delay_cancel_tenant: None,
+            reconnect_gate: Arc::new(tokio::sync::Mutex::new(())),
+            delayed_dispatch_fence: Arc::new(DelayedDispatchFence::new()),
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms: Arc::new(crate::v5::alarms::AlarmStore::new()),
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),

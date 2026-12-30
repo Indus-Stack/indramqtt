@@ -1452,6 +1452,7 @@ async fn apply_bind_request_inner(
     // Reuse keeps one bind at one count.
     let mut cached_none_tenant: Option<String> = None;
     let mut cached_verified_tenant: Option<String> = None;
+    let mut pre_auth_delete_seq: u64 = 0;
     let mut acquired_slot_user: Option<(String, String)> = None;
     let mut pre_validated_will = None;
     let mut incumbent_session_bind: Option<Arc<broker_session::Session>> = None;
@@ -1489,7 +1490,10 @@ async fn apply_bind_request_inner(
                 Ok(res) => res,
                 Err(reply) => return reply,
             };
-        // Store the render for later steps in this bind.
+        // Capture the global delete sequence before authentication runs so a
+        // principal remapped to another tenant still observes any delete of
+        // the final resolved tenant that ran during authentication.
+        pre_auth_delete_seq = shared.sessions.global_delete_seq();
         cached_none_tenant = Some(tenant_for_ban.clone());
         if shared.bans.is_banned_in_tenant(
             &tenant_for_ban,
@@ -2579,6 +2583,26 @@ async fn apply_bind_request_inner(
             // A queued API-kick Will and this reconnect must observe one
             // ordering: cancellation and the new binding form one step.
             let reconnect_gate = shared.will_delay.reconnect_gate.lock().await;
+            if should_refuse_bind_for_delete(
+                &shared.sessions,
+                &tenant_for_bind,
+                pre_auth_delete_seq,
+            ) {
+                drop(reconnect_gate);
+                let rc = if req.protocol_version == 5 {
+                    0x87u8
+                } else {
+                    5u8
+                };
+                return Some(refusal_for_req(
+                    frame,
+                    &req,
+                    rc,
+                    recv_max,
+                    alias_max,
+                    server_max_pkt,
+                ));
+            }
             will_delay::on_connect_bind(shared, &tenant_for_bind, &req.client_id, req.clean_start)
                 .await;
             let (session, present, expired_swept, stale_conn) =
@@ -4806,6 +4830,8 @@ pub(crate) struct Shared {
     /// and the per-message
     /// payload cap documented in `broker-delayed`.
     delayed: Arc<DelayedScheduler>,
+    /// Fences delayed-message dispatch batches against tenant deletion.
+    delayed_dispatch_fence: Arc<broker_api::DelayedDispatchFence>,
     /// Slow-subscription recorder for F1-03 (T-73): bounded ranked table
     /// shared with the management API so the egress hook and `GET/DELETE
     /// /slow_subscriptions` observe the same records. One Arc clone; the
@@ -5131,6 +5157,7 @@ impl Shared {
             coap_socket: None,
             stream_journal: None,
             delayed,
+            delayed_dispatch_fence: Arc::new(broker_api::DelayedDispatchFence::new()),
             slow_subs: Arc::new(broker_api::v5::slow_subscriptions::SlowSubsStore::new()),
             slow_subs_settings: Arc::new(
                 broker_api::v5::slow_subscriptions::SlowSubsSettingsStore::new(),
@@ -5190,14 +5217,14 @@ impl Shared {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(DELAYED_TICK_MS)).await;
-                let due = shared.delayed.tick_due();
+                let due = claim_due_delayed_batch(&shared);
                 if due.is_empty() {
                     continue;
                 }
                 let mut fired_ids = Vec::with_capacity(due.len());
-                for entry in due {
+                for (entry, claimed_epoch) in due {
                     fired_ids.push(entry.id);
-                    deliver_delayed_entry(&shared, entry).await;
+                    deliver_delayed_entry_fenced(&shared, entry, claimed_epoch).await;
                 }
                 shared.delayed.remove_ids(&fired_ids);
             }
@@ -5293,6 +5320,41 @@ fn spawn_rule_spill_driver(engine: Arc<RuleEngine>) {
 /// the live publish or deliver path.
 /// TODO(parity): the entry was checked at schedule time. Rules can change
 /// before it fires. Does the fire need a second check?
+/// Claim due delayed entries together with each entry's tenant delete epoch.
+/// Holding `claim_lock` across `tick_due` and the epoch read prevents a
+/// concurrent tenant purge from bumping the epoch between claiming an entry
+/// and recording the epoch it was claimed under.
+fn claim_due_delayed_batch(shared: &Shared) -> Vec<(DelayedEntry, u64)> {
+    let _claim_guard = shared.delayed_dispatch_fence.lock_claim();
+    let due = shared.delayed.tick_due();
+    due.into_iter()
+        .map(|entry| {
+            let epoch = shared.sessions.tenant_delete_epoch(&entry.publisher_tenant);
+            (entry, epoch)
+        })
+        .collect()
+}
+
+/// Deliver one claimed delayed entry under its tenant dispatch gate, skipping
+/// it if that tenant has been blocked or deleted since the batch was claimed.
+async fn deliver_delayed_entry_fenced(
+    shared: &Shared,
+    entry: DelayedEntry,
+    claimed_epoch: u64,
+) -> bool {
+    let tenant_gate = shared
+        .delayed_dispatch_fence
+        .tenant_gate(&entry.publisher_tenant);
+    let _dispatch_guard = tenant_gate.read().await;
+    if shared.sessions.is_tenant_blocked(&entry.publisher_tenant)
+        || shared.sessions.tenant_delete_epoch(&entry.publisher_tenant) != claimed_epoch
+    {
+        return false;
+    }
+    deliver_delayed_entry(shared, entry).await;
+    true
+}
+
 async fn deliver_delayed_entry(shared: &Shared, entry: DelayedEntry) {
     let Ok(topic) = Topic::new(entry.topic.clone()) else {
         shared.delayed.note_malformed();
@@ -11654,6 +11716,12 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
     state.will_delay_tx = Some(shared.will_delay.api_sender());
+    let will_delay_store = shared.will_delay.clone();
+    state.will_delay_cancel_tenant = Some(Arc::new(move |tenant: &str| {
+        will_delay_store.cancel_tenant(tenant);
+    }));
+    state.reconnect_gate = shared.will_delay.reconnect_gate.clone();
+    state.delayed_dispatch_fence = shared.delayed_dispatch_fence.clone();
     state.stats = shared.stats.clone();
     // Share the kernel's readiness flag (W1-27) so `GET /status` reports
     // the same atomic the kernel marks ready. One `Arc` clone, one load
@@ -13001,3 +13069,168 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn delayed_batch_entry_skipped_when_tenant_deleted_after_claim() {
+    let shared = Shared::new();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let keep_entry = DelayedEntry {
+        id: 1,
+        deliver_at_ms: now_ms.saturating_sub(100),
+        publish_at_ms: now_ms.saturating_sub(200),
+        topic: "keep/topic".to_string(),
+        qos: 0,
+        retain: true,
+        payload: b"keep".to_vec(),
+        publisher: Some("pub-keep".to_string()),
+        username: None,
+        publisher_tenant: "ns-keep".to_string(),
+        v5_format: 0,
+        v5_expiry: None,
+        v5_users: Vec::new(),
+    };
+    let del_entry = DelayedEntry {
+        id: 2,
+        deliver_at_ms: now_ms.saturating_sub(100),
+        publish_at_ms: now_ms.saturating_sub(200),
+        topic: "del/topic".to_string(),
+        qos: 0,
+        retain: true,
+        payload: b"del".to_vec(),
+        publisher: Some("pub-del".to_string()),
+        username: None,
+        publisher_tenant: "ns-del".to_string(),
+        v5_format: 0,
+        v5_expiry: None,
+        v5_users: Vec::new(),
+    };
+    shared
+        .delayed
+        .persist_and_schedule(keep_entry, 0)
+        .expect("schedule ns-keep");
+    shared
+        .delayed
+        .persist_and_schedule(del_entry, 0)
+        .expect("schedule ns-del");
+
+    // Simulate spawn_delayed_driver claiming both entries into a local batch.
+    let batch = claim_due_delayed_batch(&shared);
+    assert_eq!(
+        batch.len(),
+        2,
+        "both due entries should be claimed in one batch"
+    );
+    let mut iter = batch.into_iter();
+    let first = iter.next().expect("first entry");
+    let second = iter.next().expect("second entry");
+    let ((keep_entry, keep_epoch), (del_entry, del_epoch)) =
+        if first.0.publisher_tenant == "ns-keep" {
+            (first, second)
+        } else {
+            (second, first)
+        };
+
+    // Pause before finishing the earlier batch delivery (ns-keep) while another
+    // tenant in the same already-claimed batch (ns-del) is deleted concurrently.
+    let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+    let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+    let shared_first = shared.clone();
+    let first_task = tokio::spawn(async move {
+        let _ = paused_tx.send(());
+        let _ = resume_rx.await;
+        deliver_delayed_entry_fenced(&shared_first, keep_entry, keep_epoch).await
+    });
+
+    paused_rx.await.expect("first delivery paused");
+
+    // Delete ns-del while ns-keep's batch entry is paused.
+    {
+        let del_gate = shared.delayed_dispatch_fence.tenant_gate("ns-del");
+        let _del_guard = del_gate.write().await;
+        shared
+            .delayed
+            .remove_by_tenant_durable("ns-del")
+            .expect("durable delayed purge succeeds");
+        {
+            let _claim = shared.delayed_dispatch_fence.lock_claim();
+            shared.sessions.bump_tenant_delete_epoch("ns-del");
+        }
+    }
+
+    // Resume earlier batch delivery and then attempt the already-claimed ns-del entry.
+    let _ = resume_tx.send(());
+    let keep_delivered = first_task.await.expect("first task joined");
+    assert!(keep_delivered, "surviving tenant entry must deliver");
+
+    let del_delivered = deliver_delayed_entry_fenced(&shared, del_entry, del_epoch).await;
+    assert!(!del_delivered, "deleted tenant entry must be skipped");
+    assert_eq!(
+        shared.delayed.delivered_count(),
+        1,
+        "only surviving tenant entry should increment delivered count"
+    );
+
+    let keep_topic = Topic::new("keep/topic".to_string()).expect("keep topic");
+    let keep_retained = shared
+        .retained
+        .get_retained_in_tenant(&keep_topic, "ns-keep")
+        .await
+        .expect("query keep retained");
+    assert!(
+        keep_retained.is_some(),
+        "surviving tenant retained message must exist"
+    );
+
+    let del_topic = Topic::new("del/topic".to_string()).expect("del topic");
+    let del_retained = shared
+        .retained
+        .get_retained_in_tenant(&del_topic, "ns-del")
+        .await
+        .expect("query del retained");
+    assert!(
+        del_retained.is_none(),
+        "deleted tenant must receive zero retained messages"
+    );
+}
+
+/// Return true when a post-auth bind for `tenant` must be refused because
+/// `tenant` is currently blocked or was purged after `pre_auth_delete_seq`.
+fn should_refuse_bind_for_delete(
+    sessions: &SessionManager,
+    tenant: &str,
+    pre_auth_delete_seq: u64,
+) -> bool {
+    sessions.is_tenant_blocked(tenant)
+        || sessions.tenant_last_delete_seq(tenant) > pre_auth_delete_seq
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn bind_refused_when_remapped_tenant_deleted_during_auth() {
+    let shared = Shared::new();
+
+    // Pre-auth resolves to "default"; capture global delete seq before auth.
+    let pre_auth_tenant = "default";
+    let pre_auth_delete_seq = shared.sessions.global_delete_seq();
+
+    // Simulate auth remapping the verified principal to "tenant-b" while
+    // "tenant-b" is purged concurrently before bind acquires reconnect_gate.
+    let _removed = shared.sessions.remove_all_in_tenant("tenant-b");
+    let final_tenant = "tenant-b";
+    assert_ne!(pre_auth_tenant, final_tenant);
+    assert!(
+        should_refuse_bind_for_delete(&shared.sessions, final_tenant, pre_auth_delete_seq),
+        "bind remapped to a tenant deleted after pre_auth_delete_seq must be refused"
+    );
+
+    // A tenant not deleted during auth remains allowed.
+    assert!(
+        !should_refuse_bind_for_delete(&shared.sessions, "tenant-c", pre_auth_delete_seq),
+        "bind for an untouched tenant must remain allowed"
+    );
+}

@@ -822,14 +822,41 @@ pub async fn delete_ns(State(state): State<ApiState>, Path(ns): Path<String>) ->
     if validate_ns_id(&ns).is_err() {
         return ApiError::BadRequest(format!("field `ns` {ns:?} is not valid")).into_response();
     }
-    kick_all_in_tenant(&state, &ns);
-    if let Err(message) = remove_tenant_credentials(&state, &ns) {
-        return ApiError::InternalError(message).into_response();
-    }
-    if let Err(message) = purge_tenant(&state, &ns).await {
+    if let Err(message) = delete_one_tenant(&state, &ns).await {
         return ApiError::InternalError(message).into_response();
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+struct TenantBlockGuard<'a> {
+    sessions: &'a broker_session::SessionManager,
+    tenant: &'a str,
+}
+
+impl<'a> TenantBlockGuard<'a> {
+    fn new(sessions: &'a broker_session::SessionManager, tenant: &'a str) -> Self {
+        sessions.block_tenant(tenant);
+        Self { sessions, tenant }
+    }
+}
+
+impl Drop for TenantBlockGuard<'_> {
+    fn drop(&mut self) {
+        self.sessions.unblock_tenant(self.tenant);
+    }
+}
+
+/// Delete one tenant in strict order:
+/// 1. Block new connections and remove tenant credentials.
+/// 2. Disconnect all connected clients (clearing any armed wills).
+/// 3. Remove delayed wills, delayed messages, all sessions (in-memory and
+///    on-disk) and their router subscriptions, then purge all remaining
+///    tenant stores.
+async fn delete_one_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
+    let _block_guard = TenantBlockGuard::new(&state.sessions, tenant);
+    remove_tenant_credentials(state, tenant)?;
+    kick_all_in_tenant(state, tenant);
+    purge_tenant(state, tenant).await
 }
 
 /// Applies the stored retained cap of every managed namespace to the
@@ -913,6 +940,30 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
         .bans
         .clear_tenant(tenant)
         .map_err(|error| format!("cannot drop bans of tenant {tenant:?}: {error}"))?;
+    if let Some(cancel) = state.will_delay_cancel_tenant.as_ref() {
+        cancel(tenant);
+    }
+    let delayed_tenant_gate = state.delayed_dispatch_fence.tenant_gate(tenant);
+    let _delayed_dispatch_guard = delayed_tenant_gate.write().await;
+    state
+        .delayed
+        .remove_by_tenant_durable(tenant)
+        .map_err(|error| format!("cannot purge delayed messages for tenant {tenant:?}: {error}"))?;
+    {
+        let _claim_guard = state.delayed_dispatch_fence.lock_claim();
+        state.sessions.bump_tenant_delete_epoch(tenant);
+    }
+    let removed_sessions = {
+        let _reconnect_gate = state.reconnect_gate.lock().await;
+        state.sessions.remove_all_in_tenant(tenant)
+    };
+    for (client_id, filters) in removed_sessions {
+        for filter in filters {
+            state
+                .router
+                .unsubscribe_in_tenant(&filter, &client_id, tenant);
+        }
+    }
     state
         .retained
         .clear_tenant(tenant)
@@ -927,6 +978,9 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
         state.metrics.remove_tenant_counters(tenant);
         state.namespaces.remove(tenant)?;
     }
+    drop(_delayed_dispatch_guard);
+    drop(delayed_tenant_gate);
+    state.delayed_dispatch_fence.prune_tenant_gate(tenant);
     drop(sink_guard);
     state.action_sink_locks.prune_tenant(tenant);
     Ok(())
@@ -938,6 +992,7 @@ fn kick_all_in_tenant(state: &ApiState, tenant: &str) {
         let Some(session) = state.sessions.get_in_tenant(tenant, &client_id) else {
             continue;
         };
+        let _ = session.take_last_will();
         let conn_id = *session.conn_id.read();
         let Some(conn_id) = conn_id else {
             continue;
@@ -959,9 +1014,14 @@ fn kick_all_in_tenant(state: &ApiState, tenant: &str) {
             }
         }
         state.conns.unregister(conn_id);
-        state
+        let swept = state
             .sessions
             .unbind_connection_in_tenant(tenant, &client_id, conn_id);
+        for filter in swept {
+            state
+                .router
+                .unsubscribe_in_tenant(&filter, &client_id, tenant);
+        }
     }
 }
 
@@ -1347,11 +1407,7 @@ pub async fn bulk_delete_ns(State(state): State<ApiState>, body: bytes::Bytes) -
         if is_default_ns(ns) || validate_ns_id(ns).is_err() {
             continue;
         }
-        kick_all_in_tenant(&state, ns);
-        if let Err(message) = remove_tenant_credentials(&state, ns) {
-            return ApiError::InternalError(message).into_response();
-        }
-        if let Err(message) = purge_tenant(&state, ns).await {
+        if let Err(message) = delete_one_tenant(&state, ns).await {
             return ApiError::InternalError(message).into_response();
         }
     }
@@ -2973,6 +3029,300 @@ mod mt_tests {
         );
         assert!(state.tenant_quotas.get_entry_snapshot("t-drop").is_none());
         assert!(state.tenant_quotas.get_entry_snapshot("t-strip").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn kick_all_and_delete_remove_router_entries_for_ephemeral_sessions() {
+        let (server, state) = TestServer::start().await;
+        let admin = admin_token(&state.inner);
+
+        let filter = broker_protocol::TopicFilter::new("t/#").expect("valid filter");
+        let topic = broker_protocol::Topic::new("t/alpha").expect("valid topic");
+
+        // Test POST /api/v1/mt/ns/{ns}/kick_all_clients with session_expiry = 0.
+        state
+            .inner
+            .namespaces
+            .create("kick-ns")
+            .expect("create kick-ns");
+        let (sess_k, _, _, _) = state.inner.sessions.connect_bind_v5_in_tenant_with_acls(
+            "kick-ns",
+            "ephem-kick",
+            true,
+            None,
+            5,
+            0,
+            65535,
+            0,
+            Some(broker_session::ConnectBindMeta {
+                conn_id: 101,
+                username: None,
+                verified_username: None,
+                is_superuser: false,
+                peerhost: None,
+                keepalive_secs: 60,
+                client_alias_max: 0,
+                will: None,
+            }),
+            None,
+        );
+        sess_k.subscriptions.write().insert(
+            filter.clone(),
+            broker_session::SubscriptionOptions::new(broker_protocol::QoS::AtMostOnce, 0, 0, 0),
+        );
+        state.inner.router.subscribe(
+            &filter,
+            broker_router::Subscription::new_in_tenant(
+                "ephem-kick",
+                101,
+                broker_protocol::QoS::AtMostOnce,
+                "kick-ns",
+            ),
+        );
+        assert_eq!(
+            state
+                .inner
+                .router
+                .matches_in_tenant(&topic, "kick-ns")
+                .len(),
+            1
+        );
+
+        let (status, _) = server
+            .send(
+                "POST",
+                "/api/v1/mt/ns/kick-ns/kick_all_clients",
+                Some(serde_json::json!({})),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 202);
+        assert!(
+            state
+                .inner
+                .router
+                .matches_in_tenant(&topic, "kick-ns")
+                .is_empty(),
+            "kick_all_clients must remove router entries for session_expiry = 0 clients"
+        );
+
+        // Test DELETE /api/v1/mt/ns/{ns} with session_expiry = 0.
+        state
+            .inner
+            .namespaces
+            .create("del-ns")
+            .expect("create del-ns");
+        let (sess_d, _, _, _) = state.inner.sessions.connect_bind_v5_in_tenant_with_acls(
+            "del-ns",
+            "ephem-del",
+            true,
+            None,
+            5,
+            0,
+            65535,
+            0,
+            Some(broker_session::ConnectBindMeta {
+                conn_id: 102,
+                username: None,
+                verified_username: None,
+                is_superuser: false,
+                peerhost: None,
+                keepalive_secs: 60,
+                client_alias_max: 0,
+                will: None,
+            }),
+            None,
+        );
+        sess_d.subscriptions.write().insert(
+            filter.clone(),
+            broker_session::SubscriptionOptions::new(broker_protocol::QoS::AtMostOnce, 0, 0, 0),
+        );
+        state.inner.router.subscribe(
+            &filter,
+            broker_router::Subscription::new_in_tenant(
+                "ephem-del",
+                102,
+                broker_protocol::QoS::AtMostOnce,
+                "del-ns",
+            ),
+        );
+        assert_eq!(
+            state.inner.router.matches_in_tenant(&topic, "del-ns").len(),
+            1
+        );
+
+        let (status, _) = server
+            .send("DELETE", "/api/v1/mt/ns/del-ns", None, Some(&admin))
+            .await;
+        assert_eq!(status, 204);
+        assert!(
+            state
+                .inner
+                .router
+                .matches_in_tenant(&topic, "del-ns")
+                .is_empty(),
+            "tenant delete must remove router entries for session_expiry = 0 clients"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_bumps_epoch_and_serializes_with_reconnect_gate() {
+        let (server, state) = TestServer::start().await;
+        let admin = admin_token(&state.inner);
+
+        state
+            .inner
+            .namespaces
+            .create("ns-race")
+            .expect("create ns-race");
+        let pre_auth_epoch = state.inner.sessions.tenant_delete_epoch("ns-race");
+        assert_eq!(pre_auth_epoch, 0);
+
+        // Hold reconnect_gate to simulate an in-flight bind check.
+        let gate = state.inner.reconnect_gate.clone().lock_owned().await;
+        let (del_tx, del_rx) = tokio::sync::oneshot::channel();
+        let del_state = state.inner.clone();
+        tokio::spawn(async move {
+            let res = delete_one_tenant(&del_state, "ns-race").await;
+            let _ = del_tx.send(res);
+        });
+
+        // Wait briefly for delete_one_tenant to enter TenantBlockGuard and wait on reconnect_gate.
+        let mut blocked = false;
+        for _ in 0..50 {
+            if state.inner.sessions.is_tenant_blocked("ns-race") {
+                blocked = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            blocked,
+            "delete_one_tenant must block the tenant before purging sessions"
+        );
+        // Release the gate so purge_tenant can finish.
+        drop(gate);
+        del_rx
+            .await
+            .expect("delete task completed")
+            .expect("delete_one_tenant succeeded");
+
+        // Epoch must advance and remain different from pre_auth_epoch even after recreate.
+        assert!(!state.inner.sessions.is_tenant_blocked("ns-race"));
+        let post_delete_epoch = state.inner.sessions.tenant_delete_epoch("ns-race");
+        assert!(
+            post_delete_epoch > pre_auth_epoch,
+            "tenant deletion must advance delete epoch"
+        );
+        let (status, _) = server
+            .send(
+                "POST",
+                "/api/v1/mt/ns/ns-race",
+                Some(serde_json::json!({})),
+                Some(&admin),
+            )
+            .await;
+        assert_eq!(status, 204);
+        assert_ne!(
+            state.inner.sessions.tenant_delete_epoch("ns-race"),
+            pre_auth_epoch,
+            "recreating a deleted tenant must not reset the delete epoch"
+        );
+        assert!(
+            state
+                .inner
+                .sessions
+                .get_in_tenant("ns-race", "race-dev")
+                .is_none(),
+            "zero sessions must remain for the deleted tenant"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_ns_returns_500_when_delayed_purge_fails_and_retry_persists() {
+        let (server, state) = TestServer::start().await;
+        let admin = admin_token(&state.inner);
+
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-mt-delayed-purge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        state.inner.delayed.set_persist_dir(&dir);
+
+        state.inner.namespaces.create("ns-a").expect("create ns-a");
+        state.inner.namespaces.create("ns-b").expect("create ns-b");
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let mk_entry = |id: u64, tenant: &str, topic: &str| broker_delayed::DelayedEntry {
+            id,
+            deliver_at_ms: now + 60_000,
+            publish_at_ms: now,
+            topic: topic.to_string(),
+            qos: 0,
+            retain: false,
+            payload: b"hello".to_vec(),
+            publisher: Some("pub-1".to_string()),
+            username: None,
+            publisher_tenant: tenant.to_string(),
+            v5_format: 0,
+            v5_expiry: None,
+            v5_users: Vec::new(),
+        };
+        state
+            .inner
+            .delayed
+            .persist_and_schedule(mk_entry(1, "ns-a", "a/delayed"), 60)
+            .expect("schedule ns-a");
+        state
+            .inner
+            .delayed
+            .persist_and_schedule(mk_entry(2, "ns-b", "b/delayed"), 60)
+            .expect("schedule ns-b");
+
+        // Move delayed.jsonl aside and place a directory at its path so the first DELETE fails with I/O error.
+        let file_path = dir.join(broker_delayed::DELAYED_FILE_NAME);
+        let backup_path = dir.join("delayed.jsonl.bak");
+        std::fs::rename(&file_path, &backup_path).expect("backup delayed.jsonl");
+        std::fs::create_dir(&file_path).expect("replace delayed.jsonl with dir");
+
+        let (status, _) = server
+            .send("DELETE", "/api/v1/mt/ns/ns-a", None, Some(&admin))
+            .await;
+        assert_eq!(status, 500, "failed delayed purge must return 500");
+        assert!(
+            state.inner.namespaces.get("ns-a").is_some(),
+            "tenant must remain registered when delayed purge fails"
+        );
+
+        // Restore delayed.jsonl and retry DELETE.
+        std::fs::remove_dir(&file_path).expect("remove fake dir");
+        std::fs::rename(&backup_path, &file_path).expect("restore delayed.jsonl");
+
+        let (status, _) = server
+            .send("DELETE", "/api/v1/mt/ns/ns-a", None, Some(&admin))
+            .await;
+        assert_eq!(status, 204, "retry DELETE must succeed with 204");
+
+        // Restart check: only tenant B's delayed entry survives reload.
+        let reloaded = broker_delayed::DelayedScheduler::new();
+        reloaded.set_persist_dir(&dir);
+        let (loaded, _torn, _expired) = reloaded.load();
+        assert_eq!(loaded, 1);
+        let snap = reloaded.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].publisher_tenant, "ns-b");
+        assert_eq!(snap[0].topic, "b/delayed");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

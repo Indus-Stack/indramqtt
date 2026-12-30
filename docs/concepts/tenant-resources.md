@@ -49,7 +49,7 @@ The internal `"default"` tenant represents global resources. In `/api/v1` JSON r
 
 ## Lifecycle and persistence
 
-- `DELETE /api/v1/mt/ns/{tenant}` purges all rules, actions, connectors, `tenant_kv` entries, and per-tenant data counters for that tenant so a recreated tenant starts at zero.
+- `DELETE /api/v1/mt/ns/{tenant}` purges rules, actions, connectors, `tenant_kv` entries, stored sessions, subscriptions, queued messages, delayed messages, delayed wills, and per-tenant counters. A recreated tenant starts empty.
 - `POST /api/v1/mt/bulk_export_ns_configs` exports each tenant's connectors, actions, and rules.
 - `POST /api/v1/mt/bulk_import_ns_configs` imports connectors, actions, and rules in dependency order.
 
