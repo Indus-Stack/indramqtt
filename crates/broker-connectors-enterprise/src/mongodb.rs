@@ -2485,8 +2485,13 @@ mod tests {
             socket.write_all(&resp).await.unwrap();
         });
 
-        let endpoint = MongoEndpoint::parse(&format!("mongodb://{addr}/telemetry")).unwrap();
-        let client = WireClient::new(endpoint, Duration::from_secs(2));
+        let endpoint = parse_connection_string(&format!("mongodb://{addr}/telemetry")).unwrap();
+        let client = NativeMongoDbTransport {
+            endpoint,
+            stream: tokio::sync::Mutex::new(None),
+            request_id: AtomicU32::new(1),
+            timeout: Duration::from_secs(2),
+        };
         client
             .connect()
             .await

@@ -483,7 +483,7 @@ fn peek_parenthesized_row_keyword(b: &[u8]) -> bool {
         || word.eq_ignore_ascii_case(b"fetch")
 }
 
-/// Placeholder dialect used when compiling EMQX `${field}` SQL templates.
+/// Placeholder dialect used when compiling `${field}` SQL templates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlPlaceholderStyle {
     Dollar,
@@ -492,7 +492,7 @@ pub enum SqlPlaceholderStyle {
     Colon,
 }
 
-/// Typed SQL bind value compiled from an EMQX `${field}` placeholder.
+/// Typed SQL bind value compiled from a `${field}` placeholder.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SqlParam {
     Null,
@@ -661,14 +661,14 @@ impl tokio_postgres::types::ToSql for SqlParam {
     }
 }
 
-/// Compiled EMQX SQL template and its ordered placeholder names.
+/// Compiled SQL template and its ordered placeholder names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledTemplateSql {
     pub sql: String,
     pub params: Vec<String>,
 }
 
-/// Compile EMQX `${field}` SQL placeholders into positional `$1..$N` (PostgreSQL)
+/// Compile `${field}` SQL placeholders into positional `$1..$N` (PostgreSQL)
 /// or `?` (MySQL) bind markers.
 ///
 /// Standalone single-quoted placeholders like `'${note}'` are also replaced as a
@@ -824,7 +824,7 @@ pub fn compile_template_sql(template: &str, style: SqlPlaceholderStyle) -> Compi
     CompiledTemplateSql { sql: out, params }
 }
 
-/// Resolve ordered EMQX placeholder names against transport metadata,
+/// Resolve ordered placeholder names against transport metadata,
 /// the rule-projected row JSON, and the preserved raw ingress payload.
 /// Missing or JSON `null` values map to [`SqlParam::Null`].
 pub fn resolve_sql_params(
@@ -2852,7 +2852,7 @@ mod tests {
     }
 
     #[test]
-    fn cn03_emqx_sql_compiles_to_parameterized_dollar_binds() {
+    fn cn03_sql_template_compiles_to_parameterized_dollar_binds() {
         let compiled = compile_template_sql(
             "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (${clientid}, ${temp}, '${note}', ${missing}) -- ${ignored}",
             SqlPlaceholderStyle::Dollar,
@@ -2875,7 +2875,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cn03_emqx_sink_binds_float_sqli_and_null() {
+    async fn cn03_sink_binds_float_sqli_and_null() {
         let mut config = test_config();
         config.batch_size = 1;
         config.batch_timeout_ms = 0;

@@ -2656,7 +2656,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cn17_emqx_sql_compiles_to_colon_binds_and_sends() {
+    async fn cn17_sql_template_compiles_to_colon_binds_and_sends() {
         let sql =
             "INSERT INTO t_mqtt_msg(clientid, topic, temp, payload) VALUES (${clientid}, ${topic}, ${temp}, ${payload})";
         assert!(validate_oracle_action_sql(sql).is_ok());

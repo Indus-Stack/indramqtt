@@ -208,7 +208,7 @@ fn escape_clickhouse_string(s: &str) -> String {
     out
 }
 
-/// Render an EMQX ClickHouse SQL template preserving numeric JSON types
+/// Render a ClickHouse SQL template preserving numeric JSON types
 /// (`20.5` stays `20.5`, never coerced to `0`), escaping strings safely,
 /// resolving `${payload}` to the preserved raw payload, and emitting `NULL`
 /// for missing or null optional fields.
@@ -404,7 +404,7 @@ impl HttpClickHouseTransport {
         })
     }
 
-    /// Configure an optional action-level EMQX SQL template (e.g.
+    /// Configure an optional action-level SQL template (e.g.
     /// `INSERT INTO telemetry(clientid, temp, note) VALUES (${clientid}, ${temp}, ${note})`).
     pub fn with_sql_template(mut self, sql: impl Into<String>) -> Self {
         let s = sql.into();

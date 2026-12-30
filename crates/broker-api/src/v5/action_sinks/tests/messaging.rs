@@ -1439,9 +1439,7 @@ fn cn10_rabbitmq_accepts_separate_and_combined_port() {
         "username": "u",
         "password": "p"
     });
-    let err = rabbitmq_sink_config(&rec, &bad_port)
-        .err()
-        .expect("port 0 must fail");
+    let err = rabbitmq_sink_config(&rec, &bad_port).expect_err("port 0 must fail");
     assert!(err.contains("port"), "{err}");
 }
 

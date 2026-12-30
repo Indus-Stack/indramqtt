@@ -1456,7 +1456,7 @@ mod tests {
     }
 
     #[test]
-    fn cn14_emqx_sql_validation_and_3s_connect_timeout() {
+    fn cn14_sql_template_validation_and_3s_connect_timeout() {
         let mut cfg = test_config();
         cfg.sql_template =
             "INSERT INTO telemetry(clientid, topic, temp, payload) VALUES (${clientid}, ${topic}, ${temp}, ${payload})"

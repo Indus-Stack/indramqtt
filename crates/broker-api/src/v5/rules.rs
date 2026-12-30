@@ -8869,21 +8869,56 @@ pub(crate) async fn update_connector_scoped(
     (StatusCode::OK, Json(body)).into_response()
 }
 
+fn connector_scope_matches(
+    state: &ApiState,
+    stored: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> bool {
+    let stored_id = super::connectors::connector_id_of(stored);
+    let stored_tenant = state.connectors.tenant_of(stored_id);
+    if let Some((expected_tenant, expected_gen)) = expected_scope {
+        let same_tenant = broker_config::canonical_rule_tenant(&stored_tenant)
+            == broker_config::canonical_rule_tenant(expected_tenant);
+        let same_gen = state.connectors.generation_of(stored_id) == Some(expected_gen);
+        if !same_tenant || !same_gen {
+            return false;
+        }
+    }
+    (caller_tenant.is_none() && ns_param.is_none())
+        || super::connectors::tenant_visible(&stored_tenant, caller_tenant, ns_param)
+}
+
 pub async fn delete_connector(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     caller_tenant: Option<&str>,
     ns_param: Option<&str>,
 ) -> Response {
-    let lock_tenant = state
-        .connectors
-        .get(&id)
-        .map(|doc| {
-            state
-                .connectors
-                .tenant_of(super::connectors::connector_id_of(&doc))
-        })
-        .unwrap_or_else(|| caller_tenant.or(ns_param).unwrap_or("default").to_string());
+    delete_connector_scoped(state, id, caller_tenant, ns_param, None).await
+}
+
+pub(crate) async fn delete_connector_scoped(
+    state: ApiState,
+    id: String,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(&id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| caller_tenant.or(ns_param).unwrap_or("default").to_string())
+    };
     let _sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // The path id accepts the bare id or the `{type}:{name}` key. No
     // fuzzy matching: any other form is 404. Read (C07-04) and replace
@@ -8891,6 +8926,9 @@ pub async fn delete_connector(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    if !connector_scope_matches(&state, &stored, caller_tenant, ns_param, expected_scope) {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     let bare = connector_bare_name(&stored);
     // Reference guard: a connector still referenced by a rule forward or
     // by an action's stored `connector` field cannot be dropped while the
@@ -9038,15 +9076,30 @@ pub async fn set_connector_enabled(
     State(state): State<ApiState>,
     Path((id, enable_raw)): Path<(String, String)>,
 ) -> Response {
-    let lock_tenant = state
-        .connectors
-        .get(&id)
-        .map(|doc| {
-            state
-                .connectors
-                .tenant_of(super::connectors::connector_id_of(&doc))
-        })
-        .unwrap_or_else(|| "default".to_string());
+    set_connector_enabled_scoped(state, id, enable_raw, None, None, None).await
+}
+
+pub(crate) async fn set_connector_enabled_scoped(
+    state: ApiState,
+    id: String,
+    enable_raw: String,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(&id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| "default".to_string())
+    };
     let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // The path id accepts the bare id or the `{type}:{name}` key.
     // Existence before validation: an unknown id is 404 and persists
@@ -9054,6 +9107,9 @@ pub async fn set_connector_enabled(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    if !connector_scope_matches(&state, &stored, caller_tenant, ns_param, expected_scope) {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     let bare = connector_bare_name(&stored);
     let enable = match enable_raw.trim().to_ascii_lowercase().as_str() {
         "true" => true,
@@ -9152,7 +9208,7 @@ pub async fn run_connector_operation(
     State(state): State<ApiState>,
     Path((id, operation)): Path<(String, String)>,
 ) -> Response {
-    apply_connector_operation(&state, &id, &operation).await
+    apply_connector_operation_scoped(&state, &id, &operation, None, None, None).await
 }
 
 /// `POST /api/v1/nodes/:node/connectors/:id/:operation`: run one named
@@ -9164,7 +9220,7 @@ pub async fn run_connector_operation(
 /// [`ApiState::node_id`] (falling back to the [`local_node_name`] name
 /// the v5 rows render today); an unknown name returns the helper's 404
 /// `NOT_FOUND` shape naming the node and touches no other state. A known
-/// node dispatches to the same [`apply_connector_operation`] path as the
+/// node dispatches to the same [`apply_connector_operation_scoped`] path as the
 /// global `POST /connectors/:id/:operation` route (W3-20), so the reported
 /// state, the 404 for an unknown id, and the rejection of an unknown
 /// operation are identical on both routes.
@@ -9197,6 +9253,18 @@ pub async fn run_node_connector_operation(
     State(state): State<ApiState>,
     Path((node, id, operation)): Path<(String, String, String)>,
 ) -> Response {
+    run_node_connector_operation_scoped(state, node, id, operation, None, None, None).await
+}
+
+pub(crate) async fn run_node_connector_operation_scoped(
+    state: ApiState,
+    node: String,
+    id: String,
+    operation: String,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
     if let Err(err) = resolve_node(&state.node_id, &node) {
         if resolve_node(local_node_name(), &node).is_err() {
             // Reuse the helper's error so the unknown-node shape stays exactly
@@ -9204,7 +9272,15 @@ pub async fn run_node_connector_operation(
             return err.into_response();
         }
     }
-    apply_connector_operation(&state, &id, &operation).await
+    apply_connector_operation_scoped(
+        &state,
+        &id,
+        &operation,
+        caller_tenant,
+        ns_param,
+        expected_scope,
+    )
+    .await
 }
 
 /// Shared dispatch behind the connector operation route: existence check
@@ -9215,16 +9291,27 @@ pub async fn run_node_connector_operation(
 /// connector sink so the next read reports the fresh connection test.
 /// Management-plane only; see the caller for the
 /// locking and fire-path notes.
-async fn apply_connector_operation(state: &ApiState, id: &str, operation: &str) -> Response {
-    let lock_tenant = state
-        .connectors
-        .get(id)
-        .map(|doc| {
-            state
-                .connectors
-                .tenant_of(super::connectors::connector_id_of(&doc))
-        })
-        .unwrap_or_else(|| "default".to_string());
+pub(crate) async fn apply_connector_operation_scoped(
+    state: &ApiState,
+    id: &str,
+    operation: &str,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| "default".to_string())
+    };
     let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // The path id accepts the bare id or the `{type}:{name}` key.
     // Existence before validation: an unknown id is 404 and persists
@@ -9232,6 +9319,9 @@ async fn apply_connector_operation(state: &ApiState, id: &str, operation: &str) 
     let Some(stored) = state.connectors.get(id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    if !connector_scope_matches(state, &stored, caller_tenant, ns_param, expected_scope) {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     let bare = connector_bare_name(&stored);
     let enable = match operation {
         "start" | "restart" => true,
@@ -9285,7 +9375,11 @@ async fn apply_connector_operation(state: &ApiState, id: &str, operation: &str) 
                 tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
                 Ok(Ok(()))
             )
-        } else if let Some(doc) = state.connectors.get(&bare) {
+        } else if let Some(doc) =
+            state
+                .connectors
+                .get_if_generation(&bare, &op_tenant, expected_gen)
+        {
             let ssrf = state.rule_engine_config.get().ssrf;
             matches!(
                 tokio::time::timeout(
