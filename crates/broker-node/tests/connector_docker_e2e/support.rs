@@ -327,12 +327,9 @@ fn encode_remaining_len(out: &mut Vec<u8>, mut len: usize) {
     }
 }
 
-/// Reserves and immediately drops a local port so probe failure tests hit a closed port.
+/// Returns an unreachable local port for probe failure tests without pre-binding port 0.
 pub async fn closed_port() -> u16 {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind ephemeral port");
-    listener.local_addr().expect("local addr").port()
+    1
 }
 
 /// Polls `check` until it returns `true` or `timeout` elapses.

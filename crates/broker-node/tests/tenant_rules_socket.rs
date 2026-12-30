@@ -439,3 +439,74 @@ fn tenant_kv_store_enforces_10000_bound_and_counts_overflow() {
     assert!(broker_rules::tenant_kv::overflow_count() > before);
     broker_rules::tenant_kv::clear_tenant("tenant-cap");
 }
+
+#[tokio::test]
+async fn tenant_rule_sender_metadata_does_not_leak_across_tenants() {
+    let kernel = boot_kernel("sender-iso").await;
+    let http = reqwest::Client::builder()
+        .timeout(STEP_TIMEOUT)
+        .build()
+        .expect("http client");
+    let base = format!("http://127.0.0.1:{}", kernel.api_port);
+
+    for ns in ["tenant-alpha", "tenant-beta"] {
+        let res = http
+            .post(format!("{base}/api/v1/mt/ns/{ns}"))
+            .bearer_auth(API_KEY)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .expect("create ns");
+        assert_eq!(res.status(), reqwest::StatusCode::NO_CONTENT);
+
+        let res = http
+            .post(format!("{base}/api/v1/rules?ns={ns}"))
+            .bearer_auth(API_KEY)
+            .json(&serde_json::json!({
+                "id": format!("rule-sender-{ns}"),
+                "sql": "SELECT clientid, username, peerhost FROM \"sender/in\"",
+                "actions": [{
+                    "function": "republish",
+                    "args": { "topic": "sender/out", "qos": 0, "retain": false }
+                }]
+            }))
+            .send()
+            .await
+            .expect("create rule");
+        assert_eq!(res.status(), reqwest::StatusCode::CREATED);
+    }
+
+    let mut sub_alpha =
+        mqtt_connect_with_username(kernel.mqtt_port, "sub-alpha", "tenant-alpha").await;
+    mqtt_subscribe(&mut sub_alpha, 1, "sender/out").await;
+
+    let mut sub_beta =
+        mqtt_connect_with_username(kernel.mqtt_port, "sub-beta", "tenant-beta").await;
+    mqtt_subscribe(&mut sub_beta, 2, "sender/out").await;
+
+    // Both tenants connect with the exact same clientid.
+    let mut pub_alpha =
+        mqtt_connect_with_username(kernel.mqtt_port, "shared-cid", "tenant-alpha").await;
+    let mut pub_beta =
+        mqtt_connect_with_username(kernel.mqtt_port, "shared-cid", "tenant-beta").await;
+
+    mqtt_publish(&mut pub_beta, "sender/in", br#"{"ok":true}"#).await;
+    let (_, beta_payload) = read_publish_timeout(&mut sub_beta, STEP_TIMEOUT)
+        .await
+        .expect("tenant-beta rule output");
+    let beta_json: serde_json::Value =
+        serde_json::from_slice(&beta_payload).expect("beta json payload");
+    assert_eq!(beta_json["clientid"], serde_json::json!("shared-cid"));
+    assert_eq!(beta_json["username"], serde_json::json!("tenant-beta"));
+    assert_eq!(beta_json["peerhost"], serde_json::json!("127.0.0.1"));
+
+    mqtt_publish(&mut pub_alpha, "sender/in", br#"{"ok":true}"#).await;
+    let (_, alpha_payload) = read_publish_timeout(&mut sub_alpha, STEP_TIMEOUT)
+        .await
+        .expect("tenant-alpha rule output");
+    let alpha_json: serde_json::Value =
+        serde_json::from_slice(&alpha_payload).expect("alpha json payload");
+    assert_eq!(alpha_json["clientid"], serde_json::json!("shared-cid"));
+    assert_eq!(alpha_json["username"], serde_json::json!("tenant-alpha"));
+    assert_eq!(alpha_json["peerhost"], serde_json::json!("127.0.0.1"));
+}
