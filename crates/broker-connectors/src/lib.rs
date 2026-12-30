@@ -173,6 +173,50 @@ pub enum ConnectorError {
 
     #[error("Unknown connector: {0}")]
     UnknownConnector(String),
+
+    /// A batch call processed a prefix of rows before hitting `source`.
+    #[error("{source} (after {processed} processed rows)")]
+    PartialBatch {
+        processed: usize,
+        #[source]
+        source: Box<ConnectorError>,
+    },
+}
+
+impl ConnectorError {
+    /// Wrap `err` with the count of rows already processed when `processed > 0`.
+    pub fn with_partial_processed(processed: usize, err: ConnectorError) -> ConnectorError {
+        if processed == 0 {
+            err
+        } else {
+            let (inner_processed, inner_err) = err.into_partial();
+            ConnectorError::PartialBatch {
+                processed: processed.saturating_add(inner_processed),
+                source: Box::new(inner_err),
+            }
+        }
+    }
+
+    /// Return the count of rows already processed before this failure.
+    pub fn partial_processed(&self) -> usize {
+        match self {
+            ConnectorError::PartialBatch { processed, source } => {
+                processed.saturating_add(source.partial_processed())
+            }
+            _ => 0,
+        }
+    }
+
+    /// Unwrap nested `PartialBatch` errors into `(processed, root_error)`.
+    pub fn into_partial(self) -> (usize, ConnectorError) {
+        match self {
+            ConnectorError::PartialBatch { processed, source } => {
+                let (inner_processed, inner_err) = (*source).into_partial();
+                (processed.saturating_add(inner_processed), inner_err)
+            }
+            other => (0, other),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ConnectorError>;
@@ -204,11 +248,14 @@ pub trait Sink: Send + Sync {
     /// driver that writes one row at a time receives a batch of one at a
     /// time. A driver with a native batch write overrides this method.
     async fn send_batch(&self, items: &[SinkBatchItem]) -> Result<()> {
-        for item in items {
-            if let Some(raw) = item.raw_payload.clone() {
-                with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await?;
+        for (index, item) in items.iter().enumerate() {
+            let res = if let Some(raw) = item.raw_payload.clone() {
+                with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await
             } else {
-                self.send(&item.topic, &item.payload, item.qos).await?;
+                self.send(&item.topic, &item.payload, item.qos).await
+            };
+            if let Err(err) = res {
+                return Err(ConnectorError::with_partial_processed(index, err));
             }
         }
         Ok(())

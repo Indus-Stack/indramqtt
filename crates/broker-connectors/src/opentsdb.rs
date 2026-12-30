@@ -737,6 +737,37 @@ impl OpenTsdbSink {
         self.queue.lock().len()
     }
 
+    async fn send_entries_direct(&self, points: Vec<OpenTsdbDataPoint>) -> Result<()> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        match self.config.protocol {
+            OpenTsdbProtocol::Http => {
+                let gzip = self.config.compression == OpenTsdbCompression::Gzip;
+                match self.transport.put_http(&points, gzip).await {
+                    Ok(summary) => {
+                        self.backoff.lock().success();
+                        self.sent
+                            .fetch_add(summary.success as u64, Ordering::Relaxed);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            OpenTsdbProtocol::Telnet => {
+                let telnet_body = serialize_telnet_lines(&points);
+                match self.transport.put_telnet(&telnet_body).await {
+                    Ok(_) => {
+                        self.backoff.lock().success();
+                        self.sent.fetch_add(points.len() as u64, Ordering::Relaxed);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
     pub async fn flush(&self) -> Result<()> {
         if let Err(err) = self.backoff.lock().check() {
             if self.external_outage_buffer.load(Ordering::Acquire) {
@@ -808,6 +839,9 @@ impl OpenTsdbSink {
 impl Sink for OpenTsdbSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
         let point = extract_opentsdb_point(payload, topic.as_str(), &self.config)?;
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            return self.send_entries_direct(vec![point]).await;
+        }
         let should_flush = {
             let mut q = self.queue.lock();
             // Backstop bound (connector send path runs behind the rule
@@ -824,6 +858,28 @@ impl Sink for OpenTsdbSink {
 
         if should_flush {
             self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn send_batch(&self, items: &[crate::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut points = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let point =
+                    extract_opentsdb_point(&item.payload, item.topic.as_str(), &self.config)
+                        .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
+                points.push(point);
+            }
+            return self.send_entries_direct(points).await;
+        }
+        for (index, item) in items.iter().enumerate() {
+            self.send(&item.topic, &item.payload, item.qos)
+                .await
+                .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
         }
         Ok(())
     }

@@ -500,12 +500,7 @@ impl InfluxDbSinkInner {
         Ok(())
     }
 
-    /// Validate one event into a buffered line. Returns true when the
-    /// batch is full (caller flushes). Rejects empty topics and
-    /// non-UTF-8 payloads (string field values must be UTF-8). Fails
-    /// closed with a connection error once `MAX_BUFFERED_ROWS` rows are
-    /// buffered instead of growing without bound.
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<InfluxRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "influxdb row requires a non-empty topic".to_string(),
@@ -513,11 +508,6 @@ impl InfluxDbSinkInner {
         }
         let payload = std::str::from_utf8(payload)
             .map_err(|_| ConnectorError::Dispatch("influxdb payload must be UTF-8".to_string()))?;
-        // Render through the shared line builder so measurement/tag/field
-        // escaping lives in one place, then swap in a strictly increasing
-        // timestamp: the server overwrites points that share measurement,
-        // tag set, field key and timestamp, so rapid writes at coarse
-        // precisions would otherwise collapse into one stored point.
         let timestamp = self.next_timestamp();
         let custom = self.write_syntax.lock().clone();
         let custom_tags = self.tags.lock().clone();
@@ -578,13 +568,100 @@ impl InfluxDbSinkInner {
                 .unwrap_or(rendered);
             format!("{prefix} {timestamp}")
         };
+        Ok(InfluxRow { line })
+    }
+
+    async fn send_entries_direct(&self, rows: Vec<InfluxRow>) -> Result<()> {
+        if rows.is_empty() {
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: true,
+                reason: None,
+            });
+            return Ok(());
+        }
+        let mut body = String::new();
+        for row in &rows {
+            body.push_str(&row.line);
+            body.push('\n');
+        }
+        let write_url = self.write_url();
+        if let Err(reason) = crate::http_ssrf::validate_http_url(&write_url, &self.ssrf) {
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: false,
+                reason: Some("influxdb write failed: SSRF refusal".to_string()),
+            });
+            return Err(ConnectorError::Connection(format!(
+                "influxdb write failed: {reason}"
+            )));
+        }
+        let response = match self
+            .client
+            .post(write_url)
+            .query(&[
+                ("org", self.config.org.as_str()),
+                ("bucket", self.config.bucket.as_str()),
+                ("precision", self.config.precision.as_str()),
+            ])
+            .header("Authorization", format!("Token {}", self.config.token))
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body(body)
+            .timeout(self.config.request_timeout())
+            .send()
+            .await
+        {
+            Ok(res) => res,
+            Err(e) => {
+                *self.health.lock() = Some(crate::SinkHealth {
+                    healthy: false,
+                    reason: Some("influxdb write failed".to_string()),
+                });
+                return Err(ConnectorError::Connection(format!(
+                    "influxdb write failed: {e}"
+                )));
+            }
+        };
+        if !response.status().is_success() {
+            let reason = match response.status().as_u16() {
+                401 | 403 => format!(
+                    "influxdb authentication failed: {} answered {}",
+                    self.config.endpoint,
+                    response.status()
+                ),
+                _ => format!(
+                    "influxdb {} answered {}",
+                    self.config.endpoint,
+                    response.status()
+                ),
+            };
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: false,
+                reason: Some(reason.clone()),
+            });
+            return Err(ConnectorError::Dispatch(reason));
+        }
+        self.backoff.lock().success();
+        self.sent_batches.fetch_add(1, Ordering::Relaxed);
+        *self.health.lock() = Some(crate::SinkHealth {
+            healthy: true,
+            reason: None,
+        });
+        Ok(())
+    }
+
+    /// Validate one event into a buffered line. Returns true when the
+    /// batch is full (caller flushes). Rejects empty topics and
+    /// non-UTF-8 payloads (string field values must be UTF-8). Fails
+    /// closed with a connection error once `MAX_BUFFERED_ROWS` rows are
+    /// buffered instead of growing without bound.
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
         let mut queue = self.buffer.lock();
         if queue.len() >= MAX_BUFFERED_ROWS {
             return Err(ConnectorError::Connection(format!(
                 "influxdb buffer full ({MAX_BUFFERED_ROWS} rows): failing closed"
             )));
         }
-        Ok(queue.push(InfluxRow { line }))
+        Ok(queue.push(row))
     }
 
     /// Run one authenticated health check against the live InfluxDB target.
@@ -610,8 +687,38 @@ impl InfluxDbSinkInner {
 #[async_trait]
 impl Sink for InfluxDbSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.inner.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.inner.build_row(topic, payload, qos)?;
+            return self.inner.send_entries_direct(vec![row]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn send_batch(&self, items: &[crate::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.inner.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let row = self
+                    .inner
+                    .build_row(&item.topic, &item.payload, item.qos)
+                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
+                rows.push(row);
+            }
+            return self.inner.send_entries_direct(rows).await;
+        }
+        for (index, item) in items.iter().enumerate() {
+            if self
+                .buffer_row(&item.topic, &item.payload, item.qos)
+                .map_err(|err| ConnectorError::with_partial_processed(index, err))?
+            {
+                self.flush().await?;
+            }
         }
         Ok(())
     }

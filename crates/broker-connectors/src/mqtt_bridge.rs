@@ -1262,17 +1262,10 @@ impl MqttBridgeSink {
         }
     }
 
-    /// Validate + buffer one event with remapping, overrides and a
-    /// fresh packet id. Errors when the inflight cap is reached.
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<BridgeRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "mqtt bridge row requires a non-empty topic".to_string(),
-            ));
-        }
-        if self.buffer.lock().len() >= self.config.effective_inflight() {
-            return Err(ConnectorError::Connection(
-                "mqtt bridge inflight limit reached".to_string(),
             ));
         }
         let millis = now_millis();
@@ -1288,21 +1281,99 @@ impl MqttBridgeSink {
         } else {
             0
         };
-        Ok(self.buffer.lock().push(BridgeRow {
+        Ok(BridgeRow {
             topic: mapped,
             payload: body,
             qos: out_qos,
             retain,
             packet_id,
-        }))
+        })
+    }
+
+    async fn send_entries_direct(&self, rows: Vec<BridgeRow>) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let v50 = self.config.protocol == MqttBridgeProtocol::V50;
+        let mut packets = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let bytes = encode_publish(
+                &row.topic,
+                row.qos,
+                row.retain,
+                row.packet_id,
+                &row.payload,
+                v50,
+            )?;
+            packets.push(SerializedMqttPacket {
+                bytes,
+                topic: row.topic.clone(),
+                qos: row.qos,
+                packet_id: row.packet_id,
+                retain: row.retain,
+                payload: row.payload.clone(),
+            });
+        }
+        let record_count = rows.len() as u64;
+        async {
+            self.transport.connect().await?;
+            self.transport.publish_batch(&packets).await?;
+            self.backoff.lock().success();
+            self.sent_batches.fetch_add(1, Ordering::Relaxed);
+            self.sent_records.fetch_add(record_count, Ordering::Relaxed);
+            Ok::<(), ConnectorError>(())
+        }
+        .await
+    }
+
+    /// Validate + buffer one event with remapping, overrides and a
+    /// fresh packet id. Errors when the inflight cap is reached.
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
+        let mut buffer = self.buffer.lock();
+        if buffer.len() >= self.config.effective_inflight() {
+            return Err(ConnectorError::Connection(
+                "mqtt bridge inflight limit reached".to_string(),
+            ));
+        }
+        Ok(buffer.push(row))
     }
 }
 
 #[async_trait]
 impl Sink for MqttBridgeSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.build_row(topic, payload, qos)?;
+            return self.send_entries_direct(vec![row]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn send_batch(&self, items: &[crate::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let row = self
+                    .build_row(&item.topic, &item.payload, item.qos)
+                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
+                rows.push(row);
+            }
+            return self.send_entries_direct(rows).await;
+        }
+        for (index, item) in items.iter().enumerate() {
+            if self
+                .buffer_row(&item.topic, &item.payload, item.qos)
+                .map_err(|err| ConnectorError::with_partial_processed(index, err))?
+            {
+                self.flush().await?;
+            }
         }
         Ok(())
     }

@@ -866,6 +866,81 @@ impl GreptimeDbSink {
         }
     }
 
+    fn build_record(&self, topic: &Topic, payload: &Bytes) -> Result<QueuedRecord> {
+        let mut rec = extract_greptime_record(payload, topic.as_str(), &self.config)?;
+        let (ts, mut uniqueness_seq) = self.next_timestamp_and_seq(&rec.table, rec.timestamp);
+        if self
+            .config
+            .collision_seq_column
+            .as_deref()
+            .is_some_and(|c| !c.is_empty())
+            && uniqueness_seq.is_none()
+        {
+            uniqueness_seq = Some(self.seq.fetch_add(1, Ordering::Relaxed) + 1);
+        }
+        rec.timestamp = ts;
+        Ok(QueuedRecord {
+            record: rec,
+            uniqueness_seq,
+        })
+    }
+
+    async fn send_entries_direct(&self, records: Vec<QueuedRecord>) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        match self.config.format {
+            GreptimeFormat::SqlInsert => {
+                // Group consecutive rows for the same table to preserve item order
+                // so a partial failure reports an exact processed prefix count.
+                let mut processed = 0usize;
+                let mut start = 0usize;
+                while start < records.len() {
+                    let table = &records[start].record.table;
+                    let mut end = start + 1;
+                    while end < records.len() && &records[end].record.table == table {
+                        end += 1;
+                    }
+                    let group = &records[start..end];
+                    let sql = match format_queued_sql_insert(
+                        table,
+                        group,
+                        self.config.collision_seq_column.as_deref(),
+                    ) {
+                        Ok(sql) => sql,
+                        Err(e) => {
+                            return Err(ConnectorError::with_partial_processed(processed, e));
+                        }
+                    };
+                    match self.transport.post_sql(&sql).await {
+                        Ok(_) => {
+                            self.sent.fetch_add(group.len() as u64, Ordering::Relaxed);
+                            processed += group.len();
+                        }
+                        Err(e) => {
+                            return Err(ConnectorError::with_partial_processed(processed, e));
+                        }
+                    }
+                    start = end;
+                }
+                self.backoff.lock().success();
+                Ok(())
+            }
+            GreptimeFormat::InfluxLineProtocol => {
+                let lines = format_queued_influx_line_protocol(&records);
+                let prec = self.config.timestamp_precision.as_influx_param();
+                match self.transport.post_influx(&lines, prec).await {
+                    Ok(_) => {
+                        self.backoff.lock().success();
+                        self.sent.fetch_add(records.len() as u64, Ordering::Relaxed);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
     pub async fn flush(&self) -> Result<()> {
         if let Err(err) = self.backoff.lock().check() {
             if self.external_outage_buffer.load(Ordering::Acquire) {
@@ -998,22 +1073,10 @@ impl GreptimeDbSink {
 #[async_trait]
 impl Sink for GreptimeDbSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
-        let mut rec = extract_greptime_record(payload, topic.as_str(), &self.config)?;
-        let (ts, mut uniqueness_seq) = self.next_timestamp_and_seq(&rec.table, rec.timestamp);
-        if self
-            .config
-            .collision_seq_column
-            .as_deref()
-            .is_some_and(|c| !c.is_empty())
-            && uniqueness_seq.is_none()
-        {
-            uniqueness_seq = Some(self.seq.fetch_add(1, Ordering::Relaxed) + 1);
+        let queued = self.build_record(topic, payload)?;
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            return self.send_entries_direct(vec![queued]).await;
         }
-        rec.timestamp = ts;
-        let queued = QueuedRecord {
-            record: rec,
-            uniqueness_seq,
-        };
         let should_flush = {
             let mut q = self.queue.lock();
             // Bounded backlog: past the effective capacity the sink
@@ -1036,6 +1099,28 @@ impl Sink for GreptimeDbSink {
                 return Ok(());
             }
             self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn send_batch(&self, items: &[crate::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut records = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let rec = self
+                    .build_record(&item.topic, &item.payload)
+                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
+                records.push(rec);
+            }
+            return self.send_entries_direct(records).await;
+        }
+        for (index, item) in items.iter().enumerate() {
+            self.send(&item.topic, &item.payload, item.qos)
+                .await
+                .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
         }
         Ok(())
     }

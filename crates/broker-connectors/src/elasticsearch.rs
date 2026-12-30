@@ -1137,9 +1137,7 @@ impl ElasticsearchSink {
         }
     }
 
-    /// Validate + buffer one event. Returns true when the batch is
-    /// full or stale (caller flushes).
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<EsRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "elasticsearch row requires a non-empty topic".to_string(),
@@ -1148,21 +1146,185 @@ impl ElasticsearchSink {
         std::str::from_utf8(payload).map_err(|_| {
             ConnectorError::Dispatch("elasticsearch payload must be UTF-8".to_string())
         })?;
-        Ok(self.buffer.lock().push(EsRow {
+        Ok(EsRow {
             topic: topic.as_str().to_string(),
             payload: payload.to_vec(),
             raw_payload: super::current_raw_payload().map(|b| b.to_vec()),
             qos: u8::from(qos),
             seq: self.seq.fetch_add(1, Ordering::SeqCst),
-        }))
+        })
+    }
+
+    async fn send_entries_direct(&self, rows: Vec<EsRow>) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let auth = self.config.auth.header_value()?;
+        let now = now_millis();
+        let total = rows.len() as u64;
+        let mut sendable: Vec<EsRow> = Vec::with_capacity(rows.len());
+        let mut body = Vec::new();
+        let mut rejected: u64 = 0;
+        let mut first_reason: Option<String> = None;
+        for (position, row) in rows.into_iter().enumerate() {
+            let index = match self
+                .config
+                .resolve_index_with_payload(&row.topic, &row.payload, now)
+            {
+                Ok(index) => index,
+                Err(e) => {
+                    let reason = e.to_string();
+                    tracing::warn!(
+                        position,
+                        topic = row.topic.as_str(),
+                        reason = truncate_reason(&reason).as_str(),
+                        "elasticsearch document could not be rendered"
+                    );
+                    rejected += 1;
+                    if first_reason.is_none() {
+                        first_reason = Some(reason);
+                    }
+                    continue;
+                }
+            };
+            match self.render_row(&row, &index, now) {
+                Ok(pair) => {
+                    body.extend_from_slice(&pair);
+                    sendable.push(row);
+                }
+                Err(e) => {
+                    let reason = e.to_string();
+                    tracing::warn!(
+                        position,
+                        topic = row.topic.as_str(),
+                        reason = truncate_reason(&reason).as_str(),
+                        "elasticsearch document could not be rendered"
+                    );
+                    rejected += 1;
+                    if first_reason.is_none() {
+                        first_reason = Some(reason);
+                    }
+                }
+            }
+        }
+        if rejected > 0 {
+            self.rejected_docs.fetch_add(rejected, Ordering::Relaxed);
+        }
+        if sendable.is_empty() {
+            let reason = first_reason.unwrap_or_else(|| "no documents".to_string());
+            return Err(ConnectorError::Dispatch(format!(
+                "elasticsearch: {rejected} of {total} documents could not be rendered: {reason}"
+            )));
+        }
+        let render_error = first_reason.map(|reason| {
+            ConnectorError::Dispatch(format!(
+                "elasticsearch: {rejected} of {total} documents could not be rendered: {reason}"
+            ))
+        });
+        let record_count = sendable.len() as u64;
+        let mut attempt = 0usize;
+        loop {
+            match self.transport.bulk_post(body.clone(), auth.clone()).await {
+                Ok(BulkOutcome::Indexed {
+                    body: response_body,
+                }) => match self.account_bulk_body(&response_body, record_count) {
+                    Ok(()) => {
+                        self.backoff.lock().success();
+                        self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                        self.sent_records.fetch_add(record_count, Ordering::Relaxed);
+                        if let Some(render_error) = render_error {
+                            return Err(render_error);
+                        }
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        self.backoff.lock().success();
+                        return Err(e);
+                    }
+                },
+                Ok(BulkOutcome::IndexedUnverified(reason)) => {
+                    self.backoff.lock().success();
+                    tracing::warn!(
+                        reason = truncate_reason(&reason).as_str(),
+                        "elasticsearch bulk response body could not be read"
+                    );
+                    return Err(ConnectorError::Dispatch(format!(
+                        "elasticsearch bulk response body could not be read: {reason}"
+                    )));
+                }
+                Ok(BulkOutcome::Retryable(status)) if attempt < self.config.max_retries => {
+                    attempt += 1;
+                    let wait =
+                        Duration::from_secs(2u64.saturating_pow(attempt.min(5) as u32).min(30));
+                    tokio::time::sleep(wait).await;
+                    tracing::warn!(
+                        status,
+                        attempt,
+                        "elasticsearch bulk backpressure; retrying in place"
+                    );
+                }
+                Ok(BulkOutcome::Retryable(status)) => {
+                    return Err(ConnectorError::Connection(format!(
+                        "elasticsearch bulk backpressure ({status}) after {attempt} retries"
+                    )));
+                }
+                Ok(BulkOutcome::Failed(status)) => {
+                    return Err(ConnectorError::Dispatch(format!(
+                        "elasticsearch bulk failed with {status}"
+                    )));
+                }
+                Err(e) => {
+                    self.backoff.lock().success();
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    /// Validate + buffer one event. Returns true when the batch is
+    /// full or stale (caller flushes).
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
+        Ok(self.buffer.lock().push(row))
     }
 }
 
 #[async_trait]
 impl Sink for ElasticsearchSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.build_row(topic, payload, qos)?;
+            return self.send_entries_direct(vec![row]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn send_batch(&self, items: &[super::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            for item in items {
+                let row = super::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    self.build_row(&item.topic, &item.payload, item.qos)
+                })?;
+                rows.push(row);
+            }
+            return self.send_entries_direct(rows).await;
+        }
+        for (index, item) in items.iter().enumerate() {
+            let res = if let Some(raw) = item.raw_payload.clone() {
+                super::with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await
+            } else {
+                self.send(&item.topic, &item.payload, item.qos).await
+            };
+            if let Err(err) = res {
+                return Err(ConnectorError::with_partial_processed(index, err));
+            }
         }
         Ok(())
     }
@@ -1274,7 +1436,7 @@ mod tests {
         config.index_template = test_config().index_template;
 
         config.doc_id_template = Some("${unclosed".to_string());
-        assert!(config.validate().is_ok());
+        assert!(config.validate().is_err());
         config.doc_id_template = Some("${client_id}_${timestamp}".to_string());
         assert!(config.validate().is_ok());
 

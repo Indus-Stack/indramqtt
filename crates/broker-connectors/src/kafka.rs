@@ -141,7 +141,7 @@ impl KafkaSinkConfig {
             render_key_template(template, "dummy/topic", b"{}").map(|_| ())?;
         }
         if let Some(template) = &self.value_template {
-            render_value_template(template, "dummy/topic", b"{}").map(|_| ())?;
+            validate_value_template_syntax(template)?;
         }
         if let Some(template) = &self.headers_template {
             let rendered = render_header_template(template, "dummy/topic", b"{}");
@@ -234,10 +234,25 @@ pub fn partition_for_key(key: Option<&[u8]>, partitions: u32) -> i32 {
 /// Render a Kafka message value template. Whole-message sentinels
 /// (`${.}` and `${payload}`) pass the payload bytes through unchanged;
 /// any other template renders via `render_event_template`.
+fn validate_value_template_syntax(template: &str) -> Result<()> {
+    let mut rest = template;
+    while let Some(pos) = rest.find("${") {
+        let after = &rest[pos + 2..];
+        let Some(close) = after.find('}') else {
+            return Err(ConnectorError::Dispatch(format!(
+                "unclosed template variable in kafka value template {template:?}"
+            )));
+        };
+        rest = &after[close + 1..];
+    }
+    Ok(())
+}
+
 pub fn render_value_template(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>> {
     if matches!(template, "${.}" | "${payload}") {
         return Ok(payload.to_vec());
     }
+    validate_value_template_syntax(template)?;
     let raw = super::current_raw_payload();
     let effective_raw = raw.as_deref().unwrap_or(payload);
     let vars = [("topic", topic.to_string())];

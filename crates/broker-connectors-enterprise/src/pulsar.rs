@@ -1766,13 +1766,15 @@ mod tests {
             .await
             .expect("qual bad send buffers");
         let error = bad_sink.flush().await.expect_err("wrong node must fail");
-        match &error {
+        let (_, root_error) = error.into_partial();
+        match &root_error {
             ConnectorError::Connection(message)
             | ConnectorError::Dispatch(message)
             | ConnectorError::UnknownConnector(message) => assert!(
                 message.to_lowercase().contains("refus"),
                 "qual fault must carry the node text, got {message:?}"
             ),
+            ConnectorError::PartialBatch { .. } => unreachable!("unwrapped above"),
         }
         eprintln!("qual fault asserted: wrong node fails closed");
 

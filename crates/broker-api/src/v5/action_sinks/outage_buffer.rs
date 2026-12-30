@@ -264,6 +264,7 @@ pub(crate) fn purge_tenant_cache(data_dir: &Path, tenant: &str) {
 /// or non-retryable (4xx client/auth/schema/template error -> fail immediately).
 pub(crate) fn is_retryable_error(error: &ConnectorError) -> bool {
     match error {
+        ConnectorError::PartialBatch { source, .. } => is_retryable_error(source),
         ConnectorError::UnknownConnector(_) => false,
         ConnectorError::Connection(msg) => {
             let lower = msg.to_ascii_lowercase();
@@ -2784,5 +2785,307 @@ mod tests {
         assert_eq!(snap.queuing, 0);
         assert!(sink.delivered.lock().unwrap().is_empty());
         handle.shutdown(true).await;
+    }
+
+    #[tokio::test]
+    async fn parallel_sends_with_external_outage_buffer_lose_zero_rows() {
+        let dir = temp_dir("parallel_pg_no_loss");
+        let down = Arc::new(AtomicBool::new(true));
+        let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        struct TogglePgTransport {
+            down: Arc<AtomicBool>,
+            delivered: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl broker_connectors::PgTransport for TogglePgTransport {
+            async fn execute_batch(
+                &self,
+                batch: &broker_connectors::PgBatch,
+            ) -> broker_connectors::Result<()> {
+                if self.down.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    return Err(ConnectorError::Connection("postgres down".to_string()));
+                }
+                let mut guard = self.delivered.lock().unwrap();
+                for row in &batch.rows {
+                    let payload = String::from_utf8_lossy(&row[2]).to_string();
+                    guard.push(payload);
+                }
+                Ok(())
+            }
+        }
+
+        let transport = Arc::new(TogglePgTransport {
+            down: Arc::clone(&down),
+            delivered: Arc::clone(&delivered),
+        });
+        let cfg = broker_connectors::PostgreSqlSinkConfig {
+            connection_url: "postgres://user:pass@127.0.0.1:5432/db".to_string(),
+            sql_template: "INSERT INTO t(topic, qos, payload) VALUES ($1, $2, $3)".to_string(),
+            pool_size: 4,
+            batch_size: 16,
+            batch_timeout_ms: 500,
+        };
+        let pg_sink = Arc::new(
+            broker_connectors::PostgreSqlSink::new(cfg, transport)
+                .expect("pg sink builds")
+                .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            inflight_window: 100,
+            resend_interval_ms: 25,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = Arc::new(
+            crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+                pg_sink as Arc<dyn Sink>,
+                opts,
+                Arc::clone(&metrics),
+                None,
+                Arc::new(broker_config::SsrfConf::default),
+                Some((&dir, "t_par", "act_par_pg")),
+            ),
+        );
+
+        let total = 16usize;
+        let mut join = tokio::task::JoinSet::new();
+        for i in 0..total {
+            let rt = Arc::clone(&runtime);
+            join.spawn(async move {
+                let topic = Topic::new("sensors/par").unwrap();
+                let payload = Bytes::from(format!("msg-{i:02}"));
+                let _ = rt.send(&topic, &payload, QoS::AtLeastOnce).await;
+            });
+        }
+        while join.join_next().await.is_some() {}
+
+        down.store(false, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while delivered.lock().unwrap().len() < total && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let mut got = delivered.lock().unwrap().clone();
+        got.sort();
+        let expected: Vec<String> = (0..total).map(|i| format!("msg-{i:02}")).collect();
+        assert_eq!(
+            got, expected,
+            "every parallel message must be delivered exactly once"
+        );
+        runtime.shutdown_outage_buffer(true).await;
+    }
+
+    #[tokio::test]
+    async fn mysql_partial_batch_failure_only_requeues_unprocessed_rows() {
+        let dir = temp_dir("mysql_partial_dispatch");
+        let first_call = Arc::new(AtomicBool::new(true));
+        let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        struct PartialMySqlTransport {
+            first_call: Arc<AtomicBool>,
+            delivered: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl broker_connectors::MySqlTransport for PartialMySqlTransport {
+            async fn execute_batch(
+                &self,
+                batch: &broker_connectors::MySqlBatch,
+            ) -> broker_connectors::mysql::MySqlBatchOutcome {
+                if self.first_call.swap(false, Ordering::SeqCst) {
+                    let stored = batch.rows.len().min(10);
+                    let mut guard = self.delivered.lock().unwrap();
+                    for row in batch.rows.iter().take(stored) {
+                        guard.push(String::from_utf8_lossy(&row[2]).to_string());
+                    }
+                    return broker_connectors::mysql::MySqlBatchOutcome {
+                        processed: stored,
+                        rejected: Vec::new(),
+                        error: Some(ConnectorError::Connection(
+                            "connection lost at row 11".to_string(),
+                        )),
+                    };
+                }
+                let mut guard = self.delivered.lock().unwrap();
+                for row in &batch.rows {
+                    guard.push(String::from_utf8_lossy(&row[2]).to_string());
+                }
+                broker_connectors::mysql::MySqlBatchOutcome {
+                    processed: batch.rows.len(),
+                    rejected: Vec::new(),
+                    error: None,
+                }
+            }
+        }
+
+        let transport = Arc::new(PartialMySqlTransport {
+            first_call: Arc::clone(&first_call),
+            delivered: Arc::clone(&delivered),
+        });
+        let cfg = broker_connectors::MySqlSinkConfig {
+            connection_url: "mysql://user:pass@127.0.0.1:3306/db".to_string(),
+            sql_template: "INSERT INTO t(topic, qos, payload) VALUES (?, ?, ?)".to_string(),
+            pool_size: 2,
+            batch_size: 16,
+            batch_timeout_ms: 500,
+        };
+        let mysql_sink = Arc::new(
+            broker_connectors::MySqlSink::new(cfg, transport)
+                .expect("mysql sink builds")
+                .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 16,
+            batch_time: Duration::from_millis(20),
+            worker_pool_size: 16,
+            inflight_window: 1,
+            resend_interval_ms: 25,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            mysql_sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_mysql_p", "act_mysql_p")),
+        );
+
+        let topic = Topic::new("sensors/mysql").unwrap();
+        let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+            .map(|i| broker_connectors::SinkBatchItem {
+                topic: topic.clone(),
+                payload: Bytes::from(format!("row-{i:02}")),
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        let _ = runtime.send_batch(&items).await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while delivered.lock().unwrap().len() < 16 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let got = delivered.lock().unwrap().clone();
+        let expected: Vec<String> = (0..16).map(|i| format!("row-{i:02}")).collect();
+        assert_eq!(
+            got, expected,
+            "mysql partial failure must only resend rows 10..16"
+        );
+        runtime.shutdown_outage_buffer(true).await;
+    }
+
+    #[cfg(feature = "clickhouse")]
+    #[tokio::test]
+    async fn clickhouse_partial_batch_failure_only_requeues_unprocessed_rows() {
+        let dir = temp_dir("ch_partial_dispatch");
+        let first_call = Arc::new(AtomicBool::new(true));
+        let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        struct PartialChTransport {
+            first_call: Arc<AtomicBool>,
+            delivered: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl broker_connectors::ClickHouseTransport for PartialChTransport {
+            async fn insert_rows(
+                &self,
+                rows: &[broker_connectors::ClickHouseRow],
+            ) -> broker_connectors::Result<u64> {
+                let (_, res) = self.insert_rows_outcome(rows).await;
+                res.map(|()| rows.len() as u64)
+            }
+
+            async fn insert_rows_outcome(
+                &self,
+                rows: &[broker_connectors::ClickHouseRow],
+            ) -> (u64, broker_connectors::Result<()>) {
+                if self.first_call.swap(false, Ordering::SeqCst) {
+                    let stored = rows.len().min(10);
+                    let mut guard = self.delivered.lock().unwrap();
+                    for row in rows.iter().take(stored) {
+                        guard.push(row.payload.clone());
+                    }
+                    return (
+                        stored as u64,
+                        Err(ConnectorError::Connection(
+                            "clickhouse reset at row 11".to_string(),
+                        )),
+                    );
+                }
+                let mut guard = self.delivered.lock().unwrap();
+                for row in rows {
+                    guard.push(row.payload.clone());
+                }
+                (rows.len() as u64, Ok(()))
+            }
+        }
+
+        let transport = Arc::new(PartialChTransport {
+            first_call: Arc::clone(&first_call),
+            delivered: Arc::clone(&delivered),
+        });
+        let cfg = broker_connectors::ClickHouseSinkConfig {
+            endpoint: "http://127.0.0.1:8123".to_string(),
+            database: "default".to_string(),
+            table: "events".to_string(),
+            format: "JSONEachRow".to_string(),
+            username: "default".to_string(),
+            password: String::new(),
+            batch_size: 16,
+            batch_timeout_ms: 500,
+            request_timeout_ms: None,
+        };
+        let ch_sink = Arc::new(
+            broker_connectors::ClickHouseSink::new(cfg, transport)
+                .expect("clickhouse sink builds")
+                .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 16,
+            batch_time: Duration::from_millis(20),
+            worker_pool_size: 16,
+            inflight_window: 1,
+            resend_interval_ms: 25,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            ch_sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_ch_p", "act_ch_p")),
+        );
+
+        let topic = Topic::new("sensors/ch").unwrap();
+        let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+            .map(|i| broker_connectors::SinkBatchItem {
+                topic: topic.clone(),
+                payload: Bytes::from(format!("row-{i:02}")),
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        let _ = runtime.send_batch(&items).await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while delivered.lock().unwrap().len() < 16 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let got = delivered.lock().unwrap().clone();
+        let expected: Vec<String> = (0..16).map(|i| format!("row-{i:02}")).collect();
+        assert_eq!(
+            got, expected,
+            "clickhouse partial failure must only resend rows 10..16"
+        );
+        runtime.shutdown_outage_buffer(true).await;
     }
 }

@@ -1259,9 +1259,10 @@ impl ActionRuntimeState {
                 sub_saturating(&state.metrics.inflight, rows);
                 match outcome {
                     Ok(()) => None,
-                    Err((err, Some(retry_counters))) => {
+                    Err((err, Some((processed, retry_counters)))) => {
                         if let Some(outage) = &state.outage {
-                            for (item, counter) in live.iter().zip(retry_counters) {
+                            let start = processed.min(live.len());
+                            for (item, counter) in live[start..].iter().zip(retry_counters) {
                                 outage.enqueue_failed(
                                     &item.topic,
                                     &item.payload,

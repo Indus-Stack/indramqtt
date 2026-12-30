@@ -696,10 +696,8 @@ impl ClickHouseSink {
         }
     }
 
-    /// Validate one event into a buffered row. Returns true when the
-    /// batch is full (caller flushes). Rejects empty topics, non-UTF-8
-    /// payloads and QoS 2 (exactly-once has no analytical meaning).
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    /// Validate one event into a row without mutating the shared queue.
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<ClickHouseRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "clickhouse row requires a non-empty topic".to_string(),
@@ -713,19 +711,77 @@ impl ClickHouseSink {
         let payload = std::str::from_utf8(payload).map_err(|_| {
             ConnectorError::Dispatch("clickhouse payload must be UTF-8".to_string())
         })?;
-        Ok(self.buffer.lock().push(ClickHouseRow {
+        Ok(ClickHouseRow {
             topic: topic.as_str().to_string(),
             qos: u8::from(qos),
             payload: payload.to_string(),
-        }))
+        })
+    }
+
+    /// Send a caller-owned batch directly without touching the shared queue.
+    /// Retry pacing is owned by the outer outage buffer when enabled.
+    async fn send_entries_direct(&self, rows: Vec<ClickHouseRow>) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let (inserted, outcome) = self.transport.insert_rows_outcome(&rows).await;
+        self.sent_rows.fetch_add(inserted, Ordering::Relaxed);
+        match outcome {
+            Ok(()) => {
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(err) => Err(ConnectorError::with_partial_processed(
+                (inserted as usize).min(rows.len()),
+                err,
+            )),
+        }
+    }
+
+    /// Validate one event into a buffered row. Returns true when the
+    /// batch is full (caller flushes). Rejects empty topics, non-UTF-8
+    /// payloads and QoS 2 (exactly-once has no analytical meaning).
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
+        Ok(self.buffer.lock().push(row))
     }
 }
 
 #[async_trait]
 impl super::Sink for ClickHouseSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.build_row(topic, payload, qos)?;
+            return self.send_entries_direct(vec![row]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
+        }
+        Ok(())
+    }
+
+    async fn send_batch(&self, items: &[super::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let row = self
+                    .build_row(&item.topic, &item.payload, item.qos)
+                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
+                rows.push(row);
+            }
+            return self.send_entries_direct(rows).await;
+        }
+        for (index, item) in items.iter().enumerate() {
+            if self
+                .buffer_row(&item.topic, &item.payload, item.qos)
+                .map_err(|err| ConnectorError::with_partial_processed(index, err))?
+            {
+                self.flush().await?;
+            }
         }
         Ok(())
     }

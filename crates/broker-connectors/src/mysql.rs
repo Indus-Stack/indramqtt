@@ -524,6 +524,68 @@ struct MySqlSinkCore {
 }
 
 impl MySqlSinkCore {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> BufferedMySqlRow {
+        if let Some(compiled) = self.compiled_template.as_ref() {
+            let params = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
+            let row_bytes = params
+                .iter()
+                .map(crate::postgres::SqlParam::to_lossy_bytes)
+                .collect();
+            (row_bytes, Some(params))
+        } else {
+            (
+                vec![
+                    topic.as_str().as_bytes().to_vec(),
+                    u8::from(qos).to_string().into_bytes(),
+                    payload.to_vec(),
+                ],
+                None,
+            )
+        }
+    }
+
+    /// Execute a caller-owned batch directly without touching the shared queue.
+    /// Retry pacing is owned by the outer outage buffer when enabled.
+    async fn send_entries_direct(&self, entries: Vec<BufferedMySqlRow>) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<Vec<Vec<u8>>> = entries.iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<crate::postgres::SqlParam>>> =
+            self.compiled_template.as_ref().map(|_| {
+                entries
+                    .iter()
+                    .map(|(_, p)| p.clone().unwrap_or_default())
+                    .collect()
+            });
+        let sql = self
+            .compiled_template
+            .as_ref()
+            .map(|c| c.sql.clone())
+            .unwrap_or_else(|| self.config.sql_template.clone());
+        let batch = MySqlBatch {
+            sql,
+            rows,
+            row_params,
+        };
+        let outcome = self.transport.execute_batch(&batch).await;
+        let inserted = outcome.processed.saturating_sub(outcome.rejected.len()) as u64;
+        self.inserted_rows.fetch_add(inserted, Ordering::Relaxed);
+        self.rejected_rows
+            .fetch_add(outcome.rejected.len() as u64, Ordering::Relaxed);
+        match outcome.error {
+            None => {
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Some(e) => Err(ConnectorError::with_partial_processed(
+                outcome.processed.min(entries.len()),
+                e,
+            )),
+        }
+    }
+
     async fn flush(&self) -> Result<()> {
         if let Err(err) = self.backoff.lock().check() {
             if self.external_outage_buffer.load(Ordering::Acquire) {
@@ -663,23 +725,7 @@ impl MySqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let entry: BufferedMySqlRow = if let Some(compiled) = self.core.compiled_template.as_ref() {
-            let params = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
-            let row_bytes = params
-                .iter()
-                .map(crate::postgres::SqlParam::to_lossy_bytes)
-                .collect();
-            (row_bytes, Some(params))
-        } else {
-            (
-                vec![
-                    topic.as_str().as_bytes().to_vec(),
-                    u8::from(qos).to_string().into_bytes(),
-                    payload.to_vec(),
-                ],
-                None,
-            )
-        };
+        let entry = self.core.build_row(topic, payload, qos);
         let (was_empty, should_flush) = {
             let mut queue = self.core.buffer.lock();
             let was_empty = queue.is_empty();
@@ -830,6 +876,10 @@ fn spawn_linger_flush(core: &Arc<MySqlSinkCore>, linger: Duration) {
 #[async_trait]
 impl Sink for MySqlSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> super::Result<()> {
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let entry = self.core.build_row(topic, payload, qos);
+            return self.core.send_entries_direct(vec![entry]).await;
+        }
         if self.buffer_row(topic, payload, qos) {
             self.flush().await?;
         }
@@ -841,6 +891,16 @@ impl Sink for MySqlSink {
     async fn send_batch(&self, items: &[SinkBatchItem]) -> super::Result<()> {
         if items.is_empty() {
             return Ok(());
+        }
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let mut entries = Vec::with_capacity(items.len());
+            for item in items {
+                entries.push(super::with_raw_payload_sync(
+                    item.raw_payload.as_ref(),
+                    || self.core.build_row(&item.topic, &item.payload, item.qos),
+                ));
+            }
+            return self.core.send_entries_direct(entries).await;
         }
         for item in items {
             super::with_raw_payload_sync(item.raw_payload.as_ref(), || {

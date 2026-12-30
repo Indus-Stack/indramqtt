@@ -1807,6 +1807,109 @@ struct PostgreSqlSinkCore {
 }
 
 impl PostgreSqlSinkCore {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> BufferedPgRow {
+        if let Some(compiled) = self.compiled_template.as_ref() {
+            let params = resolve_sql_params(&compiled.params, topic, qos, payload);
+            let row_bytes = params.iter().map(SqlParam::to_lossy_bytes).collect();
+            (row_bytes, Some(params))
+        } else {
+            (
+                vec![
+                    topic.as_str().as_bytes().to_vec(),
+                    u8::from(qos).to_string().into_bytes(),
+                    payload.to_vec(),
+                ],
+                None,
+            )
+        }
+    }
+
+    /// Execute a caller-owned batch directly without touching the shared queue.
+    /// Retry pacing is owned by the outer outage buffer when enabled.
+    async fn send_entries_direct(&self, entries: Vec<BufferedPgRow>) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<Vec<Vec<u8>>> = entries.iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<SqlParam>>> = self.compiled_template.as_ref().map(|_| {
+            entries
+                .iter()
+                .map(|(_, p)| p.clone().unwrap_or_default())
+                .collect()
+        });
+        let sql = self
+            .compiled_template
+            .as_ref()
+            .map(|c| c.sql.clone())
+            .unwrap_or_else(|| self.config.sql_template.clone());
+        let batch = PgBatch {
+            sql: sql.clone(),
+            rows,
+            row_params: row_params.clone(),
+        };
+        match self.transport.execute_batch(&batch).await {
+            Ok(()) => {
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                let data_error = match &e {
+                    ConnectorError::Dispatch(message) => is_pg_data_error(message),
+                    _ => false,
+                };
+                if !data_error {
+                    return Err(e);
+                }
+                if batch.rows.len() == 1 {
+                    self.rejected_rows.fetch_add(1, Ordering::Relaxed);
+                    self.backoff.lock().success();
+                    self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(rejected = 1, error = %e, "postgres rejected bad row");
+                    return Ok(());
+                }
+                let first_error = e.to_string();
+                let mut rejected = 0u64;
+                let mut index = 0;
+                while index < batch.rows.len() {
+                    let single = PgBatch {
+                        sql: sql.clone(),
+                        rows: vec![batch.rows[index].clone()],
+                        row_params: row_params
+                            .as_ref()
+                            .and_then(|pr| pr.get(index))
+                            .map(|p| vec![p.clone()]),
+                    };
+                    match self.transport.execute_batch(&single).await {
+                        Ok(()) => index += 1,
+                        Err(row_error) => {
+                            let row_data_error = match &row_error {
+                                ConnectorError::Dispatch(message) => is_pg_data_error(message),
+                                _ => false,
+                            };
+                            if row_data_error {
+                                rejected += 1;
+                                index += 1;
+                            } else {
+                                if rejected > 0 {
+                                    self.rejected_rows.fetch_add(rejected, Ordering::Relaxed);
+                                }
+                                return Err(ConnectorError::with_partial_processed(
+                                    index, row_error,
+                                ));
+                            }
+                        }
+                    }
+                }
+                self.rejected_rows.fetch_add(rejected, Ordering::Relaxed);
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(rejected = rejected, error = %first_error, "postgres rejected bad rows");
+                Ok(())
+            }
+        }
+    }
+
     async fn flush(&self) -> Result<()> {
         if let Err(err) = self.backoff.lock().check() {
             if self.external_outage_buffer.load(Ordering::Acquire) {
@@ -1940,8 +2043,6 @@ impl PostgreSqlSink {
         Ok(Self { core })
     }
 
-    /// Name this sink for display (a PostgreSQL-protocol family kind
-    /// sharing the wire format). Delivery never branches on the label.
     /// Control whether an outer outage buffer owns retryable failures.
     pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
         self.core
@@ -1950,6 +2051,8 @@ impl PostgreSqlSink {
         self
     }
 
+    /// Name this sink for display (a PostgreSQL-protocol family kind
+    /// sharing the wire format). Delivery never branches on the label.
     pub fn with_kind(mut self, kind: &'static str) -> Self {
         // INVARIANT: with_kind runs before the sink is shared, so self is
         // the sole owner of core and Arc::get_mut cannot fail.
@@ -1989,20 +2092,7 @@ impl PostgreSqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let entry: BufferedPgRow = if let Some(compiled) = self.core.compiled_template.as_ref() {
-            let params = resolve_sql_params(&compiled.params, topic, qos, payload);
-            let row_bytes = params.iter().map(SqlParam::to_lossy_bytes).collect();
-            (row_bytes, Some(params))
-        } else {
-            (
-                vec![
-                    topic.as_str().as_bytes().to_vec(),
-                    u8::from(qos).to_string().into_bytes(),
-                    payload.to_vec(),
-                ],
-                None,
-            )
-        };
+        let entry = self.core.build_row(topic, payload, qos);
         let (was_empty, should_flush) = {
             let mut queue = self.core.buffer.lock();
             let was_empty = queue.is_empty();
@@ -2019,6 +2109,10 @@ impl PostgreSqlSink {
 #[async_trait]
 impl Sink for PostgreSqlSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> super::Result<()> {
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let entry = self.core.build_row(topic, payload, qos);
+            return self.core.send_entries_direct(vec![entry]).await;
+        }
         if self.buffer_row(topic, payload, qos) {
             self.flush().await?;
         }
@@ -2028,6 +2122,16 @@ impl Sink for PostgreSqlSink {
     async fn send_batch(&self, items: &[super::SinkBatchItem]) -> super::Result<()> {
         if items.is_empty() {
             return Ok(());
+        }
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let mut entries = Vec::with_capacity(items.len());
+            for item in items {
+                entries.push(super::with_raw_payload_sync(
+                    item.raw_payload.as_ref(),
+                    || self.core.build_row(&item.topic, &item.payload, item.qos),
+                ));
+            }
+            return self.core.send_entries_direct(entries).await;
         }
         for item in items {
             super::with_raw_payload_sync(item.raw_payload.as_ref(), || {

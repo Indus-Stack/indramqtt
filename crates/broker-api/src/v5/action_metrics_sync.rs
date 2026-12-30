@@ -202,7 +202,7 @@ impl DeferredInnerCounters {
         &self,
         inner: &dyn Sink,
         live: &[SinkBatchItem],
-        live_counters: Vec<Option<RuleActionCounters>>,
+        mut live_counters: Vec<Option<RuleActionCounters>>,
         action_batch_enabled: bool,
         metrics: &ActionMetrics,
         defer_retryable: bool,
@@ -210,7 +210,7 @@ impl DeferredInnerCounters {
         (),
         (
             broker_connectors::ConnectorError,
-            Option<Vec<Option<RuleActionCounters>>>,
+            Option<(usize, Vec<Option<RuleActionCounters>>)>,
         ),
     > {
         let (_exclusive, _shared) = if Self::inner_buffers_batches(inner, action_batch_enabled)
@@ -229,14 +229,24 @@ impl DeferredInnerCounters {
                 Ok(())
             }
             Err(err) => {
+                let (processed, inner_err) = err.into_partial();
+                let processed = processed.min(live_counters.len());
+                let remaining_counters = live_counters.split_off(processed);
+                let finished_counters = live_counters;
+                if processed > 0 {
+                    record_batch_outcome(&finished_counters, true);
+                    metrics
+                        .success
+                        .fetch_add(processed as u64, Ordering::Relaxed);
+                }
                 if defer_retryable
                     && !self.has_deferred()
-                    && super::action_sinks::outage_buffer::is_retryable_error(&err)
+                    && super::action_sinks::outage_buffer::is_retryable_error(&inner_err)
                 {
-                    return Err((err, Some(live_counters)));
+                    return Err((inner_err, Some((processed, remaining_counters))));
                 }
-                self.settle_send_outcome(false, pending_after, live_counters, metrics);
-                Err((err, None))
+                self.settle_send_outcome(false, pending_after, remaining_counters, metrics);
+                Err((inner_err, None))
             }
         }
     }
