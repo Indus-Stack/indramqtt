@@ -8229,34 +8229,16 @@ pub async fn create_connector(
     for old in replaced {
         let _ = old.flush().await;
     }
-    {
-        let ok = if let Some(sink) = conn_sink {
-            matches!(
-                tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
-                Ok(Ok(()))
-            )
-        } else {
-            matches!(
-                tokio::time::timeout(
-                    crate::v5::action_sinks::PROBE_TIMEOUT,
-                    crate::v5::action_validation::probe_connector_reachable_with_ssrf(
-                        &body,
-                        &settings.ssrf,
-                    ),
-                )
-                .await,
-                Ok(true)
-            )
-        };
-        let status = if ok { "connected" } else { "disconnected" };
-        let _recheck_guard = state.action_sink_locks.lock_tenant(&tenant).await;
-        let _ = state
-            .connectors
-            .update_status_if_generation(&name, &tenant, expected_gen, status);
-    }
-    crate::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |record| {
-        crate::v5::action_sinks::action_targets_connector(&state.connectors, record, &name)
-    })
+    probe_connector_after_write(
+        &state,
+        name.clone(),
+        tenant.clone(),
+        expected_gen,
+        created_enable,
+        conn_sink,
+        body.clone(),
+        settings.ssrf.clone(),
+    )
     .await;
     let current_doc = state
         .connectors
@@ -8829,7 +8811,58 @@ pub(crate) async fn update_connector_scoped(
     for old in replaced {
         let _ = old.flush().await;
     }
-    {
+    probe_connector_after_write(
+        &state,
+        bare.clone(),
+        updated_tenant.clone(),
+        expected_gen,
+        enable,
+        conn_sink,
+        body.clone(),
+        settings.ssrf.clone(),
+    )
+    .await;
+    let current_doc = state
+        .connectors
+        .get_if_generation(&bare, &updated_tenant, expected_gen)
+        .unwrap_or(body);
+    let body = redact_connector_doc(&connector_live_view(&current_doc, &state.engine));
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+/// Short inline wait for a fast local/reachable probe before returning the
+/// create/update response while the background probe continues up to
+/// `PROBE_TIMEOUT`. Prevents a blackholed target from holding the API for 5s
+/// while keeping immediate live status for responsive targets.
+const CREATE_UPDATE_PROBE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_connector_after_write(
+    state: &ApiState,
+    name: String,
+    tenant: String,
+    expected_gen: u64,
+    enable: bool,
+    conn_sink: Option<Arc<dyn broker_connectors::Sink>>,
+    body: serde_json::Value,
+    ssrf: broker_config::SsrfConf,
+) {
+    if !enable {
+        let _recheck_guard = state.action_sink_locks.lock_tenant(&tenant).await;
+        let _ = state.connectors.update_status_if_generation(
+            &name,
+            &tenant,
+            expected_gen,
+            "disconnected",
+        );
+        return;
+    }
+    let connectors = Arc::clone(&state.connectors);
+    let action_sink_locks = Arc::clone(&state.action_sink_locks);
+    let engine = Arc::clone(&state.engine);
+    let actions = Arc::clone(&state.actions);
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
         let ok = if let Some(sink) = conn_sink {
             matches!(
                 tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
@@ -8840,8 +8873,7 @@ pub(crate) async fn update_connector_scoped(
                 tokio::time::timeout(
                     crate::v5::action_sinks::PROBE_TIMEOUT,
                     crate::v5::action_validation::probe_connector_reachable_with_ssrf(
-                        &body,
-                        &settings.ssrf,
+                        &body, &ssrf,
                     ),
                 )
                 .await,
@@ -8849,24 +8881,17 @@ pub(crate) async fn update_connector_scoped(
             )
         };
         let status = if ok { "connected" } else { "disconnected" };
-        let _recheck_guard = state.action_sink_locks.lock_tenant(&updated_tenant).await;
-        let _ = state.connectors.update_status_if_generation(
-            &bare,
-            &updated_tenant,
-            expected_gen,
-            status,
-        );
-    }
-    crate::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |record| {
-        crate::v5::action_sinks::action_targets_connector(&state.connectors, record, &bare)
-    })
-    .await;
-    let current_doc = state
-        .connectors
-        .get_if_generation(&bare, &updated_tenant, expected_gen)
-        .unwrap_or(body);
-    let body = redact_connector_doc(&connector_live_view(&current_doc, &state.engine));
-    (StatusCode::OK, Json(body)).into_response()
+        {
+            let _recheck_guard = action_sink_locks.lock_tenant(&tenant).await;
+            let _ = connectors.update_status_if_generation(&name, &tenant, expected_gen, status);
+        }
+        crate::v5::action_sinks::probe_action_sinks(&engine, &actions, |record| {
+            crate::v5::action_sinks::action_targets_connector(&connectors, record, &name)
+        })
+        .await;
+        let _ = done_tx.send(());
+    });
+    let _ = tokio::time::timeout(CREATE_UPDATE_PROBE_WAIT, done_rx).await;
 }
 
 fn connector_scope_matches(

@@ -576,12 +576,50 @@ impl MySqlSinkCore {
             None => {
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
-                Ok(())
+                if outcome.rejected.is_empty() {
+                    Ok(())
+                } else {
+                    let failed_set: std::collections::HashSet<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let failed_indices: Vec<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let succeeded_indices: Vec<usize> = (0..outcome.processed.min(entries.len()))
+                        .filter(|idx| !failed_set.contains(idx))
+                        .collect();
+                    let first_msg = outcome
+                        .rejected
+                        .first()
+                        .map(|(_, msg)| msg.clone())
+                        .unwrap_or_else(|| "mysql rejected row".to_string());
+                    Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: succeeded_indices,
+                        failed: failed_indices,
+                        retryable: Vec::new(),
+                        source: Box::new(ConnectorError::Dispatch(first_msg)),
+                    })
+                }
             }
-            Some(e) => Err(ConnectorError::with_partial_processed(
-                outcome.processed.min(entries.len()),
-                e,
-            )),
+            Some(e) => {
+                let processed = outcome.processed.min(entries.len());
+                if outcome.rejected.is_empty() {
+                    Err(ConnectorError::with_partial_processed(processed, e))
+                } else {
+                    let failed_set: std::collections::HashSet<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let failed_indices: Vec<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let succeeded_indices: Vec<usize> = (0..processed)
+                        .filter(|idx| !failed_set.contains(idx))
+                        .collect();
+                    let retryable_indices: Vec<usize> = (processed..entries.len()).collect();
+                    Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: succeeded_indices,
+                        failed: failed_indices,
+                        retryable: retryable_indices,
+                        source: Box::new(e),
+                    })
+                }
+            }
         }
     }
 

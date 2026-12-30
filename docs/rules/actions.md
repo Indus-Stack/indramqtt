@@ -876,8 +876,15 @@ When an action hits a temporary fault, the broker stores the row in the action o
 
 - **Retried faults:** lost or reset connections, timeouts, HTTP `408`, HTTP `429`, and HTTP `5xx` answers. While a row waits, `queuing` includes it and each replay attempt increments `retried`.
 - **Non-retryable faults:** other HTTP `4xx` answers, authentication/permission failures, SSRF policy denials, and template/schema/constraint errors. These increment `failed` immediately and are not retried.
-- **Retention and size limits:** rows expire after `request_ttl` (which increments `dropped`). The buffer enforces `max_buffer_bytes` in memory (dropping the oldest row when full) and spills excess entries to disk within the per-tenant disk quota.
-- **Restarts:** buffered entries persisted to disk are loaded and replayed after a broker restart.
+- **Retention and size limits:** `max_buffer_bytes` limits only the queue before the first send. The outage buffer has its own limits:
+  - In memory: at most **4 MiB** and **1024** rows per action (oldest rows drop when full).
+  - On disk: at most **32 MiB** and **65,536** rows per action, and **128 MiB** across all actions of one tenant.
+  - Rows expire after `request_ttl` (which increments `dropped`).
+- **Outage buffer options** (under `resource_opts`):
+  - `buffer_memory_limit` (default `4MB`, maximum `4MB`). Higher values are clamped to `4MB`.
+  - `buffer_disk_limit` (default `32MB`, maximum `32MB`). Higher values are clamped to `32MB`.
+  - `resend_interval_ms` (default `2000`, minimum `500`). Lower values are clamped to `500`. Exponential backoff caps at `15000` ms while the target stays down.
+- **Restarts:** a clean stop flushes all waiting rows to disk and replays them after restart. After a crash or loss of power, only full pages written to disk are recovered, so rows still in memory can be lost.
 - **Delivery guarantee:** delivery is at-least-once. If a target stores a row and drops the connection before sending the acknowledgment, the target can receive that row two times.
 
 `PUT /api/v1/actions/{id}/metrics/reset` sets every counter to zero. A restart also starts every counter at zero.
@@ -943,6 +950,8 @@ status, _ = call("POST", "/api/v1/actions", {
         "batch_size": 2, "batch_time": "1s", "inflight_window": 3,
         "worker_pool_size": 2, "max_buffer_bytes": "1MB",
         "request_ttl": "30s", "query_mode": "async",
+        "buffer_memory_limit": "2MB", "buffer_disk_limit": "16MB",
+        "resend_interval_ms": 1000,
         "health_check_interval": "1h"}})
 assert status == 201, status
 status, rule = call("POST", "/api/v1/rules", {

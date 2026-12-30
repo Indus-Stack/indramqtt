@@ -1851,10 +1851,16 @@ impl PostgreSqlSinkCore {
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(rejected = 1, error = %root_err, "postgres rejected bad row");
-                    return Ok(());
+                    return Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: Vec::new(),
+                        failed: vec![0],
+                        retryable: Vec::new(),
+                        source: Box::new(root_err),
+                    });
                 }
                 let first_error = root_err.to_string();
-                let mut rejected = 0u64;
+                let mut succeeded_indices: Vec<usize> = (0..processed).collect();
+                let mut failed_indices: Vec<usize> = Vec::new();
                 let mut index = processed;
                 while index < batch.rows.len() {
                     let single = PgBatch {
@@ -1866,31 +1872,50 @@ impl PostgreSqlSinkCore {
                             .map(|p| vec![p.clone()]),
                     };
                     match self.transport.execute_batch(&single).await {
-                        Ok(()) => index += 1,
+                        Ok(()) => {
+                            succeeded_indices.push(index);
+                            index += 1;
+                        }
                         Err(row_error) => {
                             let row_data_error = match &row_error {
                                 ConnectorError::Dispatch(message) => is_pg_data_error(message),
                                 _ => false,
                             };
                             if row_data_error {
-                                rejected += 1;
+                                failed_indices.push(index);
                                 index += 1;
                             } else {
-                                if rejected > 0 {
-                                    self.rejected_rows.fetch_add(rejected, Ordering::Relaxed);
+                                if !failed_indices.is_empty() {
+                                    self.rejected_rows
+                                        .fetch_add(failed_indices.len() as u64, Ordering::Relaxed);
                                 }
-                                return Err(ConnectorError::with_partial_processed(
-                                    index, row_error,
-                                ));
+                                let retryable_indices: Vec<usize> =
+                                    (index..batch.rows.len()).collect();
+                                return Err(ConnectorError::BatchPartialOutcome {
+                                    succeeded: succeeded_indices,
+                                    failed: failed_indices,
+                                    retryable: retryable_indices,
+                                    source: Box::new(row_error),
+                                });
                             }
                         }
                     }
                 }
+                let rejected = failed_indices.len() as u64;
                 self.rejected_rows.fetch_add(rejected, Ordering::Relaxed);
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(rejected = rejected, error = %first_error, "postgres rejected bad rows");
-                Ok(())
+                if failed_indices.is_empty() {
+                    Ok(())
+                } else {
+                    Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: succeeded_indices,
+                        failed: failed_indices,
+                        retryable: Vec::new(),
+                        source: Box::new(root_err),
+                    })
+                }
             }
         }
     }
@@ -3351,9 +3376,23 @@ mod tests {
                 raw_payload: None,
             })
             .collect();
-        sink.send_batch(&items)
+        let err = sink
+            .send_batch(&items)
             .await
-            .expect("bad row 11 isolated without failing batch");
+            .expect_err("bad row 11 must be surfaced via BatchPartialOutcome");
+        match err {
+            ConnectorError::BatchPartialOutcome {
+                succeeded,
+                failed,
+                retryable,
+                ..
+            } => {
+                assert_eq!(succeeded.len(), 15);
+                assert_eq!(failed, vec![10]);
+                assert!(retryable.is_empty());
+            }
+            other => panic!("expected BatchPartialOutcome, got: {other:?}"),
+        }
         assert_eq!(sink.rejected_rows(), 1);
         let expected: Vec<String> = (0..16)
             .filter(|&i| i != 10)

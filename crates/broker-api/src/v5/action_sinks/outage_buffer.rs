@@ -3792,4 +3792,222 @@ mod tests {
         runtime.shutdown_outage_buffer(true).await;
         server.abort();
     }
+
+    #[tokio::test]
+    async fn postgres_rejected_rows_count_as_failed_not_success() {
+        let dir = temp_dir("pg_rejected_failed");
+        let transport = Arc::new(broker_connectors::MemoryPgTransport::new());
+        transport.fail_batches_containing(
+            b"BAD_PG_ROW",
+            "postgres driver error: 23514: new row violates check constraint",
+        );
+        let cfg = broker_connectors::PostgreSqlSinkConfig {
+            connection_url: "postgresql://u:p@127.0.0.1:5432/db".to_string(),
+            sql_template: "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)".to_string(),
+            pool_size: 1,
+            batch_size: 16,
+            batch_timeout_ms: 500,
+        };
+        let sink = Arc::new(
+            broker_connectors::PostgreSqlSink::new(cfg, transport)
+                .expect("pg sink")
+                .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 16,
+            batch_time: Duration::from_millis(20),
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 50,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_pg_rej", "act_pg_rej")),
+        );
+        let topic = Topic::new("sensors/pg").unwrap();
+
+        // Batch of 16 with row 11 rejected -> success = 15, failed = 1.
+        let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+            .map(|i| broker_connectors::SinkBatchItem {
+                topic: topic.clone(),
+                payload: if i == 10 {
+                    Bytes::from_static(b"BAD_PG_ROW")
+                } else {
+                    Bytes::from(format!("ok-{i}"))
+                },
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        let _ = runtime.send_batch(&items).await;
+        assert_eq!(metrics.snapshot().success, 15);
+        assert_eq!(metrics.snapshot().failed, 1);
+        runtime.shutdown_outage_buffer(true).await;
+
+        // Single rejected row -> failed = 1, success = 0.
+        let dir2 = temp_dir("pg_rejected_single");
+        let transport2 = Arc::new(broker_connectors::MemoryPgTransport::new());
+        transport2.fail_batches_containing(
+            b"BAD_PG_ROW",
+            "postgres driver error: 23514: new row violates check constraint",
+        );
+        let cfg2 = broker_connectors::PostgreSqlSinkConfig {
+            connection_url: "postgresql://u:p@127.0.0.1:5432/db".to_string(),
+            sql_template: "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)".to_string(),
+            pool_size: 1,
+            batch_size: 1,
+            batch_timeout_ms: 0,
+        };
+        let sink2 = Arc::new(
+            broker_connectors::PostgreSqlSink::new(cfg2, transport2)
+                .expect("pg sink2")
+                .with_external_outage_buffer(true),
+        );
+        let metrics2 = Arc::new(ActionMetrics::new());
+        let opts2 = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 50,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime2 = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink2 as Arc<dyn Sink>,
+            opts2,
+            Arc::clone(&metrics2),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir2, "t_pg_rej2", "act_pg_rej2")),
+        );
+        let _ = runtime2
+            .send(&topic, &Bytes::from_static(b"BAD_PG_ROW"), QoS::AtLeastOnce)
+            .await;
+        assert_eq!(metrics2.snapshot().success, 0);
+        assert_eq!(metrics2.snapshot().failed, 1);
+        runtime2.shutdown_outage_buffer(true).await;
+    }
+
+    #[tokio::test]
+    async fn mysql_rejected_rows_count_as_failed_not_success() {
+        struct RejectOneMySqlTransport;
+
+        #[async_trait::async_trait]
+        impl broker_connectors::MySqlTransport for RejectOneMySqlTransport {
+            async fn execute_batch(
+                &self,
+                batch: &broker_connectors::MySqlBatch,
+            ) -> broker_connectors::mysql::MySqlBatchOutcome {
+                let mut rejected = Vec::new();
+                for (i, row) in batch.rows.iter().enumerate() {
+                    if row.get(2).is_some_and(|p| p == b"BAD_MYSQL_ROW") {
+                        rejected.push((i, "mysql: 1062 Duplicate entry".to_string()));
+                    }
+                }
+                broker_connectors::mysql::MySqlBatchOutcome {
+                    processed: batch.rows.len(),
+                    rejected,
+                    error: None,
+                }
+            }
+        }
+
+        let dir = temp_dir("mysql_rejected_failed");
+        let cfg = broker_connectors::MySqlSinkConfig {
+            connection_url: "mysql://u:p@127.0.0.1:3306/db".to_string(),
+            sql_template: "INSERT INTO t (topic, qos, payload) VALUES (?, ?, ?)".to_string(),
+            pool_size: 1,
+            batch_size: 16,
+            batch_timeout_ms: 500,
+        };
+        let sink = Arc::new(
+            broker_connectors::MySqlSink::new(cfg, Arc::new(RejectOneMySqlTransport))
+                .expect("mysql sink")
+                .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 16,
+            batch_time: Duration::from_millis(20),
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 50,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_my_rej", "act_my_rej")),
+        );
+        let topic = Topic::new("sensors/mysql").unwrap();
+
+        // Batch of 16 with row 11 rejected -> success = 15, failed = 1.
+        let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+            .map(|i| broker_connectors::SinkBatchItem {
+                topic: topic.clone(),
+                payload: if i == 10 {
+                    Bytes::from_static(b"BAD_MYSQL_ROW")
+                } else {
+                    Bytes::from(format!("ok-{i}"))
+                },
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        let _ = runtime.send_batch(&items).await;
+        assert_eq!(metrics.snapshot().success, 15);
+        assert_eq!(metrics.snapshot().failed, 1);
+        runtime.shutdown_outage_buffer(true).await;
+
+        // Single rejected row -> failed = 1, success = 0.
+        let dir2 = temp_dir("mysql_rejected_single");
+        let cfg2 = broker_connectors::MySqlSinkConfig {
+            connection_url: "mysql://u:p@127.0.0.1:3306/db".to_string(),
+            sql_template: "INSERT INTO t (topic, qos, payload) VALUES (?, ?, ?)".to_string(),
+            pool_size: 1,
+            batch_size: 1,
+            batch_timeout_ms: 0,
+        };
+        let sink2 = Arc::new(
+            broker_connectors::MySqlSink::new(cfg2, Arc::new(RejectOneMySqlTransport))
+                .expect("mysql sink2")
+                .with_external_outage_buffer(true),
+        );
+        let metrics2 = Arc::new(ActionMetrics::new());
+        let opts2 = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 50,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime2 = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink2 as Arc<dyn Sink>,
+            opts2,
+            Arc::clone(&metrics2),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir2, "t_my_rej2", "act_my_rej2")),
+        );
+        let _ = runtime2
+            .send(
+                &topic,
+                &Bytes::from_static(b"BAD_MYSQL_ROW"),
+                QoS::AtLeastOnce,
+            )
+            .await;
+        assert_eq!(metrics2.snapshot().success, 0);
+        assert_eq!(metrics2.snapshot().failed, 1);
+        runtime2.shutdown_outage_buffer(true).await;
+    }
 }

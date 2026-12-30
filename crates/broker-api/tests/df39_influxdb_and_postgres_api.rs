@@ -541,3 +541,156 @@ async fn df39_postgres_action_batch_sql_validation() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn disabled_connector_create_and_update_do_not_probe() {
+    let dir = unique_dir("disabled-no-probe");
+    let (base, state, _registry) = start_api_with_dir(&dir).await;
+    let token = issue_admin_token(&state);
+    let client = reqwest::Client::new();
+
+    let res = client
+        .put(format!("{base}/api/v1/rule_engine"))
+        .bearer_auth(&token)
+        .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
+        .send()
+        .await
+        .expect("allow loopback ssrf");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local listener");
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted_bg = Arc::clone(&accepted);
+    let accept_task = tokio::spawn(async move {
+        while let Ok((_sock, _addr)) = listener.accept().await {
+            accepted_bg.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let res = client
+        .post(format!("{base}/api/v1/connectors"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "mqtt",
+            "name": "disabled_probe_conn",
+            "server": format!("127.0.0.1:{port}"),
+            "enable": false
+        }))
+        .send()
+        .await
+        .expect("create disabled connector");
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created: serde_json::Value = res.json().await.expect("create json");
+    assert_eq!(
+        created["status"],
+        json!("disconnected"),
+        "created: {created}"
+    );
+
+    let res = client
+        .put(format!("{base}/api/v1/connectors/disabled_probe_conn"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "mqtt",
+            "name": "disabled_probe_conn",
+            "server": format!("127.0.0.1:{port}"),
+            "enable": false
+        }))
+        .send()
+        .await
+        .expect("update disabled connector");
+    assert_eq!(res.status(), StatusCode::OK);
+    let updated: serde_json::Value = res.json().await.expect("update json");
+    assert_eq!(
+        updated["status"],
+        json!("disconnected"),
+        "updated: {updated}"
+    );
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        0,
+        "disabled connector must not open a probe connection"
+    );
+
+    accept_task.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn enabled_connector_unreachable_target_does_not_block_five_seconds() {
+    let dir = unique_dir("enabled-probe-cap");
+    let (base, state, _registry) = start_api_with_dir(&dir).await;
+    let token = issue_admin_token(&state);
+    let client = reqwest::Client::new();
+
+    let res = client
+        .put(format!("{base}/api/v1/rule_engine"))
+        .bearer_auth(&token)
+        .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
+        .send()
+        .await
+        .expect("allow loopback ssrf");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Hold accepted sockets open without sending CONNACK so the probe hangs
+    // until PROBE_TIMEOUT unless create/update caps its inline wait.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind silent listener");
+    let port = listener.local_addr().unwrap().port();
+    let held = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let held_bg = Arc::clone(&held);
+    let accept_task = tokio::spawn(async move {
+        while let Ok((sock, _addr)) = listener.accept().await {
+            held_bg.lock().await.push(sock);
+        }
+    });
+
+    let start = std::time::Instant::now();
+    let res = client
+        .post(format!("{base}/api/v1/connectors"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "mqtt",
+            "name": "slow_probe_conn",
+            "server": format!("127.0.0.1:{port}"),
+            "enable": true
+        }))
+        .send()
+        .await
+        .expect("create enabled connector");
+    let create_elapsed = start.elapsed();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert!(
+        create_elapsed < Duration::from_secs(2),
+        "POST /api/v1/connectors blocked for {create_elapsed:?}"
+    );
+
+    let start = std::time::Instant::now();
+    let res = client
+        .put(format!("{base}/api/v1/connectors/slow_probe_conn"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "mqtt",
+            "name": "slow_probe_conn",
+            "server": format!("127.0.0.1:{port}"),
+            "enable": true
+        }))
+        .send()
+        .await
+        .expect("update enabled connector");
+    let update_elapsed = start.elapsed();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        update_elapsed < Duration::from_secs(2),
+        "PUT /api/v1/connectors/:id blocked for {update_elapsed:?}"
+    );
+
+    accept_task.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
