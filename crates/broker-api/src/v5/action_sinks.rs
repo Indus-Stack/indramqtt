@@ -1849,6 +1849,18 @@ fn param_string_map(record: &ActionRecord, key: &str) -> std::collections::HashM
 /// Check the action-owned value shapes before the sink is built.
 /// Presence is checked against the merged view (the action parameter,
 /// else the connector document).
+fn has_balanced_template_braces(template: &str) -> Result<(), String> {
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            return Err(format!("unclosed template variable in {template:?}"));
+        };
+        rest = &after[end + 1..];
+    }
+    Ok(())
+}
+
 pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), String> {
     if matches!(
         canonical_action_kind(record.action_type.as_str()),
@@ -2215,8 +2227,14 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
                     return Err(bad("message", "must be an object".to_string()));
                 }
                 if let Some(value) = message.get("value").filter(|v| !v.is_null()) {
-                    let text = value.as_str().unwrap_or("");
-                    if !["${.}", "${payload}"].contains(&text) {
+                    let Some(text) = value.as_str() else {
+                        return Err(bad("message.value", "must be a string".to_string()));
+                    };
+                    if canonical_action_kind(record.action_type.as_str()) == "kafka" {
+                        if let Err(err) = has_balanced_template_braces(text) {
+                            return Err(bad("message.value", err));
+                        }
+                    } else if !["${.}", "${payload}"].contains(&text) {
                         return Err(bad(
                             "message.value",
                             "only the whole-message value is supported: omit it or use ${.}"

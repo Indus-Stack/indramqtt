@@ -337,6 +337,7 @@ pub(crate) fn kafka_sink_config(
         partition_key_field: None,
         key_template: param_message_field(record, "key")
             .or_else(|| Some("${.clientid}".to_string())),
+        value_template: param_message_field(record, "value"),
         partitions,
         client_id: format!("indramqtt-{}", record.id),
         acks: acks.to_string(),

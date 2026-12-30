@@ -291,6 +291,7 @@ async fn test_into_connector_desugars_to_forward_action() {
                 topic_template: "out-${topic}".to_string(),
                 partition_key_field: Some("device_id".to_string()),
                 key_template: None,
+                value_template: None,
                 partitions: Some(4),
                 client_id: "test".to_string(),
                 acks: "1".to_string(),

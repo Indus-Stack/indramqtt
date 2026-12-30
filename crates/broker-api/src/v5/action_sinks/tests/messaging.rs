@@ -1444,3 +1444,50 @@ fn cn10_rabbitmq_accepts_separate_and_combined_port() {
         .expect("port 0 must fail");
     assert!(err.contains("port"), "{err}");
 }
+
+#[test]
+fn cn02_kafka_accepts_templated_message_value() {
+    let ok = mv02d_record(
+        "kafka-tpl",
+        "kafka",
+        "kafka:k1",
+        serde_json::json!({
+            "topic": "events",
+            "message": {
+                "key": "${clientid}",
+                "value": r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#
+            }
+        }),
+    );
+    required_action_parameters(&ok).expect("templated kafka message.value should pass");
+
+    let bad = mv02d_record(
+        "kafka-tpl-bad",
+        "kafka",
+        "kafka:k1",
+        serde_json::json!({
+            "topic": "events",
+            "message": {
+                "value": "bad-${clientid"
+            }
+        }),
+    );
+    let err = required_action_parameters(&bad).expect_err("unclosed template must fail");
+    assert!(err.contains("message.value"), "{err}");
+    assert!(err.contains("unclosed"), "{err}");
+
+    let non_string = mv02d_record(
+        "kafka-tpl-num",
+        "kafka",
+        "kafka:k1",
+        serde_json::json!({
+            "topic": "events",
+            "message": {
+                "value": 123
+            }
+        }),
+    );
+    let err =
+        required_action_parameters(&non_string).expect_err("non-string message.value must fail");
+    assert!(err.contains("must be a string"), "{err}");
+}

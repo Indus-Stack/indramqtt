@@ -150,6 +150,6 @@ async fn all_41_canonical_types_match_across_openapi_action_types_and_schemas() 
     check_required("tablestore", &["name", "connector", "table_name"]);
     check_required("timescaledb", &["name", "connector", "sql"]);
     check_required("webhook", &["name", "connector"]);
-    check_required("console", &["name"]);
+    check_required("console", &["name", "connector"]);
     check_required("disk_log", &["name", "connector"]);
 }

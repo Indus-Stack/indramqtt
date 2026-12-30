@@ -52,6 +52,11 @@ pub struct KafkaSinkConfig {
     /// `message.key` action field.
     #[serde(default)]
     pub key_template: Option<String>,
+    /// Value template rendered per event via `render_event_template`.
+    /// When `None`, `${.}`, or `${payload}`, the raw event payload bytes
+    /// are sent unchanged.
+    #[serde(default)]
+    pub value_template: Option<String>,
     #[serde(default)]
     pub partitions: Option<u32>,
     pub client_id: String,
@@ -134,6 +139,9 @@ impl KafkaSinkConfig {
         }
         if let Some(template) = &self.key_template {
             render_key_template(template, "dummy/topic", b"{}").map(|_| ())?;
+        }
+        if let Some(template) = &self.value_template {
+            render_value_template(template, "dummy/topic", b"{}").map(|_| ())?;
         }
         if let Some(template) = &self.headers_template {
             let rendered = render_header_template(template, "dummy/topic", b"{}");
@@ -221,6 +229,20 @@ pub fn partition_for_key(key: Option<&[u8]>, partitions: u32) -> i32 {
         Some(key) => ((murmur2(key) & 0x7fffffff) % partitions) as i32,
         None => 0,
     }
+}
+
+/// Render a Kafka message value template. Whole-message sentinels
+/// (`${.}` and `${payload}`) pass the payload bytes through unchanged;
+/// any other template renders via `render_event_template`.
+pub fn render_value_template(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>> {
+    if matches!(template, "${.}" | "${payload}") {
+        return Ok(payload.to_vec());
+    }
+    let raw = super::current_raw_payload();
+    let effective_raw = raw.as_deref().unwrap_or(payload);
+    let vars = [("topic", topic.to_string())];
+    super::render_event_template(template, &vars, payload, Some(effective_raw))
+        .map(String::into_bytes)
 }
 
 /// Render one header value template: `${topic}` takes the event
@@ -815,11 +837,17 @@ impl KafkaSink {
                 ));
             }
         }
+        let value = match &self.config.value_template {
+            Some(template) => {
+                Bytes::from(render_value_template(template, topic.as_str(), payload)?)
+            }
+            None => payload.clone(),
+        };
         Ok(KafkaRecord {
             topic: rendered,
             partition,
             key,
-            value: payload.clone(),
+            value,
             headers,
             timestamp_ms: now_millis(),
         })
@@ -941,6 +969,7 @@ mod tests {
             topic_template: "kafka-telemetry-${topic}".to_string(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
+            value_template: None,
             partitions: Some(12),
             client_id: "indra-test".to_string(),
             acks: "all".to_string(),
@@ -1300,6 +1329,7 @@ mod tests {
             topic_template: topic.clone(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
+            value_template: None,
             partitions: Some(PARTITIONS),
             client_id: "indra-qual-b324-admin".to_string(),
             acks: "all".to_string(),
@@ -1348,6 +1378,7 @@ mod tests {
             topic_template: topic.clone(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
+            value_template: None,
             partitions: Some(PARTITIONS),
             client_id: "indra-qual-b324".to_string(),
             acks: "all".to_string(),
@@ -1554,5 +1585,35 @@ mod tests {
             Err(error) => eprintln!("qual delete topic rpc failed: {error}"),
         }
         eprintln!("qual cleanup: deleted topic {topic}");
+    }
+
+    #[test]
+    fn test_value_template_rendering() {
+        let row = br#"{"clientid":"dev-1","temp":20.5,"note":"ok"}"#;
+        assert_eq!(
+            render_value_template("${.}", "e2e/t", row).unwrap(),
+            row.to_vec()
+        );
+        assert_eq!(
+            render_value_template("${payload}", "e2e/t", row).unwrap(),
+            row.to_vec()
+        );
+        let rendered = render_value_template(
+            r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#,
+            "e2e/t",
+            row,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(rendered).unwrap(),
+            r#"{"clientid":"dev-1","temp":20.5,"note":"ok"}"#
+        );
+        assert!(render_value_template("bad-${clientid", "e2e/t", row).is_err());
+
+        let mut cfg = test_config();
+        cfg.value_template = Some("bad-${clientid".to_string());
+        assert!(cfg.validate().is_err());
+        cfg.value_template = Some(r#"{"temp":${temp}}"#.to_string());
+        assert!(cfg.validate().is_ok());
     }
 }

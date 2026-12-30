@@ -22,6 +22,7 @@ fn base_config() -> KafkaSinkConfig {
         topic_template: "events".to_string(),
         partition_key_field: Some("device_id".to_string()),
         key_template: None,
+        value_template: None,
         partitions: None,
         client_id: "cx04-test".to_string(),
         acks: "all".to_string(),
