@@ -61,10 +61,8 @@ fn action_owned_kind_covers_the_mv02b_kinds() {
     ] {
         assert!(action_owned_kind(kind), "{kind} owns a runtime");
     }
-    // MV-03a owns these runtimes now; they are covered by
-    // `action_owned_kind_covers_the_mv03a_kinds`. Timescaledb stays
-    // pending, so it still owns no runtime.
-    assert!(!action_owned_kind("timescaledb"));
+    // CN-14 owns the timescaledb action runtime via the PG-family builder.
+    assert!(action_owned_kind("timescaledb"));
 }
 
 /// Read the shape error of present-but-invalid action parameters.

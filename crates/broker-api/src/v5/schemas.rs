@@ -708,22 +708,6 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             &["name", "server", "database"],
         ),
     );
-    schemas.insert(
-        "bridge_sqlserver.post_connector".to_string(),
-        obj_schema_with_type(
-            "sqlserver",
-            json!({
-                "server": str_prop("127.0.0.1:1433"),
-                "database": str_prop("master"),
-                "username": str_prop("sa"),
-                "password": pwd_prop(),
-                "pool_size": int_prop(8),
-                "trust_server_certificate": bool_prop(false),
-                "ssl": ssl_prop()
-            }),
-            &["name", "server", "database"],
-        ),
-    );
 
     // 31. CockroachDB
     schemas.insert(
@@ -1480,7 +1464,7 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
 
     // TimescaleDB action
     schemas.insert(
-        "timescaledb.post_bridge_v2".to_string(),
+        "bridge_timescale.post_bridge_v2".to_string(),
         obj_schema_with_type(
             "timescaledb",
             json!({

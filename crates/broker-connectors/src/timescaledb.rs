@@ -104,14 +104,20 @@ impl TimescaleDbSinkConfig {
                 self.time_column
             )));
         }
-        let mut referenced = super::postgres::referenced_params(&self.sql_template)?;
-        referenced.sort_unstable();
-        referenced.dedup();
-        if referenced != vec![1, 2, 3, 4] {
-            return Err(ConnectorError::Dispatch(format!(
-                "timescaledb sql_template must reference exactly $1 (time), $2 (device_id), \
-                 $3 (topic) and $4 (metrics), got {referenced:?}"
-            )));
+        let compiled = super::postgres::compile_emqx_sql(
+            &self.sql_template,
+            super::postgres::SqlPlaceholderStyle::Dollar,
+        );
+        if compiled.params.is_empty() {
+            let mut referenced = super::postgres::referenced_params(&self.sql_template)?;
+            referenced.sort_unstable();
+            referenced.dedup();
+            if referenced != vec![1, 2, 3, 4] {
+                return Err(ConnectorError::Dispatch(format!(
+                    "timescaledb sql_template must reference exactly $1 (time), $2 (device_id), \
+                     $3 (topic) and $4 (metrics), got {referenced:?}"
+                )));
+            }
         }
         if self.pool_size == 0 {
             return Err(ConnectorError::Dispatch(
@@ -201,7 +207,7 @@ impl TimescaleDbTransport for MockTimescaleTransport {
 
 /// Checkout timeout for one driver connection: 5 s bounds the handshake
 /// (the protocol requires a bound, not a specific value).
-const TS_DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const TS_DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Per-batch statement timeout: 10 s bounds each exchange.
 const TS_DRIVER_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1447,5 +1453,24 @@ mod tests {
             "qual done: rows={} table={table} cleaned table",
             ROWS + RECOVERY_ROWS
         );
+    }
+
+    #[test]
+    fn cn14_emqx_sql_validation_and_3s_connect_timeout() {
+        let mut cfg = test_config();
+        cfg.sql_template =
+            "INSERT INTO telemetry(clientid, topic, temp, payload) VALUES (${clientid}, ${topic}, ${temp}, ${payload})"
+                .to_string();
+        assert!(cfg.validate().is_ok());
+        assert_eq!(TS_DRIVER_CONNECT_TIMEOUT, Duration::from_secs(3));
+        let compiled = super::super::postgres::compile_emqx_sql(
+            &cfg.sql_template,
+            super::super::postgres::SqlPlaceholderStyle::Dollar,
+        );
+        assert_eq!(
+            compiled.params,
+            vec!["clientid", "topic", "temp", "payload"]
+        );
+        assert!(compiled.sql.contains("VALUES ($1, $2, $3, $4)"));
     }
 }
