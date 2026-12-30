@@ -2579,6 +2579,22 @@ async fn apply_bind_request_inner(
             // A queued API-kick Will and this reconnect must observe one
             // ordering: cancellation and the new binding form one step.
             let reconnect_gate = shared.will_delay.reconnect_gate.lock().await;
+            if shared.sessions.is_tenant_blocked(&tenant_for_bind) {
+                drop(reconnect_gate);
+                let rc = if req.protocol_version == 5 {
+                    0x87u8
+                } else {
+                    5u8
+                };
+                return Some(refusal_for_req(
+                    frame,
+                    &req,
+                    rc,
+                    recv_max,
+                    alias_max,
+                    server_max_pkt,
+                ));
+            }
             will_delay::on_connect_bind(shared, &tenant_for_bind, &req.client_id, req.clean_start)
                 .await;
             let (session, present, expired_swept, stale_conn) =
@@ -11618,6 +11634,10 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
     state.will_delay_tx = Some(shared.will_delay.api_sender());
+    let will_delay_store = shared.will_delay.clone();
+    state.will_delay_cancel_tenant = Some(Arc::new(move |tenant: &str| {
+        will_delay_store.cancel_tenant(tenant);
+    }));
     state.stats = shared.stats.clone();
     // Share the kernel's readiness flag (W1-27) so `GET /status` reports
     // the same atomic the kernel marks ready. One `Arc` clone, one load

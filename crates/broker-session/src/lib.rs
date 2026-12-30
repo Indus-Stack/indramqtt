@@ -3426,6 +3426,8 @@ pub struct SessionManager {
     subscription_store: RwLock<Option<Arc<SubscriptionStore>>>,
     /// Shared bounded quota store for native MQTT, `/ws/mqtt`, and unbind paths.
     quota_store: Arc<quota_store::QuotaStore>,
+    /// Tenants temporarily blocked from accepting new connections during delete.
+    blocked_tenants: RwLock<std::collections::HashSet<String>>,
 }
 
 /// Outcome of [`SessionManager::restore_durable_subscriptions`].
@@ -3529,12 +3531,132 @@ impl SessionManager {
             max_subscriptions: AtomicUsize::new(10_000),
             subscription_store: RwLock::new(None),
             quota_store: Arc::new(quota_store::QuotaStore::default()),
+            blocked_tenants: RwLock::new(std::collections::HashSet::new()),
         }
     }
 
     /// Shared bounded quota store owned by this session manager.
     pub fn quota(&self) -> Arc<quota_store::QuotaStore> {
         Arc::clone(&self.quota_store)
+    }
+
+    /// Block new connections for `tenant` while it is being deleted.
+    pub fn block_tenant(&self, tenant: &str) {
+        self.blocked_tenants.write().insert(tenant.to_string());
+    }
+
+    /// Lift the temporary delete block for `tenant`.
+    pub fn unblock_tenant(&self, tenant: &str) {
+        self.blocked_tenants.write().remove(tenant);
+    }
+
+    /// True while `tenant` is blocked from accepting new connections.
+    pub fn is_tenant_blocked(&self, tenant: &str) -> bool {
+        self.blocked_tenants.read().contains(tenant)
+    }
+
+    /// Remove all in-memory and on-disk session state for `tenant` (both
+    /// connected and disconnected sessions). Returns `(client_id, filters)`
+    /// pairs so the caller can drop all corresponding router entries.
+    pub fn remove_all_in_tenant(&self, tenant: &str) -> Vec<(String, Vec<TopicFilter>)> {
+        let removed_map = self.sessions.write().remove(tenant);
+        let mut removed_subs = Vec::new();
+        let mut removed_clients = std::collections::HashSet::new();
+        let mut detached_count = 0u64;
+        let mut usernames_to_release = Vec::new();
+        let mut quota_slots_to_release = Vec::new();
+        let mut conn_ids_to_prune = Vec::new();
+
+        if let Some(inner) = removed_map {
+            removed_subs.reserve(inner.len());
+            for (client_id, session) in inner {
+                let conn_id = session.conn_id.write().take();
+                let was_connected = {
+                    let mut conn = session.connected.write();
+                    let was = *conn;
+                    *conn = false;
+                    was
+                };
+                if was_connected {
+                    detached_count = detached_count.saturating_add(1);
+                }
+                if let Some(cid) = conn_id {
+                    conn_ids_to_prune.push((cid, client_id.clone()));
+                }
+                session.clear_aliases();
+                let _ = session.take_last_will();
+                session.set_pending_will_deadline_ms(None);
+                session.offline_queue.write().clear();
+                session.clear_inflight();
+                session.clear_qos2_inbound();
+                session.clear_qos2_outbound();
+                let filters: Vec<TopicFilter> = session
+                    .subscriptions
+                    .write()
+                    .drain()
+                    .map(|(f, _)| f)
+                    .collect();
+                if let Some(username) = session.username.read().clone() {
+                    usernames_to_release.push(username);
+                }
+                if let Some(slot_key) = session.take_quota_slot_key() {
+                    quota_slots_to_release.push(slot_key);
+                }
+                removed_clients.insert(client_id.clone());
+                removed_subs.push((client_id, filters));
+            }
+        }
+
+        if detached_count > 0 {
+            #[allow(deprecated)]
+            let _ = self
+                .connected_count
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                    Some(n.saturating_sub(detached_count))
+                });
+        }
+        for username in usernames_to_release {
+            self.release_connection_slot_in_tenant(tenant, &username);
+        }
+        for slot_key in quota_slots_to_release {
+            self.quota_store.release_connection(tenant, &slot_key);
+        }
+        if !conn_ids_to_prune.is_empty() {
+            let mut index = self.conn_index.write();
+            for (cid, client_id) in conn_ids_to_prune {
+                let key = SessionKey::new(tenant, &client_id);
+                if index.get(&cid).is_some_and(|owner| owner == &key) {
+                    index.remove(&cid);
+                }
+            }
+        }
+        self.buckets.write().remove(tenant);
+
+        let offline_store = self.offline_store.read().clone();
+        if let Some(store) = offline_store {
+            for client_id in &removed_clients {
+                store.remove_in_tenant(tenant, client_id);
+            }
+            for (t, c) in store.queue_keys() {
+                if t == tenant {
+                    store.remove_in_tenant(&t, &c);
+                }
+            }
+        }
+
+        let sub_store = self.subscription_store.read().clone();
+        if let Some(store) = sub_store {
+            for client_id in &removed_clients {
+                store.remove_in_tenant(tenant, client_id);
+            }
+            for (t, c) in store.session_keys() {
+                if t == tenant {
+                    store.remove_in_tenant(&t, &c);
+                }
+            }
+        }
+
+        removed_subs
     }
 
     /// Durable offline backing installed by the kernel at boot (`None` =

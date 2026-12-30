@@ -171,6 +171,21 @@ impl WillDelayStore {
         removed
     }
 
+    /// Cancels and drops all pending delayed wills for `tenant`.
+    pub fn cancel_tenant(&self, tenant: &str) -> usize {
+        let mut guard = self.entries.lock();
+        let keys: Vec<(String, String)> =
+            guard.keys().filter(|(t, _)| t == tenant).cloned().collect();
+        let mut removed = 0;
+        for key in keys {
+            if let Some(entry) = guard.remove(&key) {
+                entry.session.set_pending_will_deadline_ms(None);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         self.entries.lock().values().map(|e| e.deadline).min()
     }
@@ -387,6 +402,10 @@ pub(crate) fn spawn(shared: Shared) {
                     let tenant = will.tenant.clone();
                     let to_publish = {
                         let _gate = shared.will_delay.reconnect_gate.lock().await;
+                        if shared.sessions.is_tenant_blocked(&tenant) {
+                            session.set_pending_will_deadline_ms(None);
+                            continue;
+                        }
                         let current = shared.sessions.get_in_tenant(&tenant, &session.client_id);
                         match current {
                             // The same session resumed before the API message was

@@ -314,6 +314,24 @@ impl WheelInner {
         ids
     }
 
+    /// Drop every entry whose publisher tenant matches.
+    /// Returns the removed ids so the caller can rewrite the file without
+    /// them while keeping other tenants intact.
+    fn remove_tenant(&mut self, tenant: &str) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.each_slot_mut(|slot| {
+            slot.retain(|entry| {
+                if entry.publisher_tenant == tenant {
+                    ids.push(entry.id);
+                    false
+                } else {
+                    true
+                }
+            });
+        });
+        ids
+    }
+
     /// Clone every waiting entry. The caller sorts the copy; the wheel
     /// order is slot order, not id order.
     fn snapshot(&self) -> Vec<DelayedEntry> {
@@ -755,6 +773,16 @@ impl DelayedScheduler {
     /// Returns the count dropped. Management plane only.
     pub fn remove_by_topic_in_tenant(&self, topic: &str, tenant: &str) -> usize {
         let ids = self.wheel.lock().remove_topic_in_tenant(topic, tenant);
+        let count = ids.len();
+        self.remove_ids(&ids);
+        count
+    }
+
+    /// Drop every waiting entry owned by `tenant` from the wheel and the
+    /// file, preserving entries owned by other tenants. Returns the count
+    /// dropped. Management plane only.
+    pub fn remove_by_tenant(&self, tenant: &str) -> usize {
+        let ids = self.wheel.lock().remove_tenant(tenant);
         let count = ids.len();
         self.remove_ids(&ids);
         count

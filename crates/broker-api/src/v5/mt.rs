@@ -786,14 +786,41 @@ pub async fn delete_ns(State(state): State<ApiState>, Path(ns): Path<String>) ->
     if validate_ns_id(&ns).is_err() {
         return ApiError::BadRequest(format!("field `ns` {ns:?} is not valid")).into_response();
     }
-    kick_all_in_tenant(&state, &ns);
-    if let Err(message) = remove_tenant_credentials(&state, &ns) {
-        return ApiError::InternalError(message).into_response();
-    }
-    if let Err(message) = purge_tenant(&state, &ns).await {
+    if let Err(message) = delete_one_tenant(&state, &ns).await {
         return ApiError::InternalError(message).into_response();
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+struct TenantBlockGuard<'a> {
+    sessions: &'a broker_session::SessionManager,
+    tenant: &'a str,
+}
+
+impl<'a> TenantBlockGuard<'a> {
+    fn new(sessions: &'a broker_session::SessionManager, tenant: &'a str) -> Self {
+        sessions.block_tenant(tenant);
+        Self { sessions, tenant }
+    }
+}
+
+impl Drop for TenantBlockGuard<'_> {
+    fn drop(&mut self) {
+        self.sessions.unblock_tenant(self.tenant);
+    }
+}
+
+/// Delete one tenant in strict order:
+/// 1. Block new connections and remove tenant credentials.
+/// 2. Disconnect all connected clients (clearing any armed wills).
+/// 3. Remove delayed wills, delayed messages, all sessions (in-memory and
+///    on-disk) and their router subscriptions, then purge all remaining
+///    tenant stores.
+async fn delete_one_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
+    let _block_guard = TenantBlockGuard::new(&state.sessions, tenant);
+    remove_tenant_credentials(state, tenant)?;
+    kick_all_in_tenant(state, tenant);
+    purge_tenant(state, tenant).await
 }
 
 /// Applies the stored retained cap of every managed namespace to the
@@ -872,6 +899,18 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
         .bans
         .clear_tenant(tenant)
         .map_err(|error| format!("cannot drop bans of tenant {tenant:?}: {error}"))?;
+    if let Some(cancel) = state.will_delay_cancel_tenant.as_ref() {
+        cancel(tenant);
+    }
+    state.delayed.remove_by_tenant(tenant);
+    let removed_sessions = state.sessions.remove_all_in_tenant(tenant);
+    for (client_id, filters) in removed_sessions {
+        for filter in filters {
+            state
+                .router
+                .unsubscribe_in_tenant(&filter, &client_id, tenant);
+        }
+    }
     state
         .retained
         .clear_tenant(tenant)
@@ -893,6 +932,7 @@ fn kick_all_in_tenant(state: &ApiState, tenant: &str) {
         let Some(session) = state.sessions.get_in_tenant(tenant, &client_id) else {
             continue;
         };
+        let _ = session.take_last_will();
         let conn_id = *session.conn_id.read();
         let Some(conn_id) = conn_id else {
             continue;
@@ -1302,11 +1342,7 @@ pub async fn bulk_delete_ns(State(state): State<ApiState>, body: bytes::Bytes) -
         if is_default_ns(ns) || validate_ns_id(ns).is_err() {
             continue;
         }
-        kick_all_in_tenant(&state, ns);
-        if let Err(message) = remove_tenant_credentials(&state, ns) {
-            return ApiError::InternalError(message).into_response();
-        }
-        if let Err(message) = purge_tenant(&state, ns).await {
+        if let Err(message) = delete_one_tenant(&state, ns).await {
             return ApiError::InternalError(message).into_response();
         }
     }
