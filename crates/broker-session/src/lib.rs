@@ -3430,6 +3430,10 @@ pub struct SessionManager {
     blocked_tenants: RwLock<std::collections::HashSet<String>>,
     /// Monotonic delete epoch per tenant, incremented on each tenant session purge.
     tenant_delete_epochs: RwLock<std::collections::HashMap<String, u64>>,
+    /// Global monotonic counter incremented on every tenant delete/purge.
+    delete_seq: AtomicU64,
+    /// Last global delete sequence observed for each purged tenant.
+    tenant_last_delete_seq: RwLock<std::collections::HashMap<String, u64>>,
 }
 
 /// Outcome of [`SessionManager::restore_durable_subscriptions`].
@@ -3535,6 +3539,8 @@ impl SessionManager {
             quota_store: Arc::new(quota_store::QuotaStore::default()),
             blocked_tenants: RwLock::new(std::collections::HashSet::new()),
             tenant_delete_epochs: RwLock::new(std::collections::HashMap::new()),
+            delete_seq: AtomicU64::new(0),
+            tenant_last_delete_seq: RwLock::new(std::collections::HashMap::new()),
         }
     }
 
@@ -3567,8 +3573,31 @@ impl SessionManager {
             .unwrap_or(0)
     }
 
-    /// Increment and return the monotonic delete epoch for `tenant`.
+    /// Return the global monotonic tenant delete sequence counter.
+    pub fn global_delete_seq(&self) -> u64 {
+        self.delete_seq.load(Ordering::SeqCst)
+    }
+
+    /// Return the last global delete sequence recorded for `tenant` (0 if never purged).
+    pub fn tenant_last_delete_seq(&self, tenant: &str) -> u64 {
+        self.tenant_last_delete_seq
+            .read()
+            .get(tenant)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Increment and return the monotonic delete epoch for `tenant`, advancing
+    /// the global delete sequence so concurrent binds resolved to a different
+    /// tenant after auth still observe the purge.
     pub fn bump_tenant_delete_epoch(&self, tenant: &str) -> u64 {
+        let seq = self
+            .delete_seq
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1);
+        self.tenant_last_delete_seq
+            .write()
+            .insert(tenant.to_string(), seq);
         let mut epochs = self.tenant_delete_epochs.write();
         let entry = epochs.entry(tenant.to_string()).or_insert(0);
         *entry = entry.saturating_add(1);

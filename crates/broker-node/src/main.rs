@@ -1452,8 +1452,7 @@ async fn apply_bind_request_inner(
     // Reuse keeps one bind at one count.
     let mut cached_none_tenant: Option<String> = None;
     let mut cached_verified_tenant: Option<String> = None;
-    let mut pre_auth_tenant: Option<String> = None;
-    let mut pre_auth_delete_epoch: u64 = 0;
+    let mut pre_auth_delete_seq: u64 = 0;
     let mut acquired_slot_user: Option<(String, String)> = None;
     let mut pre_validated_will = None;
     let mut incumbent_session_bind: Option<Arc<broker_session::Session>> = None;
@@ -1491,9 +1490,10 @@ async fn apply_bind_request_inner(
                 Ok(res) => res,
                 Err(reply) => return reply,
             };
-        // Store the render and tenant delete epoch before authentication runs.
-        pre_auth_delete_epoch = shared.sessions.tenant_delete_epoch(&tenant_for_ban);
-        pre_auth_tenant = Some(tenant_for_ban.clone());
+        // Capture the global delete sequence before authentication runs so a
+        // principal remapped to another tenant still observes any delete of
+        // the final resolved tenant that ran during authentication.
+        pre_auth_delete_seq = shared.sessions.global_delete_seq();
         cached_none_tenant = Some(tenant_for_ban.clone());
         if shared.bans.is_banned_in_tenant(
             &tenant_for_ban,
@@ -2583,11 +2583,11 @@ async fn apply_bind_request_inner(
             // A queued API-kick Will and this reconnect must observe one
             // ordering: cancellation and the new binding form one step.
             let reconnect_gate = shared.will_delay.reconnect_gate.lock().await;
-            let delete_epoch_changed = pre_auth_tenant
-                .as_deref()
-                .is_some_and(|pre| pre == tenant_for_bind)
-                && shared.sessions.tenant_delete_epoch(&tenant_for_bind) != pre_auth_delete_epoch;
-            if shared.sessions.is_tenant_blocked(&tenant_for_bind) || delete_epoch_changed {
+            if should_refuse_bind_for_delete(
+                &shared.sessions,
+                &tenant_for_bind,
+                pre_auth_delete_seq,
+            ) {
                 drop(reconnect_gate);
                 let rc = if req.protocol_version == 5 {
                     0x87u8
@@ -13148,5 +13148,42 @@ async fn delayed_batch_entry_skipped_when_tenant_deleted_after_claim() {
     assert!(
         del_retained.is_none(),
         "deleted tenant must receive zero retained messages"
+    );
+}
+
+/// Return true when a post-auth bind for `tenant` must be refused because
+/// `tenant` is currently blocked or was purged after `pre_auth_delete_seq`.
+fn should_refuse_bind_for_delete(
+    sessions: &SessionManager,
+    tenant: &str,
+    pre_auth_delete_seq: u64,
+) -> bool {
+    sessions.is_tenant_blocked(tenant)
+        || sessions.tenant_last_delete_seq(tenant) > pre_auth_delete_seq
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn bind_refused_when_remapped_tenant_deleted_during_auth() {
+    let shared = Shared::new();
+
+    // Pre-auth resolves to "default"; capture global delete seq before auth.
+    let pre_auth_tenant = "default";
+    let pre_auth_delete_seq = shared.sessions.global_delete_seq();
+
+    // Simulate auth remapping the verified principal to "tenant-b" while
+    // "tenant-b" is purged concurrently before bind acquires reconnect_gate.
+    let _removed = shared.sessions.remove_all_in_tenant("tenant-b");
+    let final_tenant = "tenant-b";
+    assert_ne!(pre_auth_tenant, final_tenant);
+    assert!(
+        should_refuse_bind_for_delete(&shared.sessions, final_tenant, pre_auth_delete_seq),
+        "bind remapped to a tenant deleted after pre_auth_delete_seq must be refused"
+    );
+
+    // A tenant not deleted during auth remains allowed.
+    assert!(
+        !should_refuse_bind_for_delete(&shared.sessions, "tenant-c", pre_auth_delete_seq),
+        "bind for an untouched tenant must remain allowed"
     );
 }
