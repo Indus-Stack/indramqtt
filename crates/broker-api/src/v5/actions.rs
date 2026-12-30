@@ -911,7 +911,7 @@ pub async fn create_action(
     }
     let staged = match crate::v5::action_sinks::stage_action_sink(&state.connectors, &entry) {
         Ok(staged) => staged,
-        Err(message) => return ApiError::BadRequest(message).into_response(),
+        Err(message) => return ApiError::AlreadyExists(message).into_response(),
     };
     let insert_result = {
         let _quota_tx = state
@@ -1306,6 +1306,7 @@ pub async fn update_action(
             map.insert("parameters".to_string(), stored.parameters.clone());
         }
         broker_config::secrets::restore_masked_secrets(&mut body, &old);
+        super::action_validation::preserve_omitted_secrets(&mut body, &old);
     }
     if let Err(message) = super::action_validation::reject_non_empty_fallback_actions(&body) {
         return ApiError::BadRequest(message).into_response();

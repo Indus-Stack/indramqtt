@@ -1571,17 +1571,6 @@ pub(crate) fn stage_action_sink(
     }
     let resource_opts = ActionResourceOpts::parse(&record.id, &record.resource_opts)?;
     if !action_owned_kind(&record.action_type) {
-        if let Some(reference) = action_connector_references(record).into_iter().next() {
-            if super::rules::resolve_action_connector_in_tenant(
-                connectors,
-                &reference,
-                &record.tenant,
-            )
-            .is_none()
-            {
-                return Err(format!("connector '{reference}' not found"));
-            }
-        }
         // This kind owns no action runtime yet, so only the documented
         // defaults are safe. A non-default value is refused instead of
         // stored as an ignored setting.
@@ -1632,7 +1621,18 @@ pub(crate) fn stage_action_sink(
     let Some((_, doc)) =
         super::rules::resolve_action_connector_in_tenant(connectors, &reference, &record.tenant)
     else {
-        return Err(format!("connector '{reference}' not found"));
+        // A dangling connector does not accept an action that is
+        // missing its own required field.
+        required_action_parameters(record)?;
+        return Ok(ActionSinkStage {
+            sink: None,
+            wiring: ActionWiring::Failed(format!(
+                "connector {reference:?} of the action not found (field `connector`)"
+            )),
+            resource_opts,
+            health_target: None,
+            probe_on_create: false,
+        });
     };
     required_action_parameters(record)?;
     let ssrf = connectors.ssrf();

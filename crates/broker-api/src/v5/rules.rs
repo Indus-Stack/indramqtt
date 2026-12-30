@@ -1235,6 +1235,38 @@ impl ConnectorStore {
             .copied()
     }
 
+    /// Return a clone of `id`'s document ONLY when `(tenant, id, expected_gen)`
+    /// still matches the current live entry. Prevents post-probe response reads
+    /// from returning another tenant's document when an ID is recycled.
+    pub fn get_if_generation(
+        &self,
+        id: &str,
+        expected_tenant: &str,
+        expected_gen: u64,
+    ) -> Option<serde_json::Value> {
+        let canonical = broker_config::canonical_rule_tenant(expected_tenant);
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let doc = inner.iter().find(|c| connector_doc_matches(c, id))?;
+        let stored_id = super::connectors::connector_id_of(doc);
+        let gen_ok = self
+            .generations
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(stored_id)
+            .copied()
+            == Some(expected_gen);
+        if !gen_ok {
+            return None;
+        }
+        if broker_config::canonical_rule_tenant(&self.tenant_of(stored_id)) != canonical {
+            return None;
+        }
+        Some(doc.clone())
+    }
+
     /// Count stored connectors belonging to `tenant`.
     pub fn count_for_tenant(&self, tenant: &str) -> usize {
         let canonical = broker_config::canonical_rule_tenant(tenant);
@@ -1617,6 +1649,18 @@ impl ConnectorStore {
             inner[pos] = doc;
         } else {
             inner.push(doc);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn upsert_in_tenant(&self, doc: serde_json::Value, tenant: &str) {
+        let id = super::connectors::connector_id_of(&doc).to_string();
+        self.upsert(doc);
+        if !id.is_empty() {
+            self.tenants
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(id, broker_config::canonical_rule_tenant(tenant).to_string());
         }
     }
 
@@ -8214,7 +8258,10 @@ pub async fn create_connector(
         crate::v5::action_sinks::action_targets_connector(&state.connectors, record, &name)
     })
     .await;
-    let current_doc = state.connectors.get(&name).unwrap_or(body);
+    let current_doc = state
+        .connectors
+        .get_if_generation(&name, &tenant, expected_gen)
+        .unwrap_or(body);
     let body = redact_connector_doc(&connector_live_view(&current_doc, &state.engine));
 
     (StatusCode::CREATED, Json(body)).into_response()
@@ -8265,18 +8312,34 @@ pub async fn create_connector(
 pub async fn update_connector(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
-    Json(mut body): Json<serde_json::Value>,
+    Query(query): Query<HashMap<String, String>>,
+    Json(body): Json<serde_json::Value>,
 ) -> Response {
-    let lock_tenant = state
-        .connectors
-        .get(&id)
-        .map(|doc| {
-            state
-                .connectors
-                .tenant_of(super::connectors::connector_id_of(&doc))
-        })
-        .unwrap_or_else(|| "default".to_string());
+    update_connector_scoped(state, id, query, body, None, None, None).await
+}
+
+pub(crate) async fn update_connector_scoped(
+    state: ApiState,
+    id: String,
+    _ignored: HashMap<String, String>,
+    mut body: serde_json::Value,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(&id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| "default".to_string())
+    };
     let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // A refused kind answers 400 before the existence check.
     // Reason: fail closed for refused kinds.
@@ -8298,6 +8361,21 @@ pub async fn update_connector(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    let stored_id = super::connectors::connector_id_of(&stored);
+    let stored_tenant = state.connectors.tenant_of(stored_id);
+    if let Some((expected_tenant, expected_gen)) = expected_scope {
+        let same_tenant = broker_config::canonical_rule_tenant(&stored_tenant)
+            == broker_config::canonical_rule_tenant(expected_tenant);
+        let same_gen = state.connectors.generation_of(stored_id) == Some(expected_gen);
+        if !same_tenant || !same_gen {
+            return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+        }
+    }
+    if (caller_tenant.is_some() || ns_param.is_some())
+        && !super::connectors::tenant_visible(&stored_tenant, caller_tenant, ns_param)
+    {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     // Body validation after existence check.
     let canonical = canonical_connector_kind(raw.as_str()).to_string();
     if let Some(message) = crate::removed_connector_refusal(&canonical) {
@@ -8389,12 +8467,9 @@ pub async fn update_connector(
     // that drops a credential or identity is rejected with the field named.
     apply_cloud_reference_fields(&conn_type, &mut body);
     broker_config::secrets::restore_masked_secrets(&mut body, &stored);
-    crate::v5::action_validation::preserve_omitted_ssl_keyfile(&mut body, &stored);
-    let stored_tenant = state
-        .connectors
-        .tenant_of(super::connectors::connector_id_of(&stored));
+    crate::v5::action_validation::preserve_omitted_secrets(&mut body, &stored);
     let tls_policy =
-        crate::v5::action_validation::tls_source_policy_for_tenant(None, &stored_tenant);
+        crate::v5::action_validation::tls_source_policy_for_tenant(caller_tenant, &stored_tenant);
     if let Err(msg) = crate::v5::action_validation::validate_connector_tls_policy(&body, tls_policy)
     {
         return ApiError::BadRequest(msg).into_response();
@@ -8786,7 +8861,10 @@ pub async fn update_connector(
         crate::v5::action_sinks::action_targets_connector(&state.connectors, record, &bare)
     })
     .await;
-    let current_doc = state.connectors.get(&bare).unwrap_or(body);
+    let current_doc = state
+        .connectors
+        .get_if_generation(&bare, &updated_tenant, expected_gen)
+        .unwrap_or(body);
     let body = redact_connector_doc(&connector_live_view(&current_doc, &state.engine));
     (StatusCode::OK, Json(body)).into_response()
 }

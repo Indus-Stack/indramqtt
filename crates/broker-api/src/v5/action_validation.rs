@@ -480,48 +480,49 @@ pub(crate) fn validate_connector_tls_policy(
     Ok(())
 }
 
-/// Preserve stored `ssl.keyfile` (top-level `ssl` or `parameters.ssl`) on `PUT`
-/// when the incoming update omits `keyfile` or sets it to `null` / empty string.
-/// Masked sentinel (`******`) values are already restored by
-/// `broker_config::secrets::restore_masked_secrets`.
-pub(crate) fn preserve_omitted_ssl_keyfile(
-    body: &mut serde_json::Value,
-    stored: &serde_json::Value,
-) {
-    fn copy_if_omitted(
-        dst_ssl: Option<&mut serde_json::Value>,
-        src_ssl: Option<&serde_json::Value>,
-    ) {
-        let (Some(serde_json::Value::Object(dst)), Some(serde_json::Value::Object(src))) =
-            (dst_ssl, src_ssl)
-        else {
-            return;
-        };
-        let Some(stored_key) = src
-            .get("keyfile")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return;
-        };
-        let incoming_empty = match dst.get("keyfile") {
-            None | Some(serde_json::Value::Null) => true,
-            Some(serde_json::Value::String(s)) => s.trim().is_empty(),
-            _ => false,
-        };
-        if incoming_empty {
-            dst.insert(
-                "keyfile".to_string(),
-                serde_json::Value::String(stored_key.to_string()),
-            );
+/// Preserve stored secret fields (top-level and nested, matching
+/// [`broker_config::secrets::SECRET_FIELD_NAMES`]) on `PUT` when the incoming
+/// update omits the field or sends the masked sentinel (`******`). Explicit
+/// `null` is left unchanged so a caller can clear a stored secret, and explicit
+/// `""` stays empty so required-secret validators can reject empty values.
+pub(crate) fn preserve_omitted_secrets(body: &mut serde_json::Value, stored: &serde_json::Value) {
+    match (body, stored) {
+        (serde_json::Value::Object(dst), serde_json::Value::Object(src)) => {
+            for (key, stored_val) in src {
+                if broker_config::secrets::is_secret_key(key) {
+                    match stored_val {
+                        serde_json::Value::String(s) if !s.trim().is_empty() => {
+                            let preserve = match dst.get(key) {
+                                None => true,
+                                Some(serde_json::Value::String(incoming)) => {
+                                    incoming == broker_config::secrets::SECRET_MASK
+                                }
+                                Some(serde_json::Value::Null) => false,
+                                _ => false,
+                            };
+                            if preserve {
+                                dst.insert(key.clone(), stored_val.clone());
+                            }
+                        }
+                        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                            if let Some(dst_val) = dst.get_mut(key) {
+                                preserve_omitted_secrets(dst_val, stored_val);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let Some(dst_val) = dst.get_mut(key) {
+                    preserve_omitted_secrets(dst_val, stored_val);
+                }
+            }
         }
+        (serde_json::Value::Array(dst), serde_json::Value::Array(src)) => {
+            for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+                preserve_omitted_secrets(dst_item, src_item);
+            }
+        }
+        _ => {}
     }
-
-    copy_if_omitted(body.get_mut("ssl"), stored.get("ssl"));
-    copy_if_omitted(
-        body.get_mut("parameters").and_then(|p| p.get_mut("ssl")),
-        stored.get("parameters").and_then(|p| p.get("ssl")),
-    );
 }
 
 #[cfg(test)]
@@ -591,7 +592,7 @@ mod cn0_02_action_validation_tests {
         let mut omitted_put = json!({
             "ssl": { "enable": true }
         });
-        preserve_omitted_ssl_keyfile(&mut omitted_put, &stored);
+        preserve_omitted_secrets(&mut omitted_put, &stored);
         assert_eq!(omitted_put["ssl"]["keyfile"], stored["ssl"]["keyfile"]);
 
         let mut masked_put = json!({
@@ -599,5 +600,96 @@ mod cn0_02_action_validation_tests {
         });
         broker_config::secrets::restore_masked_secrets(&mut masked_put, &stored);
         assert_eq!(masked_put["ssl"]["keyfile"], stored["ssl"]["keyfile"]);
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_handles_top_level_nested_and_null_clear() {
+        let pgsql_stored = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": "pg-secret-value",
+            "ssl": {
+                "enable": true,
+                "keyfile": "-----BEGIN PRIVATE KEY-----
+KEY
+-----END PRIVATE KEY-----"
+            }
+        });
+
+        let mut omitted = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "ssl": { "enable": true }
+        });
+        preserve_omitted_secrets(&mut omitted, &pgsql_stored);
+        assert_eq!(omitted["password"], "pg-secret-value");
+        assert_eq!(omitted["ssl"]["keyfile"], pgsql_stored["ssl"]["keyfile"]);
+
+        let mut empty_str = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": ""
+        });
+        preserve_omitted_secrets(&mut empty_str, &pgsql_stored);
+        assert_eq!(empty_str["password"], "");
+
+        let mut masked = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": broker_config::secrets::SECRET_MASK
+        });
+        preserve_omitted_secrets(&mut masked, &pgsql_stored);
+        assert_eq!(masked["password"], "pg-secret-value");
+
+        let mut cleared = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": null
+        });
+        preserve_omitted_secrets(&mut cleared, &pgsql_stored);
+        assert!(
+            cleared["password"].is_null(),
+            "explicit null must clear secret"
+        );
+
+        let nested_stored = json!({
+            "type": "kafka_producer",
+            "authentication": {
+                "mechanism": "scram-sha-256",
+                "username": "alice",
+                "password": "nested-secret-value"
+            }
+        });
+        let mut nested_omitted = json!({
+            "type": "kafka_producer",
+            "authentication": {
+                "mechanism": "scram-sha-256",
+                "username": "alice"
+            }
+        });
+        preserve_omitted_secrets(&mut nested_omitted, &nested_stored);
+        assert_eq!(
+            nested_omitted["authentication"]["password"],
+            "nested-secret-value"
+        );
+
+        let mut nested_cleared = json!({
+            "type": "kafka_producer",
+            "authentication": {
+                "mechanism": "scram-sha-256",
+                "username": "alice",
+                "password": null
+            }
+        });
+        preserve_omitted_secrets(&mut nested_cleared, &nested_stored);
+        assert!(
+            nested_cleared["authentication"]["password"].is_null(),
+            "explicit null must clear nested secret"
+        );
     }
 }

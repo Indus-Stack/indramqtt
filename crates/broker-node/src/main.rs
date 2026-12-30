@@ -9503,34 +9503,34 @@ pub(crate) async fn ingress_pipeline_with_publisher_and_props(
     // Each rule serves one tenant. Only rules of the publisher tenant
     // run. Each output fans out in the same tenant. A default-only
     // setup runs as before.
-    let sender_meta = {
-        static INGRESS_MSG_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let msg_seq = INGRESS_MSG_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (username, peerhost) = publisher
-            .and_then(|cid| shared.sessions.get(cid))
-            .map(|session| {
-                (
-                    session.username.read().clone(),
-                    session.peerhost.read().clone(),
-                )
-            })
-            .unwrap_or((None, None));
-        broker_rules::IngressSenderMeta {
-            clientid: publisher.map(str::to_string),
-            username,
-            id: Some(format!("{msg_seq:016x}")),
-            peerhost,
-        }
-    };
     let rules_fired = shared
         .engine
-        .dispatch_ingress_message_with_sender(
+        .dispatch_ingress_message_with_sender_fn(
             publisher_tenant,
             topic,
             payload,
             qos,
             retain,
-            &sender_meta,
+            || {
+                static INGRESS_MSG_ID: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(1);
+                let msg_seq = INGRESS_MSG_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (username, peerhost) = publisher
+                    .and_then(|cid| shared.sessions.get_in_tenant(publisher_tenant, cid))
+                    .map(|session| {
+                        (
+                            session.username.read().clone(),
+                            session.peerhost.read().clone(),
+                        )
+                    })
+                    .unwrap_or((None, None));
+                broker_rules::IngressSenderMeta {
+                    clientid: publisher.map(str::to_string),
+                    username,
+                    id: Some(format!("{msg_seq:016x}")),
+                    peerhost,
+                }
+            },
             &shared.sink,
         )
         .await;

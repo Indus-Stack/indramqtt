@@ -4168,6 +4168,34 @@ impl RuleEngine {
         sender: &IngressSenderMeta,
         broker_sink: &Arc<dyn BrokerSink>,
     ) -> usize {
+        self.dispatch_ingress_message_with_sender_fn(
+            tenant,
+            topic,
+            payload,
+            qos,
+            retain,
+            || sender.clone(),
+            broker_sink,
+        )
+        .await
+    }
+
+    /// [`RuleEngine::dispatch_ingress_message_with_sender`] that builds
+    /// [`IngressSenderMeta`] lazily only when at least one rule matches.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_ingress_message_with_sender_fn<F>(
+        &self,
+        tenant: &str,
+        topic: &Topic,
+        payload: &Bytes,
+        qos: QoS,
+        retain: bool,
+        make_sender: F,
+        broker_sink: &Arc<dyn BrokerSink>,
+    ) -> usize
+    where
+        F: FnOnce() -> IngressSenderMeta,
+    {
         // W3-10: skip system topics while the flag holds. Test the
         // topic first so plain traffic pays no settings load.
         if is_system_topic(topic) && self.engine_config_snapshot().ignore_sys_message {
@@ -4244,6 +4272,11 @@ impl RuleEngine {
         // tier, selects the runtime path, so every window rule runs on
         // rekuiper's runtime. Windowed ingress is converted once and
         // sent once over the shared fan-out bus; each task self-filters.
+        let sender_meta = if matched.is_empty() {
+            None
+        } else {
+            Some(make_sender())
+        };
         let mut windowed: Vec<Arc<Rule>> = Vec::new();
         for rule in &matched {
             // Tier labels stay for display: the window clause, not the
@@ -4257,6 +4290,9 @@ impl RuleEngine {
                 windowed.push(rule.clone());
                 continue;
             }
+            let Some(sender) = sender_meta.as_ref() else {
+                continue;
+            };
             let outputs = match apply_rule(rule, topic, payload, qos, sender) {
                 std_eval::RuleEvalOutcome::Rows(rows) => rows,
                 std_eval::RuleEvalOutcome::NoResult => {
@@ -6314,7 +6350,7 @@ fn apply_rule(
         None => return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]),
     };
     if let Some(plan) = rule.std_foreach.as_ref() {
-        let (base, _, _) = build_std_record(topic, payload, qos, &rule.id, sender);
+        let (base, injected, _) = build_std_record(topic, payload, qos, &rule.id, sender);
         stdlib::ensure_stdlib_registered();
         let ctx = stdlib::RuleContext {
             topic: Some(topic.as_str().to_string()),
@@ -6340,7 +6376,14 @@ fn apply_rule(
             return std_eval::RuleEvalOutcome::Exception;
         }
         let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
+        for mut row in rows {
+            for key in ["clientid", "username", "id", "peerhost"] {
+                if injected.iter().any(|k| k == key)
+                    && !rule.std_explicit_keys.iter().any(|k| k == key)
+                {
+                    row.shift_remove(key);
+                }
+            }
             if let Ok(bytes) = serde_json::to_vec(&serde_json::Value::Object(row)) {
                 out.push(Bytes::from(bytes));
             }

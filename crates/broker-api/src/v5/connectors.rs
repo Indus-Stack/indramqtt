@@ -286,24 +286,35 @@ pub async fn update_connector(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     let ct = caller_tenant(caller.as_ref());
-    let ns_param = query.get("ns").map(String::as_str);
+    let ns_param = query.get("ns").cloned();
     let Some(stored) = state.connectors.get(&id) else {
-        return super::rules::update_connector(State(state), Path(id), Query(query), Json(body))
-            .await;
+        return super::rules::update_connector_scoped(
+            state,
+            id,
+            query,
+            body,
+            ct,
+            ns_param.as_deref(),
+            None,
+        )
+        .await;
     };
-    let tenant = state.connectors.tenant_of(connector_id_of(&stored));
-    if !tenant_visible(&tenant, ct, ns_param) {
+    let stored_id = connector_id_of(&stored);
+    let tenant = state.connectors.tenant_of(stored_id);
+    if !tenant_visible(&tenant, ct, ns_param.as_deref()) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    let mut body = body;
-    broker_config::secrets::restore_masked_secrets(&mut body, &stored);
-    super::action_validation::preserve_omitted_ssl_keyfile(&mut body, &stored);
-    let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, &tenant);
-    if let Err(msg) = super::action_validation::validate_connector_tls_policy(&body, tls_policy) {
-        return ApiError::BadRequest(msg).into_response();
-    }
-    let response =
-        super::rules::update_connector(State(state), Path(id), Query(query), Json(body)).await;
+    let expected_gen = state.connectors.generation_of(stored_id).unwrap_or(0);
+    let response = super::rules::update_connector_scoped(
+        state,
+        id,
+        query,
+        body,
+        ct,
+        ns_param.as_deref(),
+        Some((&tenant, expected_gen)),
+    )
+    .await;
     rewrite_response_namespace(response, &tenant).await
 }
 
@@ -514,5 +525,126 @@ pub(crate) fn disk_log_claim_error_response(
         crate::v5::disk_log_paths::DiskLogClaimError::InvalidPath(message) => {
             ApiError::BadRequest(message).into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod p1_connector_ownership_tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    fn standalone_state() -> ApiState {
+        let engine = Arc::new(broker_rules::RuleEngine::new(
+            16,
+            broker_rules::BackpressurePolicy::DropOldest,
+        ));
+        ApiState::standalone(engine)
+    }
+
+    #[tokio::test]
+    async fn scoped_update_rejects_recycled_connector_after_delete_and_recreate() {
+        let state = standalone_state();
+        let conn_id = "shared-conn";
+        let doc_a = serde_json::json!({
+            "id": format!("webhook:{conn_id}"),
+            "name": conn_id,
+            "type": "webhook",
+            "url": "http://127.0.0.1:9/a",
+            "headers": { "X-Secret": "tenant-a-secret" }
+        });
+        state.connectors.upsert_in_tenant(doc_a, "tenant-a");
+        let gen_a = state
+            .connectors
+            .generation_of(&format!("webhook:{conn_id}"))
+            .expect("gen_a");
+
+        // Hold tenant-a's sink lock so the concurrent scoped PUT pauses before re-fetching.
+        let barrier = Arc::new(Barrier::new(2));
+        let guard = state.action_sink_locks.lock_tenant("tenant-a").await;
+        let state_put = state.clone();
+        let barrier_put = barrier.clone();
+        let put_task = tokio::spawn(async move {
+            barrier_put.wait().await;
+            super::super::rules::update_connector_scoped(
+                state_put,
+                conn_id.to_string(),
+                HashMap::new(),
+                serde_json::json!({
+                    "type": "webhook",
+                    "name": conn_id,
+                    "url": "http://127.0.0.1:9/pwn"
+                }),
+                Some("tenant-a"),
+                None,
+                Some(("tenant-a", gen_a)),
+            )
+            .await
+        });
+
+        barrier.wait().await;
+        // Tenant A deletes, tenant B recreates the exact same connector id.
+        assert!(state.connectors.remove(conn_id));
+        let doc_b = serde_json::json!({
+            "id": format!("webhook:{conn_id}"),
+            "name": conn_id,
+            "type": "webhook",
+            "url": "http://127.0.0.1:9/b",
+            "headers": { "X-Secret": "tenant-b-secret" }
+        });
+        state.connectors.upsert_in_tenant(doc_b, "tenant-b");
+        drop(guard);
+
+        let resp = put_task.await.expect("put task");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "scoped PUT for tenant-a must fail closed with 404 after ID recycle"
+        );
+        let after = state.connectors.get(conn_id).expect("tenant-b doc intact");
+        assert_eq!(after["url"], serde_json::json!("http://127.0.0.1:9/b"));
+        assert_eq!(
+            state.connectors.tenant_of(connector_id_of(&after)),
+            "tenant-b"
+        );
+    }
+
+    #[test]
+    fn get_if_generation_hides_recycled_connector_from_other_tenant() {
+        let state = standalone_state();
+        let conn_id = "recycled-probe";
+        let full_id = format!("webhook:{conn_id}");
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "url": "http://127.0.0.1:9/a"
+            }),
+            "tenant-a",
+        );
+        let gen_a = state.connectors.generation_of(&full_id).expect("gen_a");
+        assert!(state
+            .connectors
+            .get_if_generation(conn_id, "tenant-a", gen_a)
+            .is_some());
+
+        assert!(state.connectors.remove(conn_id));
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "url": "http://127.0.0.1:9/b"
+            }),
+            "tenant-b",
+        );
+        assert!(
+            state
+                .connectors
+                .get_if_generation(conn_id, "tenant-a", gen_a)
+                .is_none(),
+            "post-probe read must not return tenant-b doc for tenant-a generation"
+        );
     }
 }
