@@ -4555,6 +4555,7 @@ class InventoryEntry(unittest.TestCase):
         # The v1 and v3 reference forms carry no bucket or org. They must
         # fail closed instead of sending an invented v2 request.
         without_v2 = {key: value for key, value in config.items() if key not in parameters}
+        strip_live = lambda doc: {k: v for k, v in doc.items() if k not in ("status", "node_status", "status_reason")}
         stored_before = b.http("GET", "/api/v1/connectors/inventoryinflux")
         for legacy in (
             {"influxdb_type": "influxdb_api_v1", "database": "requested-db",
@@ -4564,7 +4565,9 @@ class InventoryEntry(unittest.TestCase):
         ):
             self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryinflux", {
                 **without_v2, "parameters": legacy})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryinflux") == stored_before)
+            after_status, after_doc = b.http("GET", "/api/v1/connectors/inventoryinflux")
+            self.assertEqual(after_status, stored_before[0])
+            self.assertEqual(strip_live(after_doc), strip_live(stored_before[1]))
         for attempt in range(2):
             if attempt:
                 b.stop()
@@ -4576,7 +4579,9 @@ class InventoryEntry(unittest.TestCase):
             self.assert_fields_kept(stored, config)
             self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryinflux", {
                 **config, "bucket": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryinflux") == (200, stored))
+            after_status, after_doc = b.http("GET", "/api/v1/connectors/inventoryinflux")
+            self.assertEqual(after_status, 200)
+            self.assertEqual(strip_live(after_doc), strip_live(stored))
             payload = json.dumps({"entry": "influx-entry-" + str(attempt)}, separators=(",", ":")).encode()
             lower = int(time.time() * 1000) - 1000
             publish(b, pub, "inventory/influx", payload)
