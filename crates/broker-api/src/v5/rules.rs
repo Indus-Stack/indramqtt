@@ -3276,6 +3276,10 @@ fn canonical_connector_kind(conn_type: &str) -> &str {
 fn stored_connector_kind(conn_type: &str) -> &str {
     match conn_type {
         "http" | "rest" => "http",
+        "mqtt" => "mqtt",
+        "opents" => "opents",
+        "azure_blob_storage" => "azure_blob_storage",
+        "aws_timestream" => "aws_timestream",
         "kafka_consumer" => "kafka_consumer",
         "kafka" | "kafka_producer" => "kafka",
         "confluent" | "confluent_producer" | "confluent_kafka" | "confluent_cloud" => "confluent",
@@ -10905,5 +10909,18 @@ mod cn_batch1_msg_tests {
             extract_target_host_port(&combined).as_deref(),
             Some("127.0.0.1:5672")
         );
+    }
+
+    #[test]
+    fn stored_connector_kind_preserves_published_names() {
+        for (published, runtime) in [
+            ("mqtt", "mqtt_bridge"),
+            ("opents", "opentsdb"),
+            ("azure_blob_storage", "azure_blob"),
+            ("aws_timestream", "timestream"),
+        ] {
+            assert_eq!(stored_connector_kind(published), published);
+            assert_eq!(canonical_connector_kind(published), runtime);
+        }
     }
 }
