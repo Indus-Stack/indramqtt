@@ -1147,6 +1147,7 @@ pub struct MqttBridgeSink {
     packet_id: AtomicU32,
     sent_batches: AtomicU64,
     sent_records: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl MqttBridgeSink {
@@ -1164,7 +1165,15 @@ impl MqttBridgeSink {
             packet_id: AtomicU32::new(0),
             sent_batches: AtomicU64::new(0),
             sent_records: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &MqttBridgeSinkConfig {
@@ -1194,15 +1203,23 @@ impl MqttBridgeSink {
     /// per-ack timeouts clamped to `2*keep_alive` (bounded `2..=15s`)
     /// and a 60s batch deadline. Unhealthy remote brokers abort.
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
             return Ok(());
         }
         let mut guard = crate::BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
         let v50 = self.config.protocol == MqttBridgeProtocol::V50;
@@ -1298,6 +1315,11 @@ impl Sink for MqttBridgeSink {
 
     fn pending_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

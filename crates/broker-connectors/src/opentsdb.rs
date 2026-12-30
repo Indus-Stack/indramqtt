@@ -675,6 +675,7 @@ pub struct OpenTsdbSink {
     queue: Mutex<BatchQueue<OpenTsdbDataPoint>>,
     backoff: Mutex<BackoffState>,
     sent: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl OpenTsdbSink {
@@ -692,6 +693,7 @@ impl OpenTsdbSink {
             queue: Mutex::new(BatchQueue::new(batch_size, Duration::from_millis(50))),
             backoff: Mutex::new(BackoffState::default()),
             sent: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -712,7 +714,15 @@ impl OpenTsdbSink {
             queue: Mutex::new(BatchQueue::new(batch_size, linger)),
             backoff: Mutex::new(BackoffState::default()),
             sent: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &OpenTsdbConfig {
@@ -728,7 +738,12 @@ impl OpenTsdbSink {
     }
 
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.queue.lock().take_batch();
+            }
+            return Err(err);
+        }
 
         let (points, oldest) = {
             let mut q = self.queue.lock();
@@ -744,8 +759,11 @@ impl OpenTsdbSink {
 
         let mut guard = crate::BatchGuard::new(points, {
             let queue = &self.queue;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |points| {
-                queue.lock().restore(points, oldest);
+                if !external {
+                    queue.lock().restore(points, oldest);
+                }
             }
         });
 
@@ -816,6 +834,11 @@ impl Sink for OpenTsdbSink {
 
     fn pending_rows(&self) -> usize {
         self.queue.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

@@ -623,7 +623,12 @@ impl OutageBuffer {
                     continue;
                 }
                 match serde_json::from_str::<OutageRecord>(&line) {
-                    Ok(_) => valid_count += 1,
+                    Ok(record) => {
+                        if record.entry_id >= self.next_entry_id {
+                            self.next_entry_id = record.entry_id.saturating_add(1);
+                        }
+                        valid_count += 1;
+                    }
                     Err(err) => {
                         tracing::warn!(
                             path = %path.display(),
@@ -1521,16 +1526,16 @@ async fn run_outage_resend_worker(
                 }
             };
 
-            let pending_before = inner.pending_rows();
             metrics.retried.fetch_add(1, Ordering::Relaxed);
             metrics.inflight.fetch_add(1, Ordering::Relaxed);
             let send_fut = async {
-                if let Some(raw) = raw_payload {
-                    broker_connectors::with_raw_payload(raw, inner.send(&topic, &payload, qos))
-                        .await
-                } else {
-                    inner.send(&topic, &payload, qos).await
-                }
+                let item = broker_connectors::SinkBatchItem {
+                    topic,
+                    payload,
+                    qos,
+                    raw_payload,
+                };
+                inner.send_batch(&[item]).await
             };
             let result = tokio::select! {
                 biased;
@@ -1563,29 +1568,8 @@ async fn run_outage_resend_worker(
                     current_delay = base;
                 }
                 Err(err) if is_retryable_error(&err) => {
-                    // Single ownership: if a self-buffering sink retained the row inside its
-                    // internal queue during this failed send, remove our copy so it is not sent twice.
-                    if super::super::action_metrics_sync::sink_keeps_internal_queue(inner.kind())
-                        && inner.pending_rows() > pending_before
-                    {
-                        let popped = {
-                            let mut buf = buffer
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            if buf.closed {
-                                return;
-                            }
-                            buf.pop_front_if_id(sent_id)
-                        };
-                        if let Some(entry) = popped {
-                            sub_saturating(&metrics.queuing, 1);
-                            if let Some(rc) = entry.rule_counters {
-                                rc.record_failed();
-                            }
-                            metrics.failed.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    // Target is still unavailable: keep record at head (unless transferred) and back off.
+                    // Target is still unavailable: OutageBuffer is the single owner,
+                    // so keep record at head and back off.
                     current_delay = current_delay.saturating_mul(2).min(cap);
                     break;
                 }
@@ -2030,98 +2014,458 @@ mod tests {
         assert_eq!(quotas.current_bytes("t_worker"), 0);
     }
 
-    // Point 1: self-buffering sinks (`pgsql`, `mysql`) keep failed rows in their own
-    // internal queue (`BatchGuard`); OutageBuffer must never hold a duplicate copy.
-    struct SelfBufferingSink {
-        kind: &'static str,
+    struct TogglePgTransport {
         down: AtomicBool,
-        queue: Mutex<Vec<Bytes>>,
-        delivered: Mutex<Vec<Bytes>>,
+        rows: Mutex<Vec<Vec<Vec<u8>>>>,
     }
 
     #[async_trait::async_trait]
-    impl Sink for SelfBufferingSink {
-        async fn send(
+    impl broker_connectors::postgres::PgTransport for TogglePgTransport {
+        async fn execute_batch(
             &self,
-            _topic: &Topic,
-            payload: &Bytes,
-            _qos: QoS,
+            batch: &broker_connectors::postgres::PgBatch,
         ) -> broker_connectors::Result<()> {
-            self.queue.lock().unwrap().push(payload.clone());
             if self.down.load(Ordering::SeqCst) {
-                return Err(ConnectorError::Connection(format!("{} down", self.kind)));
+                return Err(ConnectorError::Connection("pgsql down".to_string()));
             }
-            let drained: Vec<Bytes> = self.queue.lock().unwrap().drain(..).collect();
-            self.delivered.lock().unwrap().extend(drained);
+            self.rows.lock().unwrap().extend(batch.rows.clone());
             Ok(())
-        }
-
-        async fn flush(&self) -> broker_connectors::Result<()> {
-            if self.down.load(Ordering::SeqCst) {
-                return Err(ConnectorError::Connection(format!("{} down", self.kind)));
-            }
-            let drained: Vec<Bytes> = self.queue.lock().unwrap().drain(..).collect();
-            self.delivered.lock().unwrap().extend(drained);
-            Ok(())
-        }
-
-        fn pending_rows(&self) -> usize {
-            self.queue.lock().unwrap().len()
-        }
-
-        fn kind(&self) -> &'static str {
-            self.kind
         }
     }
 
-    #[tokio::test]
-    async fn self_buffering_pgsql_and_mysql_produce_no_duplicate_rows_on_outage() {
-        for kind in ["pgsql", "mysql"] {
-            let dir = temp_dir(&format!("single_owner_{kind}"));
-            let inner = Arc::new(SelfBufferingSink {
-                kind,
-                down: AtomicBool::new(true),
-                queue: Mutex::new(Vec::new()),
-                delivered: Mutex::new(Vec::new()),
-            });
-            let metrics = Arc::new(ActionMetrics::new());
-            let opts = crate::v5::action_sinks::ActionResourceOpts {
-                batch_size: 1,
-                batch_time: Duration::ZERO,
-                resend_interval_ms: 500,
-                ..crate::v5::action_sinks::ActionResourceOpts::default()
-            };
-            let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
-                Arc::clone(&inner) as Arc<dyn Sink>,
-                opts,
-                Arc::clone(&metrics),
-                None,
-                Arc::new(broker_config::SsrfConf::default),
-                Some((&dir, "t_owner", &format!("act_{kind}"))),
-            );
-            let topic = Topic::new("sensors/outage").unwrap();
-            for i in 0..5 {
-                let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
-                let _ = runtime.send(&topic, &payload, QoS::AtLeastOnce).await;
-            }
-            assert_eq!(
-                inner.pending_rows(),
-                5,
-                "{kind}: internal queue must own all 5 failed rows"
-            );
-            assert_eq!(
-                metrics.snapshot().queuing,
-                0,
-                "{kind}: OutageBuffer must not hold duplicate copies"
-            );
+    struct ToggleMySqlTransport {
+        down: AtomicBool,
+        rows: Mutex<Vec<Vec<Vec<u8>>>>,
+    }
 
-            // Recover and flush: exactly 5 rows delivered, zero duplicates.
-            inner.down.store(false, Ordering::SeqCst);
-            runtime.flush().await.expect("flush after recovery");
-            assert_eq!(inner.delivered.lock().unwrap().len(), 5);
-            runtime.shutdown_outage_buffer(true).await;
-            let _ = std::fs::remove_dir_all(dir);
+    #[async_trait::async_trait]
+    impl broker_connectors::mysql::MySqlTransport for ToggleMySqlTransport {
+        async fn execute_batch(
+            &self,
+            batch: &broker_connectors::mysql::MySqlBatch,
+        ) -> broker_connectors::mysql::MySqlBatchOutcome {
+            if self.down.load(Ordering::SeqCst) {
+                return broker_connectors::mysql::MySqlBatchOutcome {
+                    processed: 0,
+                    rejected: Vec::new(),
+                    error: Some(ConnectorError::Connection("mysql down".to_string())),
+                };
+            }
+            self.rows.lock().unwrap().extend(batch.rows.clone());
+            broker_connectors::mysql::MySqlBatchOutcome {
+                processed: batch.rows.len(),
+                rejected: Vec::new(),
+                error: None,
+            }
         }
+    }
+
+    fn pg_test_config() -> broker_connectors::postgres::PostgreSqlSinkConfig {
+        broker_connectors::postgres::PostgreSqlSinkConfig {
+            connection_url: "postgres://user:pass@127.0.0.1:5432/db".to_string(),
+            sql_template: "INSERT INTO sensor_data (topic, qos, payload) VALUES ($1, $2, $3)"
+                .to_string(),
+            batch_size: 1,
+            batch_timeout_ms: 0,
+            pool_size: 1,
+        }
+    }
+
+    fn mysql_test_config() -> broker_connectors::mysql::MySqlSinkConfig {
+        broker_connectors::mysql::MySqlSinkConfig {
+            connection_url: "mysql://user:pass@127.0.0.1:3306/db".to_string(),
+            sql_template: "INSERT INTO sensor_data (topic, qos, payload) VALUES (?, ?, ?)"
+                .to_string(),
+            batch_size: 1,
+            batch_timeout_ms: 0,
+            pool_size: 1,
+        }
+    }
+
+    // Round-2 Review 6556719173 Points 1 & 4: OutageBuffer is the single owner for real
+    // PostgreSQL and MySQL sinks — both in-process recovery and clean restart during outage.
+    #[tokio::test]
+    async fn real_pgsql_outage_single_owner_and_restart_recovery() {
+        let dir = temp_dir("real_pgsql_single_owner");
+        let transport = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&transport) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("build pg sink")
+            .with_kind("pgsql"),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            resend_interval_ms: 20,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&inner) as Arc<dyn Sink>,
+            opts.clone(),
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_pg", "act_pg")),
+        );
+        let topic = Topic::new("sensors/pg").unwrap();
+        for i in 0..5 {
+            let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
+            let _ = runtime.send(&topic, &payload, QoS::AtLeastOnce).await;
+        }
+        assert_eq!(
+            inner.pending_rows(),
+            0,
+            "pgsql must not keep duplicate rows when external_outage_buffer is enabled"
+        );
+        assert_eq!(metrics.snapshot().queuing, 5);
+
+        // (a) Recover in-process: zero new messages, exactly 5 rows delivered.
+        transport.down.store(false, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while transport.rows.lock().unwrap().len() < 5 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(transport.rows.lock().unwrap().len(), 5);
+        assert_eq!(metrics.snapshot().queuing, 0);
+        runtime.shutdown_outage_buffer(true).await;
+
+        // (b) Clean restart during outage: persist 5 rows to disk, reopen with healthy target.
+        let restart_dir = temp_dir("real_pgsql_restart");
+        let down_tx = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner1 = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&down_tx) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("build pg sink 1")
+            .with_kind("pgsql"),
+        );
+        let metrics1 = Arc::new(ActionMetrics::new());
+        let rt1 = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&inner1) as Arc<dyn Sink>,
+            opts.clone(),
+            Arc::clone(&metrics1),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&restart_dir, "t_pg_r", "act_pg_r")),
+        );
+        for i in 0..5 {
+            let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
+            let _ = rt1.send(&topic, &payload, QoS::AtLeastOnce).await;
+        }
+        assert_eq!(inner1.pending_rows(), 0);
+        assert_eq!(metrics1.snapshot().queuing, 5);
+        rt1.shutdown_outage_buffer(false).await;
+
+        let up_tx = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(false),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner2 = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&up_tx) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("build pg sink 2")
+            .with_kind("pgsql"),
+        );
+        let metrics2 = Arc::new(ActionMetrics::new());
+        let rt2 = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&inner2) as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics2),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&restart_dir, "t_pg_r", "act_pg_r")),
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while up_tx.rows.lock().unwrap().len() < 5 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(up_tx.rows.lock().unwrap().len(), 5);
+        rt2.shutdown_outage_buffer(true).await;
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(restart_dir);
+    }
+
+    #[tokio::test]
+    async fn real_mysql_outage_single_owner_and_restart_recovery() {
+        let dir = temp_dir("real_mysql_single_owner");
+        let transport = Arc::new(ToggleMySqlTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner = Arc::new(
+            broker_connectors::mysql::MySqlSink::new(
+                mysql_test_config(),
+                Arc::clone(&transport) as Arc<dyn broker_connectors::mysql::MySqlTransport>,
+            )
+            .expect("build mysql sink"),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            resend_interval_ms: 20,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&inner) as Arc<dyn Sink>,
+            opts.clone(),
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_my", "act_my")),
+        );
+        let topic = Topic::new("sensors/mysql").unwrap();
+        for i in 0..5 {
+            let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
+            let _ = runtime.send(&topic, &payload, QoS::AtLeastOnce).await;
+        }
+        assert_eq!(
+            inner.pending_rows(),
+            0,
+            "mysql must not keep duplicate rows when external_outage_buffer is enabled"
+        );
+        assert_eq!(metrics.snapshot().queuing, 5);
+
+        // (a) Recover in-process: zero new messages, exactly 5 rows delivered.
+        transport.down.store(false, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while transport.rows.lock().unwrap().len() < 5 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(transport.rows.lock().unwrap().len(), 5);
+        assert_eq!(metrics.snapshot().queuing, 0);
+        runtime.shutdown_outage_buffer(true).await;
+
+        // (b) Clean restart during outage: persist 5 rows to disk, reopen with healthy target.
+        let restart_dir = temp_dir("real_mysql_restart");
+        let down_tx = Arc::new(ToggleMySqlTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner1 = Arc::new(
+            broker_connectors::mysql::MySqlSink::new(
+                mysql_test_config(),
+                Arc::clone(&down_tx) as Arc<dyn broker_connectors::mysql::MySqlTransport>,
+            )
+            .expect("build mysql sink 1"),
+        );
+        let metrics1 = Arc::new(ActionMetrics::new());
+        let rt1 = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&inner1) as Arc<dyn Sink>,
+            opts.clone(),
+            Arc::clone(&metrics1),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&restart_dir, "t_my_r", "act_my_r")),
+        );
+        for i in 0..5 {
+            let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
+            let _ = rt1.send(&topic, &payload, QoS::AtLeastOnce).await;
+        }
+        assert_eq!(inner1.pending_rows(), 0);
+        assert_eq!(metrics1.snapshot().queuing, 5);
+        rt1.shutdown_outage_buffer(false).await;
+
+        let up_tx = Arc::new(ToggleMySqlTransport {
+            down: AtomicBool::new(false),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner2 = Arc::new(
+            broker_connectors::mysql::MySqlSink::new(
+                mysql_test_config(),
+                Arc::clone(&up_tx) as Arc<dyn broker_connectors::mysql::MySqlTransport>,
+            )
+            .expect("build mysql sink 2"),
+        );
+        let metrics2 = Arc::new(ActionMetrics::new());
+        let rt2 = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&inner2) as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics2),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&restart_dir, "t_my_r", "act_my_r")),
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while up_tx.rows.lock().unwrap().len() < 5 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(up_tx.rows.lock().unwrap().len(), 5);
+        rt2.shutdown_outage_buffer(true).await;
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(restart_dir);
+    }
+
+    // Round-2 Review 6556719173 Point 2 & Review 6556667620 P2 #2:
+    // Each batched SinkBatchItem must preserve and scope its own raw_payload.
+    #[tokio::test]
+    async fn dispatch_batch_scopes_per_item_raw_payload() {
+        struct CapturingSink {
+            seen: Mutex<Vec<(Bytes, Option<Bytes>)>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Sink for CapturingSink {
+            async fn send(
+                &self,
+                _topic: &Topic,
+                payload: &Bytes,
+                _qos: QoS,
+            ) -> broker_connectors::Result<()> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push((payload.clone(), broker_connectors::current_raw_payload()));
+                Ok(())
+            }
+
+            fn kind(&self) -> &'static str {
+                "capture"
+            }
+        }
+
+        let dir = temp_dir("per_item_raw_payload");
+        let sink = Arc::new(CapturingSink {
+            seen: Mutex::new(Vec::new()),
+        });
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 2,
+            batch_time: Duration::from_secs(10),
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&sink) as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_raw", "act_raw")),
+        );
+        let topic = Topic::new("sensors/temp").unwrap();
+        let row1 = Bytes::from_static(br#"{"row":1}"#);
+        let raw1 = Bytes::from_static(br#"{"temp":11}"#);
+        let row2 = Bytes::from_static(br#"{"row":2}"#);
+        let raw2 = Bytes::from_static(br#"{"temp":99}"#);
+
+        broker_connectors::with_raw_payload(
+            raw1.clone(),
+            runtime.send(&topic, &row1, QoS::AtLeastOnce),
+        )
+        .await
+        .expect("enqueue row1");
+        broker_connectors::with_raw_payload(
+            raw2.clone(),
+            runtime.send(&topic, &row2, QoS::AtLeastOnce),
+        )
+        .await
+        .expect("enqueue row2");
+        runtime.flush().await.expect("flush batch");
+
+        let seen = sink.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], (row1, Some(raw1)));
+        assert_eq!(seen[1], (row2, Some(raw2)));
+        runtime.shutdown_outage_buffer(true).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Round-2 Review 6556667620 P2 #3:
+    // After restart, newly enqueued records before first replay must receive entry_ids
+    // strictly above all persisted entry_ids so slow-send/overflow cannot collide or
+    // wrongly acknowledge a newer head entry.
+    #[tokio::test]
+    async fn restart_enqueue_before_first_replay_reserves_entry_ids() {
+        let dir = temp_dir("restart_entry_id_reserve");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let topic = Topic::new("t/reserve").unwrap();
+
+        // Persist two entries onto disk (entry_id 1 and 2).
+        {
+            let mut buf = OutageBuffer::open(
+                OutageBufferConfig {
+                    max_memory_records: 1,
+                    max_memory_bytes: 1024 * 1024,
+                    max_disk_records: 10,
+                    max_disk_bytes: 1024 * 1024,
+                    ..OutageBufferConfig::default()
+                },
+                "t_res".to_string(),
+                "act_res".to_string(),
+                dir.clone(),
+                quotas.tracker_for("t_res"),
+            );
+            for seq in [1u64, 2u64] {
+                buf.push(
+                    OutageRecord::from_message(
+                        &topic,
+                        &Bytes::from(format!(r#"{{"seq":{seq}}}"#)),
+                        QoS::AtLeastOnce,
+                    ),
+                    None,
+                );
+            }
+            buf.close_and_persist();
+        }
+
+        // Reopen: adopt_pages must reserve entry_ids 1 and 2 before accepting new pushes.
+        let mut reopened = OutageBuffer::open(
+            OutageBufferConfig {
+                max_memory_records: 1,
+                max_memory_bytes: 1024 * 1024,
+                max_disk_records: 10,
+                max_disk_bytes: 1024 * 1024,
+                ..OutageBufferConfig::default()
+            },
+            "t_res".to_string(),
+            "act_res".to_string(),
+            dir.clone(),
+            quotas.tracker_for("t_res"),
+        );
+        // Enqueue a brand new entry BEFORE any replay/load_oldest_page happens.
+        reopened.push(
+            OutageRecord::from_message(
+                &topic,
+                &Bytes::from_static(br#"{"seq":99}"#),
+                QoS::AtLeastOnce,
+            ),
+            None,
+        );
+        // Drain all 3 entries in FIFO order: recovered entries keep ids 1 and 2,
+        // and the newly enqueued entry (pushed before first replay) gets id 3 (> 2).
+        let mut entries = Vec::new();
+        while let Some(front) = reopened.front() {
+            let id = front.record.entry_id;
+            let (_, payload, _) = front.record.to_message().expect("decode record");
+            entries.push((id, payload));
+            reopened.pop_front_if_id(id);
+        }
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].0, 1);
+        assert_eq!(entries[1].0, 2);
+        assert_eq!(entries[2].1, Bytes::from_static(br#"{"seq":99}"#));
+        assert!(
+            entries[2].0 > 2,
+            "newly enqueued entry must get entry_id > max persisted (2), got {}",
+            entries[2].0
+        );
+        let unique: std::collections::HashSet<u64> = entries.iter().map(|(id, _)| *id).collect();
+        assert_eq!(unique.len(), 3, "entry_ids must never collide: {entries:?}");
+        reopened.close_and_purge();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // Point 2: full buffer + slow sink must not pop a newer head entry when an evicted

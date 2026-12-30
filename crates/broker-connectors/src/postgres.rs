@@ -1802,12 +1802,18 @@ struct PostgreSqlSinkCore {
     rejected_rows: AtomicU64,
     /// Notifies the linger task that new rows are available.
     linger_notify: Arc<Notify>,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
     kind: &'static str,
 }
 
 impl PostgreSqlSinkCore {
     async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (entries, oldest) = self.buffer.lock().take_batch();
         if entries.is_empty() {
             return Ok(());
@@ -1815,9 +1821,12 @@ impl PostgreSqlSinkCore {
         let mut guard = super::BatchGuard::new(entries, {
             let buffer = &self.buffer;
             let linger_notify = &self.linger_notify;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |entries| {
-                buffer.lock().restore(entries, oldest);
-                linger_notify.notify_one();
+                if !external {
+                    buffer.lock().restore(entries, oldest);
+                    linger_notify.notify_one();
+                }
             }
         });
         let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
@@ -1924,6 +1933,7 @@ impl PostgreSqlSink {
             sent_batches: AtomicU64::new(0),
             rejected_rows: AtomicU64::new(0),
             linger_notify: Arc::new(Notify::new()),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
             kind: "postgres",
         });
         spawn_linger_flush(&core, linger);
@@ -1932,6 +1942,14 @@ impl PostgreSqlSink {
 
     /// Name this sink for display (a PostgreSQL-protocol family kind
     /// sharing the wire format). Delivery never branches on the label.
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
+    }
+
     pub fn with_kind(mut self, kind: &'static str) -> Self {
         // INVARIANT: with_kind runs before the sink is shared, so self is
         // the sole owner of core and Arc::get_mut cannot fail.
@@ -2012,7 +2030,9 @@ impl Sink for PostgreSqlSink {
             return Ok(());
         }
         for item in items {
-            self.buffer_row(&item.topic, &item.payload, item.qos);
+            super::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
         }
         self.flush().await
     }
@@ -2023,6 +2043,12 @@ impl Sink for PostgreSqlSink {
 
     fn pending_rows(&self) -> usize {
         self.core.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

@@ -214,6 +214,7 @@ struct InfluxDbSinkInner {
     /// increasing timestamps (bumping by one unit on collision) so every
     /// buffered row survives the round trip.
     last_timestamp: AtomicI64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 /// InfluxDB sink: buffers validated rows, POSTs line-protocol batches.
@@ -222,6 +223,14 @@ pub struct InfluxDbSink {
 }
 
 impl InfluxDbSink {
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.inner
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
+    }
+
     pub fn new(config: InfluxDbSinkConfig, client: reqwest::Client) -> Result<Self> {
         Self::with_client_and_ssrf(config, client, broker_config::SsrfConf::default())
     }
@@ -266,6 +275,7 @@ impl InfluxDbSink {
                 reason: Some("health check pending".to_string()),
             })),
             last_timestamp: AtomicI64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         });
         // A stale partial batch must flush without a new publish.
         // The sweep holds the inner weakly, so a dropped sink stops it.
@@ -394,7 +404,12 @@ impl InfluxDbSinkInner {
     /// backing off, fails fast without touching the transport. Any
     /// failure restores the buffer, engages backoff, and propagates.
     async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
             *self.health.lock() = Some(crate::SinkHealth {
@@ -405,8 +420,11 @@ impl InfluxDbSinkInner {
         }
         let mut guard = crate::BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
         let mut body = String::new();
@@ -604,6 +622,12 @@ impl Sink for InfluxDbSink {
 
     fn pending_rows(&self) -> usize {
         self.inner.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.inner
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     async fn probe(&self) -> std::result::Result<(), String> {

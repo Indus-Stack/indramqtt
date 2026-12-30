@@ -675,6 +675,7 @@ pub struct ElasticsearchSink {
     sent_records: AtomicU64,
     inserted_docs: AtomicU64,
     rejected_docs: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl ElasticsearchSink {
@@ -694,7 +695,15 @@ impl ElasticsearchSink {
             sent_records: AtomicU64::new(0),
             inserted_docs: AtomicU64::new(0),
             rejected_docs: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &ElasticsearchSinkConfig {
@@ -970,7 +979,12 @@ impl ElasticsearchSink {
     /// [`ConnectorError::Dispatch`] without restoring the buffer (the
     /// successful documents are already stored).
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let auth = self.config.auth.header_value()?;
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
@@ -1039,8 +1053,11 @@ impl ElasticsearchSink {
         });
         let mut guard = crate::BatchGuard::new(sendable, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
         let record_count = guard.len() as u64;
@@ -1156,6 +1173,11 @@ impl Sink for ElasticsearchSink {
 
     fn pending_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

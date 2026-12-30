@@ -183,6 +183,8 @@ pub struct SinkBatchItem {
     pub topic: Topic,
     pub payload: Bytes,
     pub qos: QoS,
+    /// Optional raw ingress MQTT payload associated with this specific item.
+    pub raw_payload: Option<Bytes>,
 }
 
 /// Last health-probe result of one sink. `None` from
@@ -203,7 +205,11 @@ pub trait Sink: Send + Sync {
     /// time. A driver with a native batch write overrides this method.
     async fn send_batch(&self, items: &[SinkBatchItem]) -> Result<()> {
         for item in items {
-            self.send(&item.topic, &item.payload, item.qos).await?;
+            if let Some(raw) = item.raw_payload.clone() {
+                with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await?;
+            } else {
+                self.send(&item.topic, &item.payload, item.qos).await?;
+            }
         }
         Ok(())
     }
@@ -260,6 +266,13 @@ pub trait Sink: Send + Sync {
     /// buffer closed before awaiting completion. When `purge_cache` is true,
     /// also remove its local disk cache directory and release tenant quota.
     async fn shutdown_outage_buffer(&self, _purge_cache: bool) {}
+
+    /// Enable or disable external outage buffering for this sink.
+    ///
+    /// When enabled, an outer `OutageBuffer` owns retryable failed items,
+    /// so this sink returns `Err` on flush failure and drops the failed
+    /// rows instead of retaining a duplicate copy in its internal queue.
+    fn set_external_outage_buffer(&self, _enabled: bool) {}
 
     /// Stable kind name for management display (`webhook`, `console`,
     /// `kafka`, `rabbitmq`, ...).
@@ -1261,6 +1274,18 @@ where
     F: std::future::Future<Output = R>,
 {
     CURRENT_RAW_PAYLOAD.scope(raw_payload, fut).await
+}
+
+/// Run synchronous closure `f` with the optional preserved raw ingress MQTT
+/// payload bound in the task-local action dispatch context.
+pub fn with_raw_payload_sync<F, R>(raw_payload: Option<&Bytes>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    match raw_payload {
+        Some(raw) => CURRENT_RAW_PAYLOAD.sync_scope(raw.clone(), f),
+        None => f(),
+    }
 }
 
 /// Return the preserved raw ingress MQTT payload for the current action

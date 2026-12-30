@@ -799,6 +799,7 @@ pub struct GreptimeDbSink {
     /// Last emitted wall-clock stamp per series (`table|topic`) in the
     /// configured precision. Bounded to `MAX_SERIES_TIMESTAMPS` entries.
     last_by_series: Mutex<HashMap<String, i64>>,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl GreptimeDbSink {
@@ -816,7 +817,15 @@ impl GreptimeDbSink {
             sent: AtomicU64::new(0),
             seq: AtomicU64::new(0),
             last_by_series: Mutex::new(HashMap::new()),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &GreptimeDbConfig {
@@ -858,7 +867,12 @@ impl GreptimeDbSink {
     }
 
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.queue.lock().take_batch();
+            }
+            return Err(err);
+        }
 
         let (records, oldest) = {
             let mut q = self.queue.lock();
@@ -874,8 +888,11 @@ impl GreptimeDbSink {
 
         let mut guard = crate::BatchGuard::new(records, {
             let queue = &self.queue;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |records| {
-                queue.lock().restore(records, oldest);
+                if !external {
+                    queue.lock().restore(records, oldest);
+                }
             }
         });
 
@@ -1012,9 +1029,10 @@ impl Sink for GreptimeDbSink {
         };
 
         if should_flush {
-            // Buffer rows during backoff. Keep rows and skip flush.
-            // Flush fails fast while backing off.
-            if self.backoff.lock().check().is_err() {
+            // Buffer rows during backoff when no outer outage buffer owns retries.
+            if !self.external_outage_buffer.load(Ordering::Acquire)
+                && self.backoff.lock().check().is_err()
+            {
                 return Ok(());
             }
             self.flush().await?;
@@ -1028,6 +1046,11 @@ impl Sink for GreptimeDbSink {
 
     fn pending_rows(&self) -> usize {
         self.queue.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

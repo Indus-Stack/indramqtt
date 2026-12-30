@@ -49,6 +49,7 @@ impl broker_connectors::Sink for BatchSink {
             topic: topic.clone(),
             payload: payload.clone(),
             qos,
+            raw_payload: broker_connectors::current_raw_payload(),
         }])
         .await
     }

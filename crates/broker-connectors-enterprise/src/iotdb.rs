@@ -852,7 +852,9 @@ impl Sink for IotDbSink {
                 let row_millis = if idx == 0 { millis } else { prev_millis + 1 };
                 prev_millis = row_millis;
                 let (row, bytes) =
-                    self.build_row(&item.topic, &item.payload, item.qos, row_millis)?;
+                    broker_connectors::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                        self.build_row(&item.topic, &item.payload, item.qos, row_millis)
+                    })?;
                 if buffer.queue.is_full() {
                     buffer.queue.push(row);
                     return Err(ConnectorError::Connection(
@@ -1585,6 +1587,7 @@ mod tests {
                 topic: topic.clone(),
                 payload: payload.clone(),
                 qos: QoS::AtMostOnce,
+                raw_payload: None,
             })
             .collect()
     }

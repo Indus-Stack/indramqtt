@@ -926,6 +926,7 @@ impl ActionRuntimeSink {
         let health_interval = opts.health_check_interval;
         let health_timeout = opts.health_check_timeout;
         let outage = outage_ctx.map(|(data_dir, tenant, action_id)| {
+            inner.set_external_outage_buffer(true);
             let cfg = outage_buffer::OutageBufferConfig::from_clamped_opts(
                 opts.buffer_memory_limit,
                 opts.buffer_disk_limit,
@@ -1238,55 +1239,34 @@ impl ActionRuntimeState {
                     continue;
                 }
             }
-            let (live, live_counters, live_raw_payloads) =
-                super::action_metrics_sync::split_batch(live);
+            let (live, live_counters) = super::action_metrics_sync::split_batch(live);
             let state = Arc::clone(self);
             tasks.spawn(async move {
                 let _permit = permit;
                 let rows = live.len() as u64;
                 state.metrics.inflight.fetch_add(rows, Ordering::Relaxed);
-                let raw_for_send = live_raw_payloads.first().cloned().flatten();
-                let outcome = if let Some(raw) = raw_for_send {
-                    broker_connectors::with_raw_payload(
-                        raw,
-                        state.deferred().send_and_settle_or_retry(
-                            state.inner.as_ref(),
-                            &live,
-                            live_counters,
-                            state.opts.batch_size > 1,
-                            &state.metrics,
-                            state.outage.is_some(),
-                        ),
+                let outcome = state
+                    .deferred()
+                    .send_and_settle_or_retry(
+                        state.inner.as_ref(),
+                        &live,
+                        live_counters,
+                        state.opts.batch_size > 1,
+                        &state.metrics,
+                        state.outage.is_some(),
                     )
-                    .await
-                } else {
-                    state
-                        .deferred()
-                        .send_and_settle_or_retry(
-                            state.inner.as_ref(),
-                            &live,
-                            live_counters,
-                            state.opts.batch_size > 1,
-                            &state.metrics,
-                            state.outage.is_some(),
-                        )
-                        .await
-                };
+                    .await;
                 sub_saturating(&state.metrics.inflight, rows);
                 match outcome {
                     Ok(()) => None,
                     Err((err, Some(retry_counters))) => {
                         if let Some(outage) = &state.outage {
-                            for ((item, counter), raw_payload) in live
-                                .iter()
-                                .zip(retry_counters)
-                                .zip(live_raw_payloads.iter())
-                            {
+                            for (item, counter) in live.iter().zip(retry_counters) {
                                 outage.enqueue_failed(
                                     &item.topic,
                                     &item.payload,
                                     item.qos,
-                                    raw_payload.as_ref(),
+                                    item.raw_payload.as_ref(),
                                     counter,
                                 );
                             }
