@@ -2423,7 +2423,7 @@ mod tests {
     }
 
     #[test]
-    fn cn16_emqx_sql_compiles_to_at_p_binds() {
+    fn cn16_sql_template_compiles_to_at_p_binds() {
         let mut cfg = test_config();
         cfg.query_mode = MssqlQueryMode::CustomUpsert {
             sql_template:

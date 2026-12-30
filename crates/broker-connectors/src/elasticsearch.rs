@@ -309,7 +309,7 @@ impl ElasticsearchSinkConfig {
         ];
         // Scan every `${...}` placeholder so `${id}`, `${clientid}`,
         // `${.clientid}`, `${temp}`, `${field:x}`, and `${payload.x}`
-        // resolve deterministically without rejecting EMQX field names.
+        // resolve deterministically without rejecting template field names.
         let mut rest = template;
         while let Some(start) = rest.find("${") {
             let after = &rest[start + 2..];

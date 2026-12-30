@@ -425,8 +425,8 @@ impl MySqlTransport for DriverMySqlTransport {
             };
         for (index, row) in batch.rows.iter().enumerate() {
             let params =
-                if let Some(emqx_row) = batch.row_params.as_ref().and_then(|r| r.get(index)) {
-                    let values: Vec<mysql_async::Value> = emqx_row
+                if let Some(template_row) = batch.row_params.as_ref().and_then(|r| r.get(index)) {
+                    let values: Vec<mysql_async::Value> = template_row
                         .iter()
                         .map(|p| match p {
                             crate::postgres::SqlParam::Null => mysql_async::Value::NULL,
@@ -1747,7 +1747,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cn04_emqx_sql_compiles_to_question_binds() {
+    async fn cn04_sql_template_compiles_to_question_binds() {
         let transport = Arc::new(MemoryMySqlTransport::new());
         let mut config = test_config();
         config.batch_size = 1;
@@ -1756,7 +1756,7 @@ mod tests {
             "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (${clientid}, ${temp}, '${note}', ${missing})"
                 .to_string();
         assert!(config.validate().is_ok());
-        let sink = MySqlSink::new(config, transport.clone()).expect("valid emqx sink");
+        let sink = MySqlSink::new(config, transport.clone()).expect("valid mysql sink");
         let topic = Topic::new("sensors/temp").unwrap();
         let payload =
             Bytes::from(r#"{"clientid":"m-1","temp":20.5,"note":"'; DROP TABLE telemetry; --"}"#);
