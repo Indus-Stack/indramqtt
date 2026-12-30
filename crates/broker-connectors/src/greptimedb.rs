@@ -1109,20 +1109,90 @@ impl Sink for GreptimeDbSink {
         }
         if self.external_outage_buffer.load(Ordering::Acquire) {
             let mut records = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
             for (index, item) in items.iter().enumerate() {
-                let rec = self
-                    .build_record(&item.topic, &item.payload)
-                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
-                records.push(rec);
+                let built = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    self.build_record(&item.topic, &item.payload)
+                });
+                match built {
+                    Ok(rec) => {
+                        records.push(rec);
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
             }
-            return self.send_entries_direct(records).await;
+            if records.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.send_entries_direct(records).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
         }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
         for (index, item) in items.iter().enumerate() {
-            self.send(&item.topic, &item.payload, item.qos)
-                .await
-                .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
+            let res = if let Some(raw) = item.raw_payload.clone() {
+                crate::with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await
+            } else {
+                self.send(&item.topic, &item.payload, item.qos).await
+            };
+            match res {
+                Ok(()) => valid_indices.push(index),
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
+            }
         }
-        Ok(())
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     async fn flush(&self) -> Result<()> {

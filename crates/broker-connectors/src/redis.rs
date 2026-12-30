@@ -794,6 +794,87 @@ impl Sink for RedisSink {
     }
 }
 
+/// Run a bounded authenticated `PING` probe against a Redis connector JSON document.
+pub async fn probe_redis_doc(
+    body: &serde_json::Value,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    let field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            body.get(*k)
+                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let raw_server = field(&["servers", "server", "host"])
+        .ok_or_else(|| "missing required field: servers for connector type redis".to_string())?;
+    let first = raw_server
+        .split(',')
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .ok_or_else(|| "missing required field: servers for connector type redis".to_string())?;
+    let cleaned = first
+        .strip_prefix("rediss://")
+        .or_else(|| first.strip_prefix("redis://"))
+        .unwrap_or(first)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(first)
+        .trim();
+    let (host, port) = match cleaned.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => (
+            h.trim().trim_matches(&['[', ']'][..]).to_string(),
+            p.parse::<u16>()
+                .map_err(|_| "invalid server port".to_string())?,
+        ),
+        _ => (cleaned.to_string(), 6379),
+    };
+    if host.is_empty() {
+        return Err("missing required field: servers for connector type redis".to_string());
+    }
+    let username = field(&["username", "user"]);
+    let password = field(&["password"])
+        .map(|raw| crate::resolve_field_secret(&raw))
+        .filter(|s| !s.is_empty());
+    let db = body
+        .get("database")
+        .or_else(|| body.get("parameters").and_then(|p| p.get("database")))
+        .and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()))
+        .unwrap_or(0);
+
+    let info = redis::ConnectionInfo {
+        addr: redis::ConnectionAddr::Tcp(host.clone(), port),
+        redis: redis::RedisConnectionInfo {
+            db,
+            username,
+            password,
+        },
+    };
+    let client = redis::Client::open(info)
+        .map_err(|e| format!("redis probe invalid config for {host}:{port}: {e}"))?;
+    let work = async {
+        let mut conn = client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| format!("redis probe failed for {host}:{port}: {e}"))?;
+        let reply: String = redis::cmd("PING")
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| format!("redis PING failed for {host}:{port}: {e}"))?;
+        if reply.eq_ignore_ascii_case("PONG") {
+            Ok(())
+        } else {
+            Err(format!("redis PING returned unexpected reply: {reply}"))
+        }
+    };
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| format!("redis probe to {host}:{port} timed out after {timeout:?}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -181,6 +181,17 @@ pub enum ConnectorError {
         #[source]
         source: Box<ConnectorError>,
     },
+
+    /// A batch call finished with explicit per-index outcomes so callers
+    /// never credit unsent rows as delivered when an earlier item fails validation.
+    #[error("{source} ({} succeeded, {} failed, {} retryable)", succeeded.len(), failed.len(), retryable.len())]
+    BatchPartialOutcome {
+        succeeded: Vec<usize>,
+        failed: Vec<usize>,
+        retryable: Vec<usize>,
+        #[source]
+        source: Box<ConnectorError>,
+    },
 }
 
 impl ConnectorError {
@@ -203,6 +214,7 @@ impl ConnectorError {
             ConnectorError::PartialBatch { processed, source } => {
                 processed.saturating_add(source.partial_processed())
             }
+            ConnectorError::BatchPartialOutcome { succeeded, .. } => succeeded.len(),
             _ => 0,
         }
     }
@@ -214,6 +226,9 @@ impl ConnectorError {
                 let (inner_processed, inner_err) = (*source).into_partial();
                 (processed.saturating_add(inner_processed), inner_err)
             }
+            ConnectorError::BatchPartialOutcome {
+                succeeded, source, ..
+            } => (succeeded.len(), (*source).into_partial().1),
             other => (0, other),
         }
     }

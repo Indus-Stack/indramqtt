@@ -1359,23 +1359,93 @@ impl Sink for MqttBridgeSink {
         }
         if self.external_outage_buffer.load(Ordering::Acquire) {
             let mut rows = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
             for (index, item) in items.iter().enumerate() {
-                let row = self
-                    .build_row(&item.topic, &item.payload, item.qos)
-                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
-                rows.push(row);
+                let built = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    self.build_row(&item.topic, &item.payload, item.qos)
+                });
+                match built {
+                    Ok(row) => {
+                        rows.push(row);
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
             }
-            return self.send_entries_direct(rows).await;
+            if rows.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.send_entries_direct(rows).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
         }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
         for (index, item) in items.iter().enumerate() {
-            if self
-                .buffer_row(&item.topic, &item.payload, item.qos)
-                .map_err(|err| ConnectorError::with_partial_processed(index, err))?
-            {
-                self.flush().await?;
+            let buffered = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
+            match buffered {
+                Ok(should_flush) => {
+                    valid_indices.push(index);
+                    if should_flush {
+                        self.flush().await?;
+                    }
+                }
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
             }
         }
-        Ok(())
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     /// Drain the buffer through the lifecycle entry.

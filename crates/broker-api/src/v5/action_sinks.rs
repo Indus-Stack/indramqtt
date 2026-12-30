@@ -1259,17 +1259,18 @@ impl ActionRuntimeState {
                 sub_saturating(&state.metrics.inflight, rows);
                 match outcome {
                     Ok(()) => None,
-                    Err((err, Some((processed, retry_counters)))) => {
+                    Err((err, Some(retry_items))) => {
                         if let Some(outage) = &state.outage {
-                            let start = processed.min(live.len());
-                            for (item, counter) in live[start..].iter().zip(retry_counters) {
-                                outage.enqueue_failed(
-                                    &item.topic,
-                                    &item.payload,
-                                    item.qos,
-                                    item.raw_payload.as_ref(),
-                                    counter,
-                                );
+                            for (idx, counter) in retry_items {
+                                if let Some(item) = live.get(idx) {
+                                    outage.enqueue_failed(
+                                        &item.topic,
+                                        &item.payload,
+                                        item.qos,
+                                        item.raw_payload.as_ref(),
+                                        counter,
+                                    );
+                                }
                             }
                         }
                         Some(err)

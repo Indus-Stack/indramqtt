@@ -517,8 +517,10 @@ impl InfluxDbSinkInner {
             ("qos", u8::from(qos).to_string()),
             ("timestamp", timestamp.to_string()),
         ];
+        let raw_owned = crate::current_raw_payload();
+        let raw_ref = raw_owned.as_deref();
         let line = if let Some(template) = custom {
-            crate::render_event_template(&template, &vars, payload.as_bytes(), None)?
+            crate::render_event_template(&template, &vars, payload.as_bytes(), raw_ref)?
         } else if !custom_tags.is_empty() || !custom_fields.is_empty() {
             let measurement = self.config.measurement_for(topic.as_str());
             let mut tag_parts = Vec::with_capacity(custom_tags.len() + 1);
@@ -526,7 +528,7 @@ impl InfluxDbSinkInner {
                 tag_parts.push(format!("topic={}", escape_tag(topic.as_str())));
             }
             for (k, v_tmpl) in &custom_tags {
-                let v = crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), None)?;
+                let v = crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), raw_ref)?;
                 tag_parts.push(format!("{}={}", escape_tag(k), escape_tag(&v)));
             }
             let field_set = if custom_fields.is_empty() {
@@ -538,7 +540,8 @@ impl InfluxDbSinkInner {
             } else {
                 let mut field_parts = Vec::with_capacity(custom_fields.len());
                 for (k, v_tmpl) in &custom_fields {
-                    let v = crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), None)?;
+                    let v =
+                        crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), raw_ref)?;
                     let formatted = if let Ok(i) = v.parse::<i64>() {
                         format!("{i}i")
                     } else if let Ok(f) = v.parse::<f64>() {
@@ -703,24 +706,93 @@ impl Sink for InfluxDbSink {
         }
         if self.inner.external_outage_buffer.load(Ordering::Acquire) {
             let mut rows = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
             for (index, item) in items.iter().enumerate() {
-                let row = self
-                    .inner
-                    .build_row(&item.topic, &item.payload, item.qos)
-                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
-                rows.push(row);
+                let built = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    self.inner.build_row(&item.topic, &item.payload, item.qos)
+                });
+                match built {
+                    Ok(row) => {
+                        rows.push(row);
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
             }
-            return self.inner.send_entries_direct(rows).await;
+            if rows.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.inner.send_entries_direct(rows).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
         }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
         for (index, item) in items.iter().enumerate() {
-            if self
-                .buffer_row(&item.topic, &item.payload, item.qos)
-                .map_err(|err| ConnectorError::with_partial_processed(index, err))?
-            {
-                self.flush().await?;
+            let buffered = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
+            match buffered {
+                Ok(should_flush) => {
+                    valid_indices.push(index);
+                    if should_flush {
+                        self.flush().await?;
+                    }
+                }
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
             }
         }
-        Ok(())
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     async fn flush(&self) -> Result<()> {

@@ -10232,6 +10232,30 @@ pub async fn probe_connector(
             Err(err) => probe_failed(err),
         };
     }
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "mysql" {
+        if let Some(target) = extract_target_host_port(&body) {
+            if let Some(r) = check_probe_ssrf(&state, &target) {
+                return r;
+            }
+        }
+        return match broker_connectors::mysql::probe_mysql_doc(&body, CONNECTOR_PROBE_TIMEOUT).await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => probe_failed(err),
+        };
+    }
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "redis" {
+        if let Some(target) = extract_target_host_port(&body) {
+            if let Some(r) = check_probe_ssrf(&state, &target) {
+                return r;
+            }
+        }
+        return match broker_connectors::redis::probe_redis_doc(&body, CONNECTOR_PROBE_TIMEOUT).await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => probe_failed(err),
+        };
+    }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
     if let Some(field) = probe_document_missing_field(&kind, &body) {
@@ -10245,6 +10269,16 @@ pub async fn probe_connector(
     // probe logic lives in `action_validation`; this file keeps the call
     // site only.
     if let Some(resp) = crate::v5::action_validation::maybe_probe_influxdb_response(
+        &kind,
+        &body,
+        &state.rule_engine_config.get().ssrf,
+        CONNECTOR_PROBE_TIMEOUT,
+    )
+    .await
+    {
+        return resp;
+    }
+    if let Some(resp) = crate::v5::action_validation::maybe_probe_clickhouse_response(
         &kind,
         &body,
         &state.rule_engine_config.get().ssrf,

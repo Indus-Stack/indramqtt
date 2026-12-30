@@ -310,6 +310,15 @@ pub trait ClickHouseTransport: Send + Sync {
             Err(err) => (0, Err(err)),
         }
     }
+
+    /// Insert `rows` with optional per-row raw ingress payloads aligned by index.
+    async fn insert_rows_outcome_with_raw(
+        &self,
+        rows: &[ClickHouseRow],
+        _raw_payloads: &[Option<Bytes>],
+    ) -> (u64, Result<()>) {
+        self.insert_rows_outcome(rows).await
+    }
 }
 
 /// In-memory transport with scripted outcomes (tests, dry runs).
@@ -421,6 +430,14 @@ impl ClickHouseTransport for HttpClickHouseTransport {
     }
 
     async fn insert_rows_outcome(&self, rows: &[ClickHouseRow]) -> (u64, Result<()>) {
+        self.insert_rows_outcome_with_raw(rows, &[]).await
+    }
+
+    async fn insert_rows_outcome_with_raw(
+        &self,
+        rows: &[ClickHouseRow],
+        raw_payloads: &[Option<Bytes>],
+    ) -> (u64, Result<()>) {
         if rows.is_empty() {
             return (0, Ok(()));
         }
@@ -435,7 +452,7 @@ impl ClickHouseTransport for HttpClickHouseTransport {
         }
         if let Some(sql_tpl) = self.sql_template.as_deref() {
             let mut inserted = 0u64;
-            for row in rows {
+            for (idx, row) in rows.iter().enumerate() {
                 let topic = match Topic::new(row.topic.clone()) {
                     Ok(topic) => topic,
                     Err(e) => {
@@ -449,7 +466,10 @@ impl ClickHouseTransport for HttpClickHouseTransport {
                 };
                 let qos = QoS::try_from(row.qos).unwrap_or(QoS::AtMostOnce);
                 let payload = Bytes::from(row.payload.clone());
-                let rendered_sql = match render_clickhouse_sql(sql_tpl, &topic, qos, &payload) {
+                let raw = raw_payloads.get(idx).and_then(Option::as_ref);
+                let rendered_sql = match crate::with_raw_payload_sync(raw, || {
+                    render_clickhouse_sql(sql_tpl, &topic, qos, &payload)
+                }) {
                     Ok(sql) => sql,
                     Err(err) => return (inserted, Err(err)),
                 };
@@ -461,6 +481,8 @@ impl ClickHouseTransport for HttpClickHouseTransport {
                         ("query", rendered_sql.as_str()),
                     ])
                     .header(reqwest::header::CONTENT_TYPE, "text/plain")
+                    .header(reqwest::header::CONTENT_LENGTH, 0)
+                    .body(Vec::<u8>::new())
                     .timeout(self.config.request_timeout());
                 if !self.config.username.is_empty() {
                     request = request.basic_auth(
@@ -481,14 +503,21 @@ impl ClickHouseTransport for HttpClickHouseTransport {
                 };
                 if !response.status().is_success() {
                     let status = response.status();
+                    let body_text = response.text().await.unwrap_or_default();
+                    let snippet: String = body_text.trim().chars().take(200).collect();
+                    let detail = if snippet.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {snippet}")
+                    };
                     let err = if status.as_u16() == 429 || status.as_u16() == 503 {
                         ConnectorError::Connection(format!(
-                            "clickhouse {} throttled with {status}",
+                            "clickhouse {} throttled with {status}{detail}",
                             self.config.endpoint
                         ))
                     } else {
                         ConnectorError::Dispatch(format!(
-                            "clickhouse {} answered {status}",
+                            "clickhouse {} answered {status}{detail}",
                             self.config.endpoint
                         ))
                     };
@@ -720,11 +749,18 @@ impl ClickHouseSink {
 
     /// Send a caller-owned batch directly without touching the shared queue.
     /// Retry pacing is owned by the outer outage buffer when enabled.
-    async fn send_entries_direct(&self, rows: Vec<ClickHouseRow>) -> Result<()> {
+    async fn send_entries_direct(
+        &self,
+        rows: Vec<ClickHouseRow>,
+        raw_payloads: Vec<Option<Bytes>>,
+    ) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
-        let (inserted, outcome) = self.transport.insert_rows_outcome(&rows).await;
+        let (inserted, outcome) = self
+            .transport
+            .insert_rows_outcome_with_raw(&rows, &raw_payloads)
+            .await;
         self.sent_rows.fetch_add(inserted, Ordering::Relaxed);
         match outcome {
             Ok(()) => {
@@ -753,7 +789,8 @@ impl super::Sink for ClickHouseSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
         if self.external_outage_buffer.load(Ordering::Acquire) {
             let row = self.build_row(topic, payload, qos)?;
-            return self.send_entries_direct(vec![row]).await;
+            let raw = super::current_raw_payload();
+            return self.send_entries_direct(vec![row], vec![raw]).await;
         }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
@@ -767,23 +804,89 @@ impl super::Sink for ClickHouseSink {
         }
         if self.external_outage_buffer.load(Ordering::Acquire) {
             let mut rows = Vec::with_capacity(items.len());
+            let mut raw_payloads = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
             for (index, item) in items.iter().enumerate() {
-                let row = self
-                    .build_row(&item.topic, &item.payload, item.qos)
-                    .map_err(|err| ConnectorError::with_partial_processed(index, err))?;
-                rows.push(row);
+                match self.build_row(&item.topic, &item.payload, item.qos) {
+                    Ok(row) => {
+                        rows.push(row);
+                        raw_payloads.push(item.raw_payload.clone());
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
             }
-            return self.send_entries_direct(rows).await;
+            if rows.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.send_entries_direct(rows, raw_payloads).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
         }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
         for (index, item) in items.iter().enumerate() {
-            if self
-                .buffer_row(&item.topic, &item.payload, item.qos)
-                .map_err(|err| ConnectorError::with_partial_processed(index, err))?
-            {
-                self.flush().await?;
+            match self.buffer_row(&item.topic, &item.payload, item.qos) {
+                Ok(should_flush) => {
+                    valid_indices.push(index);
+                    if should_flush {
+                        self.flush().await?;
+                    }
+                }
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
             }
         }
-        Ok(())
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     async fn flush(&self) -> Result<()> {

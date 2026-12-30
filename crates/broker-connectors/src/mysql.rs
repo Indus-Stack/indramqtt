@@ -249,10 +249,6 @@ impl MySqlTransport for MemoryMySqlTransport {
 // Production transport on the maintained `mysql_async` driver.
 // ---------------------------------------------------------------------------
 
-/// Checkout and acquire timeout for one driver-pool connection: 3 s bounds the
-/// handshake and pool acquisition so unreachable servers fail fast.
-const DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-
 /// Per-statement timeout for the batch prepare and each row execute:
 /// 10 s bounds each exchange.
 const DRIVER_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -373,7 +369,10 @@ impl MySqlTransport for DriverMySqlTransport {
             return outcome;
         }
         let pool = self.pool.read().clone();
-        let mut conn = match tokio::time::timeout(DRIVER_CONNECT_TIMEOUT, pool.get_conn()).await {
+        // Wait for a free pooled connection using the statement timeout budget
+        // rather than the 3 s connect timeout so slow-but-healthy DBs don't trip
+        // outage buffering under burst load.
+        let mut conn = match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, pool.get_conn()).await {
             Ok(Ok(conn)) => conn,
             Ok(Err(e)) => {
                 self.evict_mysql_pool();
@@ -927,6 +926,76 @@ impl Sink for MySqlSink {
     fn kind(&self) -> &'static str {
         "mysql"
     }
+}
+
+/// Run a bounded authenticated `SELECT 1` probe against a MySQL connector JSON document.
+pub async fn probe_mysql_doc(
+    body: &serde_json::Value,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    let field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            body.get(*k)
+                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let raw_server = field(&["server", "host", "servers"])
+        .ok_or_else(|| "missing required field: server for connector type mysql".to_string())?;
+    let user = field(&["username", "user"]).unwrap_or_else(|| "root".to_string());
+    let database = field(&["database"]);
+    let raw_password = field(&["password"]).unwrap_or_default();
+    let password = crate::resolve_field_secret(&raw_password);
+
+    let cleaned = raw_server
+        .strip_prefix("mysql://")
+        .unwrap_or(&raw_server)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(&raw_server)
+        .trim();
+    let (host, port) = match cleaned.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => (
+            h.trim().trim_matches(&['[', ']'][..]).to_string(),
+            p.parse::<u16>()
+                .map_err(|_| "invalid server port".to_string())?,
+        ),
+        _ => (cleaned.to_string(), 3306),
+    };
+    if host.is_empty() {
+        return Err("missing required field: server for connector type mysql".to_string());
+    }
+
+    let mut builder = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(host.clone())
+        .tcp_port(port)
+        .user(Some(user))
+        .pass(if password.is_empty() {
+            None
+        } else {
+            Some(password)
+        });
+    if let Some(db) = database {
+        builder = builder.db_name(Some(db));
+    }
+
+    let work = async {
+        let mut conn = mysql_async::Conn::new(builder)
+            .await
+            .map_err(|e| format!("mysql connection failed for {host}:{port}: {e}"))?;
+        use mysql_async::prelude::Queryable as _;
+        conn.query_drop("SELECT 1")
+            .await
+            .map_err(|e| format!("mysql probe query failed for {host}:{port}: {e}"))?;
+        let _ = conn.disconnect().await;
+        Ok::<(), String>(())
+    };
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| format!("mysql probe to {host}:{port} timed out after {timeout:?}"))?
 }
 
 #[cfg(test)]

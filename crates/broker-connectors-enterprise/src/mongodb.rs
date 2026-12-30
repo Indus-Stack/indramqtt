@@ -601,10 +601,34 @@ impl MongoDbSinkConfig {
                 ));
             }
             if !template.contains("${payload.") && !template.contains("${.") {
+                let mut sample = serde_json::Map::new();
+                sample.insert("id".to_string(), serde_json::json!("dummy-id"));
+                sample.insert("v".to_string(), serde_json::json!(1));
+                let normalized = Self::normalize_dotted(template);
+                let mut rest = normalized.as_str();
+                while let Some(pos) = rest.find("${") {
+                    let after = &rest[pos + 2..];
+                    let Some(close) = after.find('}') else {
+                        break;
+                    };
+                    let var = &after[..close];
+                    let field = var.strip_prefix("payload.").unwrap_or(var);
+                    if !matches!(
+                        field,
+                        "topic" | "client_id" | "qos" | "timestamp" | "payload"
+                    ) && !field.is_empty()
+                    {
+                        sample
+                            .entry(field.to_string())
+                            .or_insert_with(|| serde_json::json!(1));
+                    }
+                    rest = &after[close + 1..];
+                }
+                let sample_bytes = serde_json::to_vec(&sample).unwrap_or_else(|_| b"{}".to_vec());
                 self.render_document_template(
                     template,
                     "dummy/topic",
-                    br#"{"id":"dummy-id","v":1}"#,
+                    &sample_bytes,
                     QoS::AtMostOnce,
                     0,
                 )?;

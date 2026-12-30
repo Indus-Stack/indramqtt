@@ -1774,7 +1774,9 @@ mod tests {
                 message.to_lowercase().contains("refus"),
                 "qual fault must carry the node text, got {message:?}"
             ),
-            ConnectorError::PartialBatch { .. } => unreachable!("unwrapped above"),
+            ConnectorError::PartialBatch { .. } | ConnectorError::BatchPartialOutcome { .. } => {
+                unreachable!("unwrapped above")
+            }
         }
         eprintln!("qual fault asserted: wrong node fails closed");
 

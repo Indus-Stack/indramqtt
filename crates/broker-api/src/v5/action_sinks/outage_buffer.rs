@@ -264,7 +264,8 @@ pub(crate) fn purge_tenant_cache(data_dir: &Path, tenant: &str) {
 /// or non-retryable (4xx client/auth/schema/template error -> fail immediately).
 pub(crate) fn is_retryable_error(error: &ConnectorError) -> bool {
     match error {
-        ConnectorError::PartialBatch { source, .. } => is_retryable_error(source),
+        ConnectorError::PartialBatch { source, .. }
+        | ConnectorError::BatchPartialOutcome { source, .. } => is_retryable_error(source),
         ConnectorError::UnknownConnector(_) => false,
         ConnectorError::Connection(msg) => {
             let lower = msg.to_ascii_lowercase();
@@ -3087,5 +3088,517 @@ mod tests {
             "clickhouse partial failure must only resend rows 10..16"
         );
         runtime.shutdown_outage_buffer(true).await;
+    }
+
+    #[cfg(feature = "clickhouse")]
+    #[tokio::test]
+    async fn invalid_row_in_clickhouse_batch_sends_remaining_15() {
+        let dir = temp_dir("ch_invalid_11");
+        let received = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        struct CaptureChTransport {
+            received: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl broker_connectors::ClickHouseTransport for CaptureChTransport {
+            async fn insert_rows(
+                &self,
+                rows: &[broker_connectors::ClickHouseRow],
+            ) -> broker_connectors::Result<u64> {
+                let mut guard = self.received.lock().unwrap();
+                for r in rows {
+                    guard.push(r.payload.clone());
+                }
+                Ok(rows.len() as u64)
+            }
+        }
+
+        let cfg = broker_connectors::ClickHouseSinkConfig {
+            endpoint: "http://127.0.0.1:8123".to_string(),
+            database: "default".to_string(),
+            table: "events".to_string(),
+            format: "JSONEachRow".to_string(),
+            username: "default".to_string(),
+            password: String::new(),
+            batch_size: 16,
+            batch_timeout_ms: 500,
+            request_timeout_ms: None,
+        };
+        let sink = Arc::new(
+            broker_connectors::ClickHouseSink::new(
+                cfg,
+                Arc::new(CaptureChTransport {
+                    received: Arc::clone(&received),
+                }),
+            )
+            .expect("clickhouse sink")
+            .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 16,
+            batch_time: Duration::from_millis(20),
+            worker_pool_size: 16,
+            inflight_window: 1,
+            resend_interval_ms: 50,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_ch_inv", "act_ch_inv")),
+        );
+        let topic = Topic::new("sensors/ch").unwrap();
+        let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+            .map(|i| broker_connectors::SinkBatchItem {
+                topic: topic.clone(),
+                payload: if i == 10 {
+                    Bytes::from_static(&[0xff, 0xfe])
+                } else {
+                    Bytes::from(format!("row-{i:02}"))
+                },
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        let _ = runtime.send_batch(&items).await;
+        assert_eq!(received.lock().unwrap().len(), 15);
+        assert_eq!(metrics.snapshot().success, 15);
+        assert_eq!(metrics.snapshot().failed, 1);
+        runtime.shutdown_outage_buffer(true).await;
+    }
+
+    #[tokio::test]
+    async fn invalid_row_in_greptimedb_opentsdb_mqtt_influx_batches_send_remaining_15() {
+        // 1. GreptimeDB
+        {
+            let dir = temp_dir("gt_invalid_11");
+            let seen_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+
+            struct CaptureGreptime {
+                seen_calls: Arc<std::sync::atomic::AtomicUsize>,
+                seen_lines: Arc<Mutex<Vec<String>>>,
+            }
+
+            #[async_trait::async_trait]
+            impl broker_connectors::GreptimeDbTransport for CaptureGreptime {
+                async fn post_sql(&self, sql: &str) -> broker_connectors::Result<()> {
+                    self.seen_calls.fetch_add(1, Ordering::Relaxed);
+                    self.seen_lines.lock().unwrap().push(sql.to_string());
+                    Ok(())
+                }
+                async fn post_influx(
+                    &self,
+                    lines: &str,
+                    _precision: &str,
+                ) -> broker_connectors::Result<()> {
+                    self.seen_calls.fetch_add(1, Ordering::Relaxed);
+                    let mut guard = self.seen_lines.lock().unwrap();
+                    for line in lines.lines().filter(|l| !l.is_empty()) {
+                        guard.push(line.to_string());
+                    }
+                    Ok(())
+                }
+            }
+
+            let cfg: broker_connectors::GreptimeDbConfig =
+                serde_json::from_value(serde_json::json!({
+                    "endpoint": "http://127.0.0.1:4000",
+                    "database": "public",
+                    "format": "influx_line_protocol",
+                    "table_template": "telemetry",
+                    "batch_size": 16
+                }))
+                .expect("greptime cfg");
+            let sink = Arc::new(
+                broker_connectors::GreptimeDbSink::new(
+                    cfg,
+                    Arc::new(CaptureGreptime {
+                        seen_calls: Arc::clone(&seen_calls),
+                        seen_lines: Arc::clone(&seen_lines),
+                    }),
+                )
+                .expect("greptime sink")
+                .with_external_outage_buffer(true),
+            );
+            let metrics = Arc::new(ActionMetrics::new());
+            let opts = crate::v5::action_sinks::ActionResourceOpts {
+                batch_size: 16,
+                batch_time: Duration::from_millis(20),
+                worker_pool_size: 16,
+                inflight_window: 1,
+                resend_interval_ms: 50,
+                ..crate::v5::action_sinks::ActionResourceOpts::default()
+            };
+            let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+                sink as Arc<dyn Sink>,
+                opts,
+                Arc::clone(&metrics),
+                None,
+                Arc::new(broker_config::SsrfConf::default),
+                Some((&dir, "t_gt_inv", "act_gt_inv")),
+            );
+            let topic = Topic::new("sensors/gt").unwrap();
+            let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+                .map(|i| broker_connectors::SinkBatchItem {
+                    topic: topic.clone(),
+                    payload: if i == 10 {
+                        Bytes::from_static(b"not-json")
+                    } else {
+                        Bytes::from(format!(r#"{{"v":{i}}}"#))
+                    },
+                    qos: QoS::AtLeastOnce,
+                    raw_payload: None,
+                })
+                .collect();
+            let _ = runtime.send_batch(&items).await;
+            assert_eq!(seen_lines.lock().unwrap().len(), 15);
+            assert_eq!(metrics.snapshot().success, 15);
+            assert_eq!(metrics.snapshot().failed, 1);
+            runtime.shutdown_outage_buffer(true).await;
+        }
+
+        // 2. OpenTSDB
+        {
+            let dir = temp_dir("ot_invalid_11");
+            let seen_points = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            struct CaptureOpenTsdb {
+                seen_points: Arc<std::sync::atomic::AtomicUsize>,
+            }
+
+            #[async_trait::async_trait]
+            impl broker_connectors::OpenTsdbTransport for CaptureOpenTsdb {
+                async fn put_http(
+                    &self,
+                    points: &[broker_connectors::OpenTsdbDataPoint],
+                    _gzip: bool,
+                ) -> broker_connectors::Result<broker_connectors::OpenTsdbSummaryResponse>
+                {
+                    self.seen_points.fetch_add(points.len(), Ordering::Relaxed);
+                    Ok(broker_connectors::OpenTsdbSummaryResponse {
+                        success: points.len(),
+                        failed: 0,
+                        errors: Vec::new(),
+                    })
+                }
+                async fn put_telnet(&self, _lines: &str) -> broker_connectors::Result<()> {
+                    Ok(())
+                }
+            }
+
+            let cfg: broker_connectors::OpenTsdbConfig =
+                serde_json::from_value(serde_json::json!({
+                    "endpoint": "http://127.0.0.1:4242",
+                    "protocol": "http",
+                    "metric_template": "telemetry.m",
+                    "value_field": "value",
+                    "batch_size": 16
+                }))
+                .expect("opentsdb cfg");
+            let sink = Arc::new(
+                broker_connectors::OpenTsdbSink::new(
+                    cfg,
+                    Arc::new(CaptureOpenTsdb {
+                        seen_points: Arc::clone(&seen_points),
+                    }),
+                )
+                .expect("opentsdb sink")
+                .with_external_outage_buffer(true),
+            );
+            let metrics = Arc::new(ActionMetrics::new());
+            let opts = crate::v5::action_sinks::ActionResourceOpts {
+                batch_size: 16,
+                batch_time: Duration::from_millis(20),
+                worker_pool_size: 16,
+                inflight_window: 1,
+                resend_interval_ms: 50,
+                ..crate::v5::action_sinks::ActionResourceOpts::default()
+            };
+            let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+                sink as Arc<dyn Sink>,
+                opts,
+                Arc::clone(&metrics),
+                None,
+                Arc::new(broker_config::SsrfConf::default),
+                Some((&dir, "t_ot_inv", "act_ot_inv")),
+            );
+            let topic = Topic::new("sensors/ot").unwrap();
+            let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+                .map(|i| broker_connectors::SinkBatchItem {
+                    topic: topic.clone(),
+                    payload: if i == 10 {
+                        Bytes::from_static(b"not-json")
+                    } else {
+                        Bytes::from(format!(r#"{{"metric":"m","value":{i}}}"#))
+                    },
+                    qos: QoS::AtLeastOnce,
+                    raw_payload: None,
+                })
+                .collect();
+            let _ = runtime.send_batch(&items).await;
+            assert_eq!(seen_points.load(Ordering::Relaxed), 15);
+            assert_eq!(metrics.snapshot().success, 15);
+            assert_eq!(metrics.snapshot().failed, 1);
+            runtime.shutdown_outage_buffer(true).await;
+        }
+
+        // 3. MQTT Bridge (invalid item 11: unrenderable payload template)
+        {
+            let dir = temp_dir("br_invalid_11");
+            let transport = Arc::new(broker_connectors::MemoryMqttBridgeTransport::new());
+            let cfg = broker_connectors::MqttBridgeSinkConfig {
+                broker_address: "127.0.0.1:1883".to_string(),
+                client_id: "indra-bridge-test".to_string(),
+                clean_start: true,
+                username: None,
+                password: None,
+                keep_alive_secs: 60,
+                topic_prefix: None,
+                topic_template: Some("out/${topic}".to_string()),
+                payload_template: Some("${v}".to_string()),
+                qos_override: None,
+                retain_override: None,
+                max_inflight: Some(10_000),
+                max_batch_size: Some(16),
+                linger_ms: Some(10),
+                protocol: broker_connectors::MqttBridgeProtocol::V311,
+                tls: None,
+            };
+            let sink = Arc::new(
+                broker_connectors::MqttBridgeSink::new(
+                    cfg,
+                    Arc::clone(&transport) as Arc<dyn broker_connectors::MqttBridgeTransport>,
+                )
+                .expect("mqtt_bridge sink")
+                .with_external_outage_buffer(true),
+            );
+            let metrics = Arc::new(ActionMetrics::new());
+            let opts = crate::v5::action_sinks::ActionResourceOpts {
+                batch_size: 16,
+                batch_time: Duration::from_millis(20),
+                worker_pool_size: 16,
+                inflight_window: 1,
+                resend_interval_ms: 50,
+                ..crate::v5::action_sinks::ActionResourceOpts::default()
+            };
+            let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+                sink as Arc<dyn Sink>,
+                opts,
+                Arc::clone(&metrics),
+                None,
+                Arc::new(broker_config::SsrfConf::default),
+                Some((&dir, "t_br_inv", "act_br_inv")),
+            );
+            let topic = Topic::new("sensors/br").unwrap();
+            let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+                .map(|i| broker_connectors::SinkBatchItem {
+                    topic: topic.clone(),
+                    payload: if i == 10 {
+                        Bytes::from_static(b"not-json")
+                    } else {
+                        Bytes::from(format!(r#"{{"v":{i}}}"#))
+                    },
+                    qos: QoS::AtLeastOnce,
+                    raw_payload: None,
+                })
+                .collect();
+            let _ = runtime.send_batch(&items).await;
+            assert_eq!(transport.packets().len(), 15);
+            assert_eq!(metrics.snapshot().success, 15);
+            assert_eq!(metrics.snapshot().failed, 1);
+            runtime.shutdown_outage_buffer(true).await;
+        }
+
+        // 4. InfluxDB (invalid item 11: non-UTF-8 payload)
+        {
+            let dir = temp_dir("if_invalid_11");
+            let seen_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let lines_clone = Arc::clone(&seen_lines);
+            let app = axum::Router::new().route(
+                "/api/v2/write",
+                axum::routing::post(move |body: axum::body::Bytes| {
+                    let lines_clone = Arc::clone(&lines_clone);
+                    async move {
+                        let text = String::from_utf8_lossy(&body).to_string();
+                        let mut guard = lines_clone.lock().unwrap();
+                        for l in text.lines().filter(|l| !l.is_empty()) {
+                            guard.push(l.to_string());
+                        }
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let cfg = broker_connectors::InfluxDbSinkConfig {
+                endpoint: format!("http://127.0.0.1:{port}"),
+                org: "o".to_string(),
+                bucket: "b".to_string(),
+                token: "t".to_string(),
+                measurement_template: "m".to_string(),
+                precision: "ns".to_string(),
+                batch_size: 16,
+                batch_timeout_ms: 500,
+                request_timeout_ms: Some(5000),
+            };
+            let ssrf = broker_config::SsrfConf {
+                allow_cidrs: vec!["127.0.0.1/32".to_string()],
+                ..broker_config::SsrfConf::default()
+            };
+            let sink = Arc::new(
+                broker_connectors::InfluxDbSink::new_with_ssrf(cfg, &ssrf)
+                    .expect("influxdb sink")
+                    .with_external_outage_buffer(true),
+            );
+            let metrics = Arc::new(ActionMetrics::new());
+            let opts = crate::v5::action_sinks::ActionResourceOpts {
+                batch_size: 16,
+                batch_time: Duration::from_millis(20),
+                worker_pool_size: 16,
+                inflight_window: 1,
+                resend_interval_ms: 50,
+                ..crate::v5::action_sinks::ActionResourceOpts::default()
+            };
+            let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+                sink as Arc<dyn Sink>,
+                opts,
+                Arc::clone(&metrics),
+                None,
+                Arc::new(move || ssrf.clone()),
+                Some((&dir, "t_if_inv", "act_if_inv")),
+            );
+            let topic = Topic::new("sensors/if").unwrap();
+            let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+                .map(|i| broker_connectors::SinkBatchItem {
+                    topic: topic.clone(),
+                    payload: if i == 10 {
+                        Bytes::from_static(&[0xff, 0xfe])
+                    } else {
+                        Bytes::from(format!(r#"{{"v":{i}}}"#))
+                    },
+                    qos: QoS::AtLeastOnce,
+                    raw_payload: None,
+                })
+                .collect();
+            let _ = runtime.send_batch(&items).await;
+            assert_eq!(seen_lines.lock().unwrap().len(), 15);
+            assert_eq!(metrics.snapshot().success, 15);
+            assert_eq!(metrics.snapshot().failed, 1);
+            runtime.shutdown_outage_buffer(true).await;
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn influxdb_preserves_raw_payload_on_send_and_outage_replay() {
+        let dir = temp_dir("if_raw_payload");
+        let down = Arc::new(AtomicBool::new(false));
+        let seen_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let down_clone = Arc::clone(&down);
+        let bodies_clone = Arc::clone(&seen_bodies);
+        let app = axum::Router::new().route(
+            "/api/v2/write",
+            axum::routing::post(move |body: axum::body::Bytes| {
+                let down_clone = Arc::clone(&down_clone);
+                let bodies_clone = Arc::clone(&bodies_clone);
+                async move {
+                    if down_clone.load(Ordering::SeqCst) {
+                        return axum::http::StatusCode::SERVICE_UNAVAILABLE;
+                    }
+                    bodies_clone
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).to_string());
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let cfg = broker_connectors::InfluxDbSinkConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            org: "o".to_string(),
+            bucket: "b".to_string(),
+            token: "t".to_string(),
+            measurement_template: "m".to_string(),
+            precision: "ns".to_string(),
+            batch_size: 1,
+            batch_timeout_ms: 50,
+            request_timeout_ms: Some(5000),
+        };
+        let ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let sink = Arc::new(
+            broker_connectors::InfluxDbSink::new_with_ssrf(cfg, &ssrf)
+                .expect("influxdb sink")
+                .with_external_outage_buffer(true)
+                .with_write_syntax("m,topic=${topic} raw_keep=${payload.raw_keep} ${timestamp}"),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            inflight_window: 1,
+            resend_interval_ms: 25,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(move || ssrf.clone()),
+            Some((&dir, "t_if_raw", "act_if_raw")),
+        );
+
+        let topic = Topic::new("sensors/raw").unwrap();
+        let projected = Bytes::from_static(br#"{"temp":21}"#);
+        let raw = Bytes::from_static(br#"{"temp":21,"raw_keep":"yes"}"#);
+
+        // Initial delivery.
+        broker_connectors::with_raw_payload(
+            raw.clone(),
+            runtime.send(&topic, &projected, QoS::AtLeastOnce),
+        )
+        .await
+        .expect("initial influx send succeeds");
+
+        // Outage delivery followed by recovery replay.
+        down.store(true, Ordering::SeqCst);
+        let _ = broker_connectors::with_raw_payload(
+            raw.clone(),
+            runtime.send(&topic, &projected, QoS::AtLeastOnce),
+        )
+        .await;
+        down.store(false, Ordering::SeqCst);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while seen_bodies.lock().unwrap().len() < 2 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let bodies = seen_bodies.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 2, "expected initial + replayed write");
+        for (i, body) in bodies.iter().enumerate() {
+            assert!(
+                body.contains("raw_keep=yes"),
+                "write {i} lost raw_payload field: {body}"
+            );
+        }
+        runtime.shutdown_outage_buffer(true).await;
+        server.abort();
     }
 }

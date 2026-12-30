@@ -383,6 +383,78 @@ pub(crate) async fn maybe_probe_influxdb_response(
     }
 }
 
+/// Run a bounded authenticated `SELECT 1` HTTP probe for ClickHouse connectors.
+pub(crate) async fn maybe_probe_clickhouse_response(
+    kind: &str,
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: Duration,
+) -> Option<Response> {
+    if crate::v5::action_sinks::canonical_action_kind(kind) != "clickhouse" {
+        return None;
+    }
+    let field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            body.get(*k)
+                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let Some(raw_url) = field(&["url", "endpoint", "server"]) else {
+        return Some(influxdb_probe_failed(
+            "missing required field: url for connector type clickhouse",
+        ));
+    };
+    let base = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+        raw_url
+    } else {
+        format!("http://{raw_url}")
+    };
+    let probe_url = format!("{}/", base.trim_end_matches('/'));
+    if let Err(reason) = broker_connectors::http_ssrf::validate_http_url(&probe_url, ssrf) {
+        return Some(influxdb_probe_failed(format!(
+            "clickhouse probe refused: {reason}"
+        )));
+    }
+    let username = field(&["username", "user"]).unwrap_or_else(|| "default".to_string());
+    let password = field(&["password"])
+        .map(|raw| broker_connectors::resolve_field_secret(&raw))
+        .unwrap_or_default();
+    let database = field(&["database"]);
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return Some(influxdb_probe_failed(format!(
+                "clickhouse probe client error: {err}"
+            )))
+        }
+    };
+    let mut req = client
+        .get(&probe_url)
+        .query(&[("query", "SELECT 1")])
+        .basic_auth(username, Some(password));
+    if let Some(db) = database {
+        req = req.query(&[("database", db)]);
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => Some(StatusCode::NO_CONTENT.into_response()),
+        Ok(resp) => Some(influxdb_probe_failed(format!(
+            "clickhouse probe failed with HTTP {}",
+            resp.status()
+        ))),
+        Err(err) => Some(influxdb_probe_failed(format!(
+            "clickhouse probe request failed: {err}"
+        ))),
+    }
+}
+
 fn influxdb_probe_failed(message: impl ToString) -> Response {
     (
         StatusCode::BAD_REQUEST,

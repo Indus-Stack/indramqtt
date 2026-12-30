@@ -117,6 +117,7 @@ async fn cn07_clickhouse_docker_e2e() {
             "type": "clickhouse",
             "url": base_url,
             "database": "telemetry",
+            "table": "telemetry",
             "username": "default",
             "password": "indrapass",
         }),
@@ -130,7 +131,7 @@ async fn cn07_clickhouse_docker_e2e() {
             "type": "clickhouse",
             "connector": "cn07-clickhouse-conn",
             "table": "telemetry",
-            "sql": "INSERT INTO telemetry (clientid, temp, note) VALUES ('${clientid}', ${temp}, '${note}')",
+            "sql": "INSERT INTO telemetry (clientid, temp, note) VALUES (${clientid}, ${temp}, ${note})",
         }),
     )
     .await;

@@ -1702,22 +1702,32 @@ impl DriverPgTransport {
         rows: &[Vec<Vec<u8>>],
         row_params: Option<&[Vec<SqlParam>]>,
     ) -> Result<()> {
+        let mut processed = 0usize;
         if let Some(param_rows) = row_params {
             for params in param_rows {
                 let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
                     .iter()
                     .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
                     .collect();
-                tokio::time::timeout(PG_DRIVER_STATEMENT_TIMEOUT, client.execute(sql, &refs))
-                    .await
-                    .map_err(|_| ConnectorError::Connection("postgres query timeout".to_string()))?
-                    .map(|_| ())
-                    .map_err(|e| map_pg_driver_error(&e))?;
+                let res =
+                    tokio::time::timeout(PG_DRIVER_STATEMENT_TIMEOUT, client.execute(sql, &refs))
+                        .await
+                        .map_err(|_| {
+                            ConnectorError::Connection("postgres query timeout".to_string())
+                        })
+                        .and_then(|r| r.map(|_| ()).map_err(|e| map_pg_driver_error(&e)));
+                if let Err(err) = res {
+                    return Err(ConnectorError::with_partial_processed(processed, err));
+                }
+                processed += 1;
             }
             return Ok(());
         }
         for row in rows {
-            Self::execute_row(client, sql, row).await?;
+            if let Err(err) = Self::execute_row(client, sql, row).await {
+                return Err(ConnectorError::with_partial_processed(processed, err));
+            }
+            processed += 1;
         }
         Ok(())
     }
@@ -1735,9 +1745,9 @@ impl PgTransport for DriverPgTransport {
         // drops the slot and the batch is retried once on a fresh
         // client, which is also what recovers a killed backend.
         let slot = (self.cursor.fetch_add(1, Ordering::SeqCst) as usize) % self.pool.len();
-        let mut guard = tokio::time::timeout(PG_DRIVER_CONNECT_TIMEOUT, self.pool[slot].lock())
-            .await
-            .map_err(|_| ConnectorError::Connection("postgres pool acquire timeout".to_string()))?;
+        // Wait for a free pooled connection without imposing the 3 s TCP connect
+        // deadline; `dial()` enforces `PG_DRIVER_CONNECT_TIMEOUT` strictly on connect.
+        let mut guard = self.pool[slot].lock().await;
         let mut last_error: Option<ConnectorError> = None;
         for _ in 0..2 {
             if guard.is_none() {
@@ -1757,12 +1767,25 @@ impl PgTransport for DriverPgTransport {
                 .await
             {
                 Ok(()) => return Ok(()),
-                Err(ConnectorError::Connection(message)) => {
-                    *guard = None;
-                    self.evict_pg_pool_except(slot);
-                    last_error = Some(ConnectorError::Connection(message));
+                Err(err) => {
+                    let (processed, root_err) = err.into_partial();
+                    match root_err {
+                        ConnectorError::Connection(message) => {
+                            *guard = None;
+                            self.evict_pg_pool_except(slot);
+                            if processed > 0 {
+                                return Err(ConnectorError::with_partial_processed(
+                                    processed,
+                                    ConnectorError::Connection(message),
+                                ));
+                            }
+                            last_error = Some(ConnectorError::Connection(message));
+                        }
+                        other => {
+                            return Err(ConnectorError::with_partial_processed(processed, other));
+                        }
+                    }
                 }
-                Err(other) => return Err(other),
             }
         }
         Err(match last_error {
@@ -1854,23 +1877,24 @@ impl PostgreSqlSinkCore {
                 Ok(())
             }
             Err(e) => {
-                let data_error = match &e {
+                let (processed, root_err) = e.into_partial();
+                let data_error = match &root_err {
                     ConnectorError::Dispatch(message) => is_pg_data_error(message),
                     _ => false,
                 };
                 if !data_error {
-                    return Err(e);
+                    return Err(ConnectorError::with_partial_processed(processed, root_err));
                 }
                 if batch.rows.len() == 1 {
                     self.rejected_rows.fetch_add(1, Ordering::Relaxed);
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(rejected = 1, error = %e, "postgres rejected bad row");
+                    tracing::warn!(rejected = 1, error = %root_err, "postgres rejected bad row");
                     return Ok(());
                 }
-                let first_error = e.to_string();
+                let first_error = root_err.to_string();
                 let mut rejected = 0u64;
-                let mut index = 0;
+                let mut index = processed;
                 while index < batch.rows.len() {
                     let single = PgBatch {
                         sql: sql.clone(),
@@ -1958,25 +1982,31 @@ impl PostgreSqlSinkCore {
                 Ok(())
             }
             Err(e) => {
-                let data_error = match &e {
+                let (processed, root_err) = e.into_partial();
+                let data_error = match &root_err {
                     ConnectorError::Dispatch(message) => is_pg_data_error(message),
                     _ => false,
                 };
                 if !data_error {
+                    if processed > 0 {
+                        let rest: Vec<BufferedPgRow> =
+                            guard.rows().iter().skip(processed).cloned().collect();
+                        guard.update_rows(rest);
+                    }
                     self.backoff.lock().failure();
-                    return Err(e);
+                    return Err(ConnectorError::with_partial_processed(processed, root_err));
                 }
                 if batch.rows.len() == 1 {
                     guard.complete();
                     self.rejected_rows.fetch_add(1, Ordering::Relaxed);
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(rejected = 1, error = %e, "postgres rejected bad row");
+                    tracing::warn!(rejected = 1, error = %root_err, "postgres rejected bad row");
                     return Ok(());
                 }
-                let first_error = e.to_string();
+                let first_error = root_err.to_string();
                 let mut rejected = 0u64;
-                let mut index = 0;
+                let mut index = processed;
                 while index < batch.rows.len() {
                     let single = PgBatch {
                         sql: sql.clone(),
@@ -3055,5 +3085,215 @@ mod tests {
         .await
         .expect_err("missing username must fail");
         assert!(err.contains("username"), "unexpected error: {err}");
+    }
+
+    async fn spawn_partial_failure_mock_pg(
+        fail_payload: &'static str,
+        drop_connection: bool,
+    ) -> (u16, Arc<parking_lot::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen_conn = seen_clone.clone();
+                let mut buf = [0u8; 4];
+                if stream.read_exact(&mut buf).await.is_err() {
+                    continue;
+                }
+                let len = u32::from_be_bytes(buf) as usize;
+                let mut startup = vec![0u8; len.saturating_sub(4)];
+                if stream.read_exact(&mut startup).await.is_err() {
+                    continue;
+                }
+                let mut ready = Vec::new();
+                // AuthenticationOk
+                ready.push(b'R');
+                ready.extend_from_slice(&8u32.to_be_bytes());
+                ready.extend_from_slice(&0u32.to_be_bytes());
+                // ReadyForQuery ('I')
+                ready.push(b'Z');
+                ready.extend_from_slice(&5u32.to_be_bytes());
+                ready.push(b'I');
+                if stream.write_all(&ready).await.is_err() {
+                    continue;
+                }
+
+                let mut last_payload = String::new();
+                loop {
+                    let mut tag = [0u8; 1];
+                    if stream.read_exact(&mut tag).await.is_err() {
+                        break;
+                    }
+                    let mut len_buf = [0u8; 4];
+                    if stream.read_exact(&mut len_buf).await.is_err() {
+                        break;
+                    }
+                    let msg_len = u32::from_be_bytes(len_buf) as usize;
+                    let mut body = vec![0u8; msg_len.saturating_sub(4)];
+                    if stream.read_exact(&mut body).await.is_err() {
+                        break;
+                    }
+                    match tag[0] {
+                        b'P' => {
+                            let _ = stream.write_all(&[b'1', 0, 0, 0, 4]).await;
+                        }
+                        b'D' => {
+                            // ParameterDescription with 3 TEXT OIDs (25)
+                            let mut pd = vec![b't'];
+                            pd.extend_from_slice(&18u32.to_be_bytes());
+                            pd.extend_from_slice(&3u16.to_be_bytes());
+                            for _ in 0..3 {
+                                pd.extend_from_slice(&25u32.to_be_bytes());
+                            }
+                            let _ = stream.write_all(&pd).await;
+                            // NoData
+                            let _ = stream.write_all(&[b'n', 0, 0, 0, 4]).await;
+                        }
+                        b'B' => {
+                            // Skip portal + stmt cstrings, then format codes, then params
+                            let mut pos = 0;
+                            while pos < body.len() && body[pos] != 0 {
+                                pos += 1;
+                            }
+                            pos += 1;
+                            while pos < body.len() && body[pos] != 0 {
+                                pos += 1;
+                            }
+                            pos += 1;
+                            if pos + 2 <= body.len() {
+                                let nf = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+                                pos += 2 + nf * 2;
+                            }
+                            if pos + 2 <= body.len() {
+                                let np = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+                                pos += 2;
+                                for p_idx in 0..np {
+                                    if pos + 4 > body.len() {
+                                        break;
+                                    }
+                                    let plen = i32::from_be_bytes([
+                                        body[pos],
+                                        body[pos + 1],
+                                        body[pos + 2],
+                                        body[pos + 3],
+                                    ]);
+                                    pos += 4;
+                                    if plen >= 0 {
+                                        let end = (pos + plen as usize).min(body.len());
+                                        if p_idx == 2 {
+                                            last_payload = String::from_utf8_lossy(&body[pos..end])
+                                                .into_owned();
+                                        }
+                                        pos = end;
+                                    }
+                                }
+                            }
+                            let _ = stream.write_all(&[b'2', 0, 0, 0, 4]).await;
+                        }
+                        b'E' => {
+                            if last_payload == fail_payload {
+                                if drop_connection {
+                                    drop(stream);
+                                    break;
+                                } else {
+                                    let mut er = Vec::new();
+                                    er.extend_from_slice(b"SERROR\0C23502\0Mnull value\0\0");
+                                    let mut frame = vec![b'E'];
+                                    frame.extend_from_slice(&((er.len() + 4) as u32).to_be_bytes());
+                                    frame.extend_from_slice(&er);
+                                    let _ = stream.write_all(&frame).await;
+                                }
+                            } else {
+                                seen_conn.lock().push(last_payload.clone());
+                                let tag_bytes = b"INSERT 0 1\0";
+                                let mut frame = vec![b'C'];
+                                frame.extend_from_slice(
+                                    &((tag_bytes.len() + 4) as u32).to_be_bytes(),
+                                );
+                                frame.extend_from_slice(tag_bytes);
+                                let _ = stream.write_all(&frame).await;
+                            }
+                        }
+                        b'S' => {
+                            let _ = stream.write_all(&[b'Z', 0, 0, 0, 5, b'I']).await;
+                        }
+                        b'X' => break,
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        (port, seen)
+    }
+
+    #[tokio::test]
+    async fn driver_pg_partial_batch_disconnect_does_not_replay_committed_prefix() {
+        let (port, seen) = spawn_partial_failure_mock_pg("row-10", true).await;
+        let url = format!("postgresql://u:p@127.0.0.1:{port}/db");
+        let transport = DriverPgTransport::new(&url, 1).expect("transport");
+        let rows: Vec<Vec<Vec<u8>>> = (0..16)
+            .map(|i| {
+                vec![
+                    b"sensors/pg".to_vec(),
+                    b"1".to_vec(),
+                    format!("row-{i}").into_bytes(),
+                ]
+            })
+            .collect();
+        let batch = PgBatch {
+            sql: "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)".to_string(),
+            rows,
+            row_params: None,
+        };
+        let err = transport
+            .execute_batch(&batch)
+            .await
+            .expect_err("row 11 disconnect must fail");
+        assert_eq!(err.partial_processed(), 10);
+        assert!(matches!(err, ConnectorError::PartialBatch { .. }));
+        let expected: Vec<String> = (0..10).map(|i| format!("row-{i}")).collect();
+        assert_eq!(*seen.lock(), expected);
+    }
+
+    #[tokio::test]
+    async fn driver_pg_partial_batch_data_error_does_not_replay_committed_prefix() {
+        let (port, seen) = spawn_partial_failure_mock_pg("row-10", false).await;
+        let url = format!("postgresql://u:p@127.0.0.1:{port}/db");
+        let transport = Arc::new(DriverPgTransport::new(&url, 1).expect("transport"));
+        let config = PostgreSqlSinkConfig {
+            connection_url: url,
+            sql_template: "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)".to_string(),
+            pool_size: 1,
+            batch_size: 16,
+            batch_timeout_ms: 60_000,
+        };
+        let sink = PostgreSqlSink::new(config, transport)
+            .expect("sink")
+            .with_external_outage_buffer(true);
+        let topic = Topic::new("sensors/pg").unwrap();
+        let items: Vec<crate::SinkBatchItem> = (0..16)
+            .map(|i| crate::SinkBatchItem {
+                topic: topic.clone(),
+                payload: Bytes::from(format!("row-{i}")),
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        sink.send_batch(&items)
+            .await
+            .expect("bad row 11 isolated without failing batch");
+        assert_eq!(sink.rejected_rows(), 1);
+        let expected: Vec<String> = (0..16)
+            .filter(|&i| i != 10)
+            .map(|i| format!("row-{i}"))
+            .collect();
+        assert_eq!(*seen.lock(), expected);
     }
 }
