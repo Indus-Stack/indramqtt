@@ -622,6 +622,8 @@ pub struct DelayedScheduler {
     dropped_io: AtomicU64,
     recovery_torn: AtomicU64,
     recovery_expired: AtomicU64,
+    #[cfg(test)]
+    fail_next_rewrite: AtomicBool,
 }
 
 impl DelayedScheduler {
@@ -646,6 +648,8 @@ impl DelayedScheduler {
             dropped_io: AtomicU64::new(0),
             recovery_torn: AtomicU64::new(0),
             recovery_expired: AtomicU64::new(0),
+            #[cfg(test)]
+            fail_next_rewrite: AtomicBool::new(false),
         }
     }
 
@@ -782,10 +786,73 @@ impl DelayedScheduler {
     /// file, preserving entries owned by other tenants. Returns the count
     /// dropped. Management plane only.
     pub fn remove_by_tenant(&self, tenant: &str) -> usize {
-        let ids = self.wheel.lock().remove_tenant(tenant);
-        let count = ids.len();
-        self.remove_ids(&ids);
-        count
+        self.remove_by_tenant_durable(tenant).unwrap_or(0)
+    }
+
+    /// Drop every waiting entry owned by `tenant` from the wheel and ALWAYS
+    /// filter the persisted `delayed.jsonl` by tenant (even when the wheel no
+    /// longer contains entries for `tenant`). Returns an `io::Error` if
+    /// reading or atomically rewriting `delayed.jsonl` fails so callers can
+    /// report the failure and retry cleanly.
+    pub fn remove_by_tenant_durable(&self, tenant: &str) -> Result<usize, std::io::Error> {
+        let _file_guard = self.file_lock.lock();
+        let wheel_removed = self.wheel.lock().remove_tenant(tenant).len();
+        let Some(dir) = self.persist_dir.read().clone() else {
+            return Ok(wheel_removed);
+        };
+        let path = persist_path(&dir);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(wheel_removed);
+            }
+            Err(error) => {
+                self.dropped_io.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!("Delayed tenant purge failed to read delayed.jsonl: {error}");
+                return Err(error);
+            }
+        };
+        let mut kept = Vec::new();
+        let mut file_removed = 0usize;
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry_tenant = match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(value) => match value.get("publisher_tenant") {
+                    None | Some(serde_json::Value::Null) => {
+                        Some(broker_session::tenant::DEFAULT_TENANT_ID.to_string())
+                    }
+                    Some(serde_json::Value::String(name)) => Some(name.clone()),
+                    Some(_) => None,
+                },
+                Err(_) => None,
+            };
+            match entry_tenant {
+                Some(entry_tenant) if entry_tenant == tenant => {
+                    file_removed += 1;
+                }
+                Some(_) => {
+                    kept.push(line.to_string());
+                }
+                None => {}
+            }
+        }
+        if file_removed > 0 {
+            #[cfg(test)]
+            if self.fail_next_rewrite.swap(false, Ordering::SeqCst) {
+                self.dropped_io.fetch_add(1, Ordering::Relaxed);
+                return Err(std::io::Error::other("injected delayed rewrite failure"));
+            }
+            if let Err(error) = write_lines_checked(&dir, &kept) {
+                self.dropped_io.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(
+                    "Delayed tenant purge rewrite failed: {file_removed} entries for tenant {tenant:?} remain in delayed.jsonl: {error}"
+                );
+                return Err(error);
+            }
+        }
+        Ok(wheel_removed.max(file_removed))
     }
 
     /// Claim the single background driver task. Returns true for exactly
@@ -1053,11 +1120,8 @@ fn append_line(dir: &std::path::Path, line: &str) -> Result<(), String> {
 /// success, false on any IO failure after logging it; the caller counts
 /// the failure so a lost rewrite is never silent (fail closed: fired ids
 /// stay in the file and may redeliver rather than vanish).
-fn write_lines(dir: &std::path::Path, lines: &[String]) -> bool {
-    if std::fs::create_dir_all(dir).is_err() {
-        tracing::warn!("Delayed rewrite failed: cannot create delayed dir");
-        return false;
-    }
+fn write_lines_checked(dir: &std::path::Path, lines: &[String]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
     let path = persist_path(dir);
     let tmp = dir.join(format!(
         ".{}.{}-{}.tmp",
@@ -1070,7 +1134,7 @@ fn write_lines(dir: &std::path::Path, lines: &[String]) -> bool {
         text.push_str(line);
         text.push('\n');
     }
-    let ok = (|| -> std::io::Result<()> {
+    let result = (|| -> std::io::Result<()> {
         use std::io::Write as _;
         let mut handle = std::fs::File::create(&tmp)?;
         handle.write_all(text.as_bytes())?;
@@ -1078,11 +1142,16 @@ fn write_lines(dir: &std::path::Path, lines: &[String]) -> bool {
         drop(handle);
         std::fs::rename(&tmp, &path)?;
         Ok(())
-    })()
-    .is_ok();
-    if !ok {
+    })();
+    if result.is_err() {
         std::fs::remove_file(&tmp).ok();
-        tracing::warn!("Delayed rewrite failed: temp file could not be synced or renamed");
+    }
+    result
+}
+
+fn write_lines(dir: &std::path::Path, lines: &[String]) -> bool {
+    if let Err(error) = write_lines_checked(dir, lines) {
+        tracing::warn!("Delayed rewrite failed: {error}");
         return false;
     }
     true
@@ -1423,5 +1492,60 @@ mod tests {
         assert_eq!(due_pause.len(), 1, "5 s entry delivers after large pause");
         assert_eq!(due_pause[0].id, 2);
         assert_eq!(wheel.len(), 1, "300 s entry stays queued");
+    }
+
+    #[test]
+    fn remove_by_tenant_durable_rewrite_failure_then_retry_persists() {
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-delayed-durable-purge-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scheduler = Arc::new(DelayedScheduler::new());
+        scheduler.set_persist_dir(&dir);
+
+        let mut entry_a = entry_with(1, now_ms() + 60_000);
+        entry_a.publisher_tenant = "ns-a".to_string();
+        entry_a.topic = "a/topic".to_string();
+        let mut entry_b = entry_with(2, now_ms() + 60_000);
+        entry_b.publisher_tenant = "ns-b".to_string();
+        entry_b.topic = "b/topic".to_string();
+
+        scheduler
+            .persist_and_schedule(entry_a, 60)
+            .expect("schedule tenant a");
+        scheduler
+            .persist_and_schedule(entry_b, 60)
+            .expect("schedule tenant b");
+
+        // Inject rewrite failure on first purge attempt.
+        scheduler.fail_next_rewrite.store(true, Ordering::SeqCst);
+        let err = scheduler
+            .remove_by_tenant_durable("ns-a")
+            .expect_err("first purge must surface rewrite error");
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert!(scheduler
+            .snapshot()
+            .iter()
+            .all(|e| e.publisher_tenant != "ns-a"));
+
+        // Retry succeeds even though the in-memory wheel no longer holds tenant A.
+        let removed = scheduler
+            .remove_by_tenant_durable("ns-a")
+            .expect("retry purge must succeed");
+        assert_eq!(removed, 1);
+
+        // Reload from disk: tenant A is gone, tenant B survives.
+        let reloaded = DelayedScheduler::new();
+        reloaded.set_persist_dir(&dir);
+        let (loaded, _torn, _expired) = reloaded.load();
+        assert_eq!(loaded, 1);
+        let snap = reloaded.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].publisher_tenant, "ns-b");
+        assert_eq!(snap[0].topic, "b/topic");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

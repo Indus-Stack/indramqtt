@@ -902,7 +902,16 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
     if let Some(cancel) = state.will_delay_cancel_tenant.as_ref() {
         cancel(tenant);
     }
-    state.delayed.remove_by_tenant(tenant);
+    let delayed_tenant_gate = state.delayed_dispatch_fence.tenant_gate(tenant);
+    let _delayed_dispatch_guard = delayed_tenant_gate.write().await;
+    state
+        .delayed
+        .remove_by_tenant_durable(tenant)
+        .map_err(|error| format!("cannot purge delayed messages for tenant {tenant:?}: {error}"))?;
+    {
+        let _claim_guard = state.delayed_dispatch_fence.lock_claim();
+        state.sessions.bump_tenant_delete_epoch(tenant);
+    }
     let removed_sessions = {
         let _reconnect_gate = state.reconnect_gate.lock().await;
         state.sessions.remove_all_in_tenant(tenant)
@@ -926,6 +935,9 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
     state.tenant_quotas.remove(tenant);
     state.metrics.remove_tenant_counters(tenant);
     state.namespaces.remove(tenant)?;
+    drop(_delayed_dispatch_guard);
+    drop(delayed_tenant_gate);
+    state.delayed_dispatch_fence.prune_tenant_gate(tenant);
     Ok(())
 }
 
@@ -3180,5 +3192,92 @@ mod mt_tests {
                 .is_none(),
             "zero sessions must remain for the deleted tenant"
         );
+    }
+
+    #[tokio::test]
+    async fn delete_ns_returns_500_when_delayed_purge_fails_and_retry_persists() {
+        let (server, state) = TestServer::start().await;
+        let admin = admin_token(&state.inner);
+
+        let dir = std::env::temp_dir().join(format!(
+            "indramqtt-mt-delayed-purge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        state.inner.delayed.set_persist_dir(&dir);
+
+        state.inner.namespaces.create("ns-a").expect("create ns-a");
+        state.inner.namespaces.create("ns-b").expect("create ns-b");
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let mk_entry = |id: u64, tenant: &str, topic: &str| broker_delayed::DelayedEntry {
+            id,
+            deliver_at_ms: now + 60_000,
+            publish_at_ms: now,
+            topic: topic.to_string(),
+            qos: 0,
+            retain: false,
+            payload: b"hello".to_vec(),
+            publisher: Some("pub-1".to_string()),
+            username: None,
+            publisher_tenant: tenant.to_string(),
+            v5_format: 0,
+            v5_expiry: None,
+            v5_users: Vec::new(),
+        };
+        state
+            .inner
+            .delayed
+            .persist_and_schedule(mk_entry(1, "ns-a", "a/delayed"), 60)
+            .expect("schedule ns-a");
+        state
+            .inner
+            .delayed
+            .persist_and_schedule(mk_entry(2, "ns-b", "b/delayed"), 60)
+            .expect("schedule ns-b");
+
+        // Move delayed.jsonl aside and place a directory at its path so the first DELETE fails with I/O error.
+        let file_path = dir.join(broker_delayed::DELAYED_FILE_NAME);
+        let backup_path = dir.join("delayed.jsonl.bak");
+        std::fs::rename(&file_path, &backup_path).expect("backup delayed.jsonl");
+        std::fs::create_dir(&file_path).expect("replace delayed.jsonl with dir");
+
+        let (status, _) = server
+            .send("DELETE", "/api/v1/mt/ns/ns-a", None, Some(&admin))
+            .await;
+        assert_eq!(status, 500, "failed delayed purge must return 500");
+        assert!(
+            state.inner.namespaces.get("ns-a").is_some(),
+            "tenant must remain registered when delayed purge fails"
+        );
+
+        // Restore delayed.jsonl and retry DELETE.
+        std::fs::remove_dir(&file_path).expect("remove fake dir");
+        std::fs::rename(&backup_path, &file_path).expect("restore delayed.jsonl");
+
+        let (status, _) = server
+            .send("DELETE", "/api/v1/mt/ns/ns-a", None, Some(&admin))
+            .await;
+        assert_eq!(status, 204, "retry DELETE must succeed with 204");
+
+        // Restart check: only tenant B's delayed entry survives reload.
+        let reloaded = broker_delayed::DelayedScheduler::new();
+        reloaded.set_persist_dir(&dir);
+        let (loaded, _torn, _expired) = reloaded.load();
+        assert_eq!(loaded, 1);
+        let snap = reloaded.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].publisher_tenant, "ns-b");
+        assert_eq!(snap[0].topic, "b/delayed");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
