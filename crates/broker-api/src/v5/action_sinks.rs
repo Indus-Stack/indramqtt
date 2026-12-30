@@ -664,6 +664,7 @@ pub(crate) fn action_owned_kind(kind: &str) -> bool {
             | "doris"
             | "datalayers"
             | "influxdb"
+            | "timescaledb"
             | "timestream"
             | "cassandra"
             | "mysql"
@@ -1674,6 +1675,7 @@ pub(crate) fn build_action_sink_with_dir(
         "alloydb" => build_pg_family_sink("alloydb", record, connector_doc).map(Some),
         "cockroachdb" => build_pg_family_sink("cockroachdb", record, connector_doc).map(Some),
         "redshift" => build_pg_family_sink("redshift", record, connector_doc).map(Some),
+        "timescaledb" => build_pg_family_sink("timescaledb", record, connector_doc).map(Some),
         "webhook" | "http" => build_webhook_sink(record, connector_doc, opts, ssrf).map(Some),
         "clickhouse" => build_clickhouse_sink(record, connector_doc, ssrf).map(Some),
         "influxdb" => build_influxdb_sink(record, connector_doc, ssrf).map(Some),
@@ -1850,7 +1852,14 @@ fn param_string_map(record: &ActionRecord, key: &str) -> std::collections::HashM
 pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), String> {
     if matches!(
         canonical_action_kind(record.action_type.as_str()),
-        "pgsql" | "mysql" | "mssql" | "oracle" | "alloydb" | "cockroachdb" | "redshift"
+        "pgsql"
+            | "mysql"
+            | "mssql"
+            | "oracle"
+            | "alloydb"
+            | "cockroachdb"
+            | "redshift"
+            | "timescaledb"
     ) && param_string(record, "sql").is_none()
     {
         return Err(format!(
@@ -4692,6 +4701,7 @@ pub(crate) fn build_doris_sink(
     // itself on the FE-to-BE hop (a stock client strips the
     // authorization header when the back-end is another origin).
     let client = reqwest::Client::builder()
+        .connect_timeout(config.timeout().min(std::time::Duration::from_secs(3)))
         .timeout(config.timeout())
         .redirect(reqwest::redirect::Policy::none())
         .build()

@@ -485,9 +485,11 @@ fn peek_parenthesized_row_keyword(b: &[u8]) -> bool {
 
 /// Placeholder dialect used when compiling EMQX `${field}` SQL templates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SqlPlaceholderStyle {
+pub enum SqlPlaceholderStyle {
     Dollar,
     Question,
+    AtP,
+    Colon,
 }
 
 /// Typed SQL bind value compiled from an EMQX `${field}` placeholder.
@@ -661,7 +663,7 @@ impl tokio_postgres::types::ToSql for SqlParam {
 
 /// Compiled EMQX SQL template and its ordered placeholder names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CompiledEmqxSql {
+pub struct CompiledEmqxSql {
     pub sql: String,
     pub params: Vec<String>,
 }
@@ -673,7 +675,7 @@ pub(crate) struct CompiledEmqxSql {
 /// single bind marker so user values are always bound out-of-band. Other string
 /// literals, double-quoted identifiers, backtick identifiers, dollar-quoted blocks,
 /// and comments are preserved verbatim.
-pub(crate) fn compile_emqx_sql(template: &str, style: SqlPlaceholderStyle) -> CompiledEmqxSql {
+pub fn compile_emqx_sql(template: &str, style: SqlPlaceholderStyle) -> CompiledEmqxSql {
     let bytes = template.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
@@ -688,6 +690,14 @@ pub(crate) fn compile_emqx_sql(template: &str, style: SqlPlaceholderStyle) -> Co
                 out.push_str(&params.len().to_string());
             }
             SqlPlaceholderStyle::Question => out.push('?'),
+            SqlPlaceholderStyle::AtP => {
+                out.push_str("@P");
+                out.push_str(&params.len().to_string());
+            }
+            SqlPlaceholderStyle::Colon => {
+                out.push(':');
+                out.push_str(&params.len().to_string());
+            }
         }
     };
 
@@ -817,7 +827,7 @@ pub(crate) fn compile_emqx_sql(template: &str, style: SqlPlaceholderStyle) -> Co
 /// Resolve ordered EMQX placeholder names against transport metadata,
 /// the rule-projected row JSON, and the preserved raw ingress payload.
 /// Missing or JSON `null` values map to [`SqlParam::Null`].
-pub(crate) fn resolve_sql_params(
+pub fn resolve_sql_params(
     names: &[String],
     topic: &Topic,
     qos: QoS,

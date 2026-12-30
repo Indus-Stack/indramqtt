@@ -226,9 +226,18 @@ impl DorisSinkConfig {
             Some(scalar) if scalar.is_number() || scalar.is_boolean() => scalar.to_string(),
             _ => String::new(),
         };
+        let client_id = {
+            let v = field("client_id");
+            if v.is_empty() {
+                field("clientid")
+            } else {
+                v
+            }
+        };
         vec![
             ("topic".to_string(), topic.to_string()),
-            ("client_id".to_string(), field("client_id")),
+            ("client_id".to_string(), client_id.clone()),
+            ("clientid".to_string(), client_id),
             ("qos".to_string(), u8::from(qos).to_string()),
             ("timestamp".to_string(), millis.to_string()),
         ]
@@ -477,6 +486,7 @@ impl DorisTransport for MockDorisTransport {
 /// already counts), which the BE then rejects with 401.
 pub fn doris_http_client(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
+        .connect_timeout(timeout.min(Duration::from_secs(3)))
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1484,5 +1494,20 @@ mod tests {
         let transport = Arc::new(MockDorisTransport::default());
         let sink = DorisSink::new(config, transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[test]
+    fn cn21_table_template_resolves_clientid_alias() {
+        let mut cfg = test_config();
+        cfg.table_template = "tbl_${clientid}".to_string();
+        let table = cfg
+            .resolve_table(
+                "sensors/1",
+                br#"{"clientid":"dev42","temp":21.5}"#,
+                QoS::AtLeastOnce,
+                1_700_000_000_000,
+            )
+            .unwrap();
+        assert_eq!(table, "tbl_dev42");
     }
 }
