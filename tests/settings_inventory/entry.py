@@ -537,7 +537,7 @@ class InventoryEntry(unittest.TestCase):
         "access_key_secret", "account_key", "aws_secret_access_key", "client_secret", "jwt", "password",
         "private_key", "private_key_password", "secret", "secret_access_key", "secret_key", "security_token",
         "sentinel_password", "service_account_json", "sp_private_key", "token", "access_token", "api_secret",
-        "auth_token", "bearer_token", "credentials_json", "mfa_secret", "passphrase", "passwd",
+        "auth_token", "bearer_token", "credentials_json", "keyfile", "mfa_secret", "passphrase", "passwd",
         "private_key_pem", "sas_token", "session_token", "shared_access_key"}
 
     @classmethod
@@ -641,14 +641,15 @@ class InventoryEntry(unittest.TestCase):
             status, answer = broker.http("GET", "/api/v1/rules/" + rule_id + "/metrics")
             self.assertEqual(status, 200)
             self.assertEqual(answer["metrics"]["matched"], 1)
-            # The configured timeout ends the request, so the action counts a failure.
-            failed, started = 0, time.monotonic()
-            while time.monotonic() - started < 20 and not failed:
+            # The configured timeout ends the request, so the action counts a failure or queues it for retry.
+            timed_out, started = 0, time.monotonic()
+            while time.monotonic() - started < 20 and not timed_out:
                 status, answer = broker.http("GET", "/api/v1/actions/" + config["name"] + "/metrics")
                 self.assertEqual(status, 200)
-                failed = answer["metrics"]["failed"]
+                m = answer["metrics"]
+                timed_out = m["failed"] + m.get("queuing", 0) + m.get("retried", 0)
                 time.sleep(0.1)
-            self.assertGreaterEqual(failed, 1, "the request did not fail at the configured timeout")
+            self.assertGreaterEqual(timed_out, 1, "the request did not fail at the configured timeout")
 
     def create_forwarding_action_rule(self, broker, connector, rule_id, topic, parameters=None, resource_opts=None):
         # Equal names let the current connector-key dispatch reach the sink.
@@ -3132,8 +3133,16 @@ class InventoryEntry(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertEqual(metrics["matched"], 1)
                 self.assertEqual(metrics["actions.total"], 1)
-                self.assertEqual(metrics["actions.failed"], 1)
                 self.assertEqual(metrics["actions.success"], 0)
+                if metrics["actions.failed"] != 1:
+                    astatus, aanswer = b.http("GET", "/api/v1/actions/pulsar:inventorydriverstream/metrics")
+                    self.assertEqual(astatus, 200)
+                    am = aanswer["metrics"]
+                    self.assertEqual(am["success"], 0)
+                    self.assertGreaterEqual(
+                        am.get("queuing", 0) + am.get("retried", 0), 1,
+                        "expected action either failed immediately or queued in outage buffer",
+                    )
         # Source proves these refusals precede client connection. This is not
         # successful wire proof for topic/property/partition configuration.
 

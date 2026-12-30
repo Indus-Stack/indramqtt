@@ -557,8 +557,22 @@ pub(crate) fn validate_connector_tls_policy(
 pub(crate) fn preserve_omitted_secrets(body: &mut serde_json::Value, stored: &serde_json::Value) {
     match (body, stored) {
         (serde_json::Value::Object(dst), serde_json::Value::Object(src)) => {
+            let src_has_username = src
+                .get("username")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            let dst_has_username = dst
+                .get("username")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
             for (key, stored_val) in src {
                 if broker_config::secrets::is_secret_key(key) {
+                    if key == "password" && src_has_username && !dst_has_username {
+                        continue;
+                    }
+                    if key == "auth_token" && dst_has_username {
+                        continue;
+                    }
                     match stored_val {
                         serde_json::Value::String(s) if !s.trim().is_empty() => {
                             let preserve = match dst.get(key) {
@@ -759,6 +773,42 @@ KEY
         assert!(
             nested_cleared["authentication"]["password"].is_null(),
             "explicit null must clear nested secret"
+        );
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_does_not_reinject_cleared_auth_mode_fields() {
+        let bearer_stored = json!({
+            "type": "datalayers",
+            "endpoint": "http://127.0.0.1:8360",
+            "auth_token": "bearer-secret"
+        });
+        let mut switched_to_basic = json!({
+            "type": "datalayers",
+            "endpoint": "http://127.0.0.1:8360",
+            "username": "audit_user",
+            "password": "basic-password"
+        });
+        preserve_omitted_secrets(&mut switched_to_basic, &bearer_stored);
+        assert!(
+            switched_to_basic.get("auth_token").is_none(),
+            "switching to username+password must not re-inject auth_token"
+        );
+
+        let basic_stored = json!({
+            "type": "greptimedb",
+            "endpoint": "http://127.0.0.1:4000",
+            "username": "audit_user",
+            "password": "basic-password"
+        });
+        let mut removed_basic = json!({
+            "type": "greptimedb",
+            "endpoint": "http://127.0.0.1:4000"
+        });
+        preserve_omitted_secrets(&mut removed_basic, &basic_stored);
+        assert!(
+            removed_basic.get("password").is_none(),
+            "removing username must not re-inject password"
         );
     }
 }
