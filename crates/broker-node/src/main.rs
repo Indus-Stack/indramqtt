@@ -11592,6 +11592,15 @@ async fn shutdown(shared: &Shared) {
         shared.engine.connectors().flush_all(),
     )
     .await;
+    // Persist any buffered outage records before exit.
+    let _ = tokio::time::timeout(
+        SHUTDOWN_CONNECTOR_FLUSH,
+        shared
+            .engine
+            .connectors()
+            .shutdown_all_outage_buffers(false),
+    )
+    .await;
     shared.engine.connectors().report_unsent();
     // Flush durable state. Each append already flushes and fsyncs, so
     // only the directory entry still needs a sync for renames.

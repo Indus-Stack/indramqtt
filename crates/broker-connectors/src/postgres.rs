@@ -56,7 +56,7 @@ impl PostgreSqlSinkConfig {
                 "postgres sql_template must not be empty".to_string(),
             ));
         }
-        let compiled = compile_emqx_sql(&self.sql_template, SqlPlaceholderStyle::Dollar);
+        let compiled = compile_template_sql(&self.sql_template, SqlPlaceholderStyle::Dollar);
         if compiled.params.is_empty() {
             validate_placeholders(&self.sql_template)?;
         }
@@ -663,7 +663,7 @@ impl tokio_postgres::types::ToSql for SqlParam {
 
 /// Compiled EMQX SQL template and its ordered placeholder names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompiledEmqxSql {
+pub struct CompiledTemplateSql {
     pub sql: String,
     pub params: Vec<String>,
 }
@@ -675,7 +675,7 @@ pub struct CompiledEmqxSql {
 /// single bind marker so user values are always bound out-of-band. Other string
 /// literals, double-quoted identifiers, backtick identifiers, dollar-quoted blocks,
 /// and comments are preserved verbatim.
-pub fn compile_emqx_sql(template: &str, style: SqlPlaceholderStyle) -> CompiledEmqxSql {
+pub fn compile_template_sql(template: &str, style: SqlPlaceholderStyle) -> CompiledTemplateSql {
     let bytes = template.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
@@ -821,7 +821,7 @@ pub fn compile_emqx_sql(template: &str, style: SqlPlaceholderStyle) -> CompiledE
         i += ch.len_utf8();
     }
 
-    CompiledEmqxSql { sql: out, params }
+    CompiledTemplateSql { sql: out, params }
 }
 
 /// Resolve ordered EMQX placeholder names against transport metadata,
@@ -1794,7 +1794,7 @@ type BufferedPgRow = (Vec<Vec<u8>>, Option<Vec<SqlParam>>);
 
 struct PostgreSqlSinkCore {
     config: PostgreSqlSinkConfig,
-    compiled_emqx: Option<CompiledEmqxSql>,
+    compiled_template: Option<CompiledTemplateSql>,
     transport: Arc<dyn PgTransport>,
     buffer: parking_lot::Mutex<super::BatchQueue<BufferedPgRow>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
@@ -1821,7 +1821,7 @@ impl PostgreSqlSinkCore {
             }
         });
         let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
-        let row_params: Option<Vec<Vec<SqlParam>>> = self.compiled_emqx.as_ref().map(|_| {
+        let row_params: Option<Vec<Vec<SqlParam>>> = self.compiled_template.as_ref().map(|_| {
             guard
                 .rows()
                 .iter()
@@ -1829,7 +1829,7 @@ impl PostgreSqlSinkCore {
                 .collect()
         });
         let sql = self
-            .compiled_emqx
+            .compiled_template
             .as_ref()
             .map(|c| c.sql.clone())
             .unwrap_or_else(|| self.config.sql_template.clone());
@@ -1909,8 +1909,8 @@ impl PostgreSqlSink {
     pub fn new(config: PostgreSqlSinkConfig, transport: Arc<dyn PgTransport>) -> Result<Self> {
         config.validate()?;
         let linger = Duration::from_millis(config.batch_timeout_ms);
-        let compiled = compile_emqx_sql(&config.sql_template, SqlPlaceholderStyle::Dollar);
-        let compiled_emqx = if compiled.params.is_empty() {
+        let compiled = compile_template_sql(&config.sql_template, SqlPlaceholderStyle::Dollar);
+        let compiled_template = if compiled.params.is_empty() {
             None
         } else {
             Some(compiled)
@@ -1918,7 +1918,7 @@ impl PostgreSqlSink {
         let core = Arc::new(PostgreSqlSinkCore {
             buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
             config,
-            compiled_emqx,
+            compiled_template,
             transport,
             backoff: parking_lot::Mutex::new(super::BackoffState::default()),
             sent_batches: AtomicU64::new(0),
@@ -1971,7 +1971,7 @@ impl PostgreSqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let entry: BufferedPgRow = if let Some(compiled) = self.core.compiled_emqx.as_ref() {
+        let entry: BufferedPgRow = if let Some(compiled) = self.core.compiled_template.as_ref() {
             let params = resolve_sql_params(&compiled.params, topic, qos, payload);
             let row_bytes = params.iter().map(SqlParam::to_lossy_bytes).collect();
             (row_bytes, Some(params))
@@ -2853,7 +2853,7 @@ mod tests {
 
     #[test]
     fn cn03_emqx_sql_compiles_to_parameterized_dollar_binds() {
-        let compiled = compile_emqx_sql(
+        let compiled = compile_template_sql(
             "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (${clientid}, ${temp}, '${note}', ${missing}) -- ${ignored}",
             SqlPlaceholderStyle::Dollar,
         );
@@ -2863,7 +2863,7 @@ mod tests {
         );
         assert_eq!(compiled.params, vec!["clientid", "temp", "note", "missing"]);
 
-        let raw = compile_emqx_sql(
+        let raw = compile_template_sql(
             "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)",
             SqlPlaceholderStyle::Dollar,
         );

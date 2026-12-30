@@ -104,7 +104,7 @@ impl TimescaleDbSinkConfig {
                 self.time_column
             )));
         }
-        let compiled = super::postgres::compile_emqx_sql(
+        let compiled = super::postgres::compile_template_sql(
             &self.sql_template,
             super::postgres::SqlPlaceholderStyle::Dollar,
         );
@@ -1463,7 +1463,7 @@ mod tests {
                 .to_string();
         assert!(cfg.validate().is_ok());
         assert_eq!(TS_DRIVER_CONNECT_TIMEOUT, Duration::from_secs(3));
-        let compiled = super::super::postgres::compile_emqx_sql(
+        let compiled = super::super::postgres::compile_template_sql(
             &cfg.sql_template,
             super::super::postgres::SqlPlaceholderStyle::Dollar,
         );

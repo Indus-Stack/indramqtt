@@ -1304,7 +1304,7 @@ pub fn validate_oracle_action_sql(statement: &str) -> Result<()> {
             "oracle sql must not be empty".to_string(),
         ));
     }
-    let compiled = broker_connectors::postgres::compile_emqx_sql(
+    let compiled = broker_connectors::postgres::compile_template_sql(
         statement,
         broker_connectors::postgres::SqlPlaceholderStyle::Colon,
     );
@@ -1333,7 +1333,7 @@ pub fn validate_oracle_action_sql(statement: &str) -> Result<()> {
 /// classifier, so a delivery error counts as failed, never silent.
 pub struct OracleActionSink {
     statement: String,
-    compiled_emqx: Option<broker_connectors::postgres::CompiledEmqxSql>,
+    compiled_template: Option<broker_connectors::postgres::CompiledTemplateSql>,
     pool: Vec<Arc<dyn OracleTransport>>,
     next: AtomicUsize,
 }
@@ -1348,18 +1348,18 @@ impl OracleActionSink {
                 "oracle action sink needs at least one transport".to_string(),
             ));
         }
-        let compiled = broker_connectors::postgres::compile_emqx_sql(
+        let compiled = broker_connectors::postgres::compile_template_sql(
             &statement,
             broker_connectors::postgres::SqlPlaceholderStyle::Colon,
         );
-        let compiled_emqx = if compiled.params.is_empty() {
+        let compiled_template = if compiled.params.is_empty() {
             None
         } else {
             Some(compiled)
         };
         Ok(Self {
             statement,
-            compiled_emqx,
+            compiled_template,
             pool,
             next: AtomicUsize::new(0),
         })
@@ -1416,7 +1416,7 @@ impl Sink for OracleActionSink {
         if items.is_empty() {
             return Ok(());
         }
-        if let Some(compiled) = &self.compiled_emqx {
+        if let Some(compiled) = &self.compiled_template {
             let binds: Vec<Vec<OracleBindParam>> = items
                 .iter()
                 .map(|item| {

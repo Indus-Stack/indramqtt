@@ -27,12 +27,34 @@ pub(crate) fn claim_current_rule_counters() -> Option<RuleActionCounters> {
     Some(counters)
 }
 
-/// Split queued messages into driver batch items and their rule counter handles.
+/// Return true when a sink driver maintains its own internal retry/batch queue.
+/// Such sinks retain failed rows in their own queue (`BatchGuard`), so the outer
+/// `OutageBuffer` must not keep a duplicate copy.
+pub(crate) fn sink_keeps_internal_queue(kind: &str) -> bool {
+    matches!(
+        kind,
+        "pgsql"
+            | "mysql"
+            | "clickhouse"
+            | "elasticsearch"
+            | "influxdb"
+            | "greptimedb"
+            | "opentsdb"
+            | "mqtt_bridge"
+    )
+}
+
+/// Split queued messages into driver batch items, rule counter handles, and raw ingress payloads.
 pub(super) fn split_batch(
     rows: Vec<QueuedMessage>,
-) -> (Vec<SinkBatchItem>, Vec<Option<RuleActionCounters>>) {
+) -> (
+    Vec<SinkBatchItem>,
+    Vec<Option<RuleActionCounters>>,
+    Vec<Option<bytes::Bytes>>,
+) {
     let mut items = Vec::with_capacity(rows.len());
     let mut counters = Vec::with_capacity(rows.len());
+    let mut raw_payloads = Vec::with_capacity(rows.len());
     for row in rows {
         items.push(SinkBatchItem {
             topic: row.topic,
@@ -40,8 +62,9 @@ pub(super) fn split_batch(
             qos: row.qos,
         });
         counters.push(row.rule_counters);
+        raw_payloads.push(row.raw_payload);
     }
-    (items, counters)
+    (items, counters, raw_payloads)
 }
 
 /// Credit `success` or `failed` for each item in a flushed batch.
@@ -220,6 +243,7 @@ impl DeferredInnerCounters {
         } else {
             (None, Some(self.io_gate.read().await))
         };
+        let pending_before = inner.pending_rows();
         let outcome = inner.send_batch(live).await;
         let pending_after = inner.pending_rows();
         match outcome {
@@ -228,8 +252,13 @@ impl DeferredInnerCounters {
                 Ok(())
             }
             Err(err) => {
+                // Single ownership: never enqueue into OutageBuffer when the sink keeps
+                // its own internal queue or retained rows during this failed call.
+                let sink_owns_failed =
+                    sink_keeps_internal_queue(inner.kind()) || pending_after > pending_before;
                 if defer_retryable
                     && !self.has_deferred()
+                    && !sink_owns_failed
                     && super::action_sinks::outage_buffer::is_retryable_error(&err)
                 {
                     return Err((err, Some(live_counters)));

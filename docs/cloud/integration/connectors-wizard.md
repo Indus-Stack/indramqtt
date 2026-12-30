@@ -87,7 +87,11 @@ When a connector becomes `disconnected`, attached actions protect in-flight mess
 
 1. **Tier 1 (Memory queue):** Buffers incoming records in RAM for fast recovery during short network blips.
 2. **Tier 2 (Disk spill):** Writes overflow records to local durable storage when the memory tier reaches its limit.
-3. **Tier 3 (Overflow policy):** Drops the oldest or newest records according to policy when both memory and disk are full.
+3. **Tier 3 (Overflow drop):** Drops the oldest records first when both memory and disk reach their limits.
+
+During a clean broker stop, the broker writes in-memory outage records to disk for replay after restart.
+
+A hard crash (for example, `SIGKILL` or power loss) can lose records that are still in the memory tier and not yet written to disk.
 
 When the connector returns to `connected`, the broker automatically drains buffered records in FIFO order.
 

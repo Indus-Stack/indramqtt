@@ -70,6 +70,7 @@ pub(crate) struct OutageBufferConfig {
     pub resend_interval: Duration,
     pub max_resend_backoff: Duration,
     pub tenant_disk_limit: u64,
+    pub request_ttl: Option<Duration>,
 }
 
 impl Default for OutageBufferConfig {
@@ -84,6 +85,7 @@ impl Default for OutageBufferConfig {
             resend_interval: Duration::from_millis(DEFAULT_RESEND_INTERVAL_MS),
             max_resend_backoff: Duration::from_millis(MAX_RESEND_BACKOFF_MS),
             tenant_disk_limit: TENANT_MAX_DISK_BYTES,
+            request_ttl: None,
         }
     }
 }
@@ -109,7 +111,14 @@ impl OutageBufferConfig {
             resend_interval: Duration::from_millis(resend_ms),
             max_resend_backoff: Duration::from_millis(max_backoff_ms),
             tenant_disk_limit: TENANT_MAX_DISK_BYTES,
+            request_ttl: None,
         }
+    }
+
+    /// Attach an optional action `request_ttl` enforced during outage replay.
+    pub(crate) fn with_request_ttl(mut self, request_ttl: Option<Duration>) -> Self {
+        self.request_ttl = request_ttl;
+        self
     }
 }
 
@@ -330,26 +339,72 @@ fn extract_http_status(lower: &str) -> Option<u16> {
 /// Serializable payload stored in memory and JSONL disk pages.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct OutageRecord {
+    #[serde(default)]
+    pub entry_id: u64,
     pub topic: String,
     pub payload_b64: String,
     pub qos: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_payload_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enqueued_at_ms: Option<i64>,
 }
 
 impl OutageRecord {
+    #[cfg(test)]
     pub(crate) fn from_message(topic: &Topic, payload: &Bytes, qos: QoS) -> Self {
+        Self::from_message_with_raw(topic, payload, qos, None)
+    }
+
+    pub(crate) fn from_message_with_raw(
+        topic: &Topic,
+        payload: &Bytes,
+        qos: QoS,
+        raw_payload: Option<&Bytes>,
+    ) -> Self {
         Self {
+            entry_id: 0,
             topic: topic.as_str().to_string(),
             payload_b64: base64::engine::general_purpose::STANDARD.encode(payload),
             qos: u8::from(qos),
+            raw_payload_b64: raw_payload
+                .map(|raw| base64::engine::general_purpose::STANDARD.encode(raw)),
+            enqueued_at_ms: Some(chrono::Utc::now().timestamp_millis()),
         }
+    }
+
+    pub(crate) fn is_expired(&self, ttl: Duration) -> bool {
+        let Some(enqueued_at_ms) = self.enqueued_at_ms else {
+            return false;
+        };
+        let elapsed_ms = chrono::Utc::now()
+            .timestamp_millis()
+            .saturating_sub(enqueued_at_ms);
+        let ttl_ms = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX);
+        elapsed_ms >= ttl_ms
+    }
+
+    pub(crate) fn decode_raw_payload(&self) -> Option<Bytes> {
+        self.raw_payload_b64.as_deref().and_then(|encoded| {
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .ok()
+                .map(Bytes::from)
+        })
     }
 
     pub(crate) fn approx_bytes(&self) -> usize {
         // Decoded payload length is ~3/4 of base64 length; count topic + decoded payload + overhead.
         let payload_len = (self.payload_b64.len() * 3) / 4;
+        let raw_len = self
+            .raw_payload_b64
+            .as_ref()
+            .map(|b| (b.len() * 3) / 4)
+            .unwrap_or(0);
         self.topic
             .len()
             .saturating_add(payload_len)
+            .saturating_add(raw_len)
             .saturating_add(ENTRY_OVERHEAD_BYTES)
     }
 
@@ -424,6 +479,8 @@ pub(crate) struct OutageBuffer {
     disk_records: usize,
     disk_bytes: u64,
     next_seq: u64,
+    /// Monotonic identifier assigned to every record pushed or loaded with `entry_id == 0`.
+    next_entry_id: u64,
     /// Active replaying pages: seq -> remaining unacknowledged records in `head` + file size.
     page_refs: HashMap<u64, PageRefState>,
     /// In-memory rule counters for pages spilled during this process lifetime.
@@ -458,6 +515,7 @@ impl OutageBuffer {
             disk_records: 0,
             disk_bytes: 0,
             next_seq: SEQ_BASE,
+            next_entry_id: 1,
             page_refs: HashMap::new(),
             page_counters: HashMap::new(),
             tenant_disk_used,
@@ -629,9 +687,18 @@ impl OutageBuffer {
     }
 
     /// Push one failed record into the bounded 3-tier FIFO buffer.
+    fn assign_entry_id(&mut self, record: &mut OutageRecord) {
+        if record.entry_id == 0 {
+            record.entry_id = self.next_entry_id;
+            self.next_entry_id = self.next_entry_id.saturating_add(1);
+        } else if record.entry_id >= self.next_entry_id {
+            self.next_entry_id = record.entry_id.saturating_add(1);
+        }
+    }
+
     pub(crate) fn push(
         &mut self,
-        record: OutageRecord,
+        mut record: OutageRecord,
         rule_counters: Option<RuleActionCounters>,
     ) -> PushOutcome {
         if self.closed {
@@ -642,6 +709,7 @@ impl OutageBuffer {
                 evicted_counters: Vec::new(),
             };
         }
+        self.assign_entry_id(&mut record);
         let approx_bytes = record.approx_bytes();
         if approx_bytes > self.cfg.max_memory_bytes {
             self.dropped += 1;
@@ -998,7 +1066,8 @@ impl OutageBuffer {
                     continue;
                 }
                 match serde_json::from_str::<OutageRecord>(&line) {
-                    Ok(record) => {
+                    Ok(mut record) => {
+                        self.assign_entry_id(&mut record);
                         let approx_bytes = record.approx_bytes();
                         let rule_counters = stored_counters.next().flatten();
                         self.head_bytes = self.head_bytes.saturating_add(approx_bytes);
@@ -1067,6 +1136,18 @@ impl OutageBuffer {
             self.decrement_page_ref(seq);
         }
         Some(entry)
+    }
+
+    /// Remove the front record only if its `entry_id` matches `expected_id`.
+    /// Prevents evicting a newer record when a slow in-flight send finishes after overflow.
+    pub(crate) fn pop_front_if_id(&mut self, expected_id: u64) -> Option<OutageEntry> {
+        if self.closed {
+            return None;
+        }
+        if self.front()?.record.entry_id != expected_id {
+            return None;
+        }
+        self.pop_front()
     }
 
     /// Mark closed under mutex so no late worker tick can mutate files or quota.
@@ -1195,6 +1276,7 @@ impl OutageBufferHandle {
     ) -> Arc<Self> {
         let resend_interval = cfg.resend_interval;
         let max_backoff = cfg.max_resend_backoff;
+        let request_ttl = cfg.request_ttl;
         let buf = OutageBuffer::open(cfg, tenant, action_id, dir, tenant_disk_used);
         let recovered = buf.len() as u64;
         if recovered > 0 {
@@ -1214,6 +1296,7 @@ impl OutageBufferHandle {
                 metrics_clone,
                 resend_interval,
                 max_backoff,
+                request_ttl,
                 shutdown_rx,
             )))
         } else {
@@ -1234,9 +1317,10 @@ impl OutageBufferHandle {
         topic: &Topic,
         payload: &Bytes,
         qos: QoS,
+        raw_payload: Option<&Bytes>,
         rule_counters: Option<RuleActionCounters>,
     ) {
-        let record = OutageRecord::from_message(topic, payload, qos);
+        let record = OutageRecord::from_message_with_raw(topic, payload, qos, raw_payload);
         let outcome = {
             let mut buf = self
                 .buffer
@@ -1346,6 +1430,7 @@ async fn run_outage_resend_worker(
     metrics: Arc<ActionMetrics>,
     base_interval: Duration,
     max_backoff: Duration,
+    request_ttl: Option<Duration>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let base = if base_interval.is_zero() {
@@ -1390,7 +1475,31 @@ async fn run_outage_resend_worker(
                 current_delay = base;
                 break;
             };
+            let sent_id = record.entry_id;
 
+            // Drop expired records instead of delivering stale data after an outage.
+            if request_ttl.is_some_and(|ttl| record.is_expired(ttl)) {
+                let popped = {
+                    let mut buf = buffer
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if buf.closed {
+                        return;
+                    }
+                    buf.pop_front_if_id(sent_id)
+                };
+                if let Some(entry) = popped {
+                    sub_saturating(&metrics.queuing, 1);
+                    metrics.dropped.fetch_add(1, Ordering::Relaxed);
+                    metrics.dropped_other.fetch_add(1, Ordering::Relaxed);
+                    super::super::action_metrics_sync::record_discarded(
+                        entry.rule_counters.as_ref(),
+                    );
+                }
+                continue;
+            }
+
+            let raw_payload = record.decode_raw_payload();
             let (topic, payload, qos) = match record.to_message() {
                 Ok(decoded) => decoded,
                 Err(err) => {
@@ -1399,7 +1508,7 @@ async fn run_outage_resend_worker(
                         let mut buf = buffer
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        buf.pop_front()
+                        buf.pop_front_if_id(sent_id)
                     };
                     if let Some(entry) = popped {
                         sub_saturating(&metrics.queuing, 1);
@@ -1412,9 +1521,25 @@ async fn run_outage_resend_worker(
                 }
             };
 
+            let pending_before = inner.pending_rows();
             metrics.retried.fetch_add(1, Ordering::Relaxed);
             metrics.inflight.fetch_add(1, Ordering::Relaxed);
-            let result = inner.send(&topic, &payload, qos).await;
+            let send_fut = async {
+                if let Some(raw) = raw_payload {
+                    broker_connectors::with_raw_payload(raw, inner.send(&topic, &payload, qos))
+                        .await
+                } else {
+                    inner.send(&topic, &payload, qos).await
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                _ = shutdown_rx.changed() => {
+                    sub_saturating(&metrics.inflight, 1);
+                    return;
+                }
+                res = send_fut => res,
+            };
             sub_saturating(&metrics.inflight, 1);
 
             match result {
@@ -1426,7 +1551,7 @@ async fn run_outage_resend_worker(
                         if buf.closed {
                             return;
                         }
-                        buf.pop_front()
+                        buf.pop_front_if_id(sent_id)
                     };
                     if let Some(entry) = popped {
                         sub_saturating(&metrics.queuing, 1);
@@ -1438,7 +1563,29 @@ async fn run_outage_resend_worker(
                     current_delay = base;
                 }
                 Err(err) if is_retryable_error(&err) => {
-                    // Target is still unavailable: keep record at head and back off up to `cap`.
+                    // Single ownership: if a self-buffering sink retained the row inside its
+                    // internal queue during this failed send, remove our copy so it is not sent twice.
+                    if super::super::action_metrics_sync::sink_keeps_internal_queue(inner.kind())
+                        && inner.pending_rows() > pending_before
+                    {
+                        let popped = {
+                            let mut buf = buffer
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if buf.closed {
+                                return;
+                            }
+                            buf.pop_front_if_id(sent_id)
+                        };
+                        if let Some(entry) = popped {
+                            sub_saturating(&metrics.queuing, 1);
+                            if let Some(rc) = entry.rule_counters {
+                                rc.record_failed();
+                            }
+                            metrics.failed.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    // Target is still unavailable: keep record at head (unless transferred) and back off.
                     current_delay = current_delay.saturating_mul(2).min(cap);
                     break;
                 }
@@ -1454,7 +1601,7 @@ async fn run_outage_resend_worker(
                         if buf.closed {
                             return;
                         }
-                        buf.pop_front()
+                        buf.pop_front_if_id(sent_id)
                     };
                     if let Some(entry) = popped {
                         sub_saturating(&metrics.queuing, 1);
@@ -1854,7 +2001,7 @@ mod tests {
             let topic = Topic::new("t/1").unwrap();
             let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
             metrics.matched.fetch_add(1, Ordering::Relaxed);
-            handle.enqueue_failed(&topic, &payload, QoS::AtLeastOnce, None);
+            handle.enqueue_failed(&topic, &payload, QoS::AtLeastOnce, None, None);
         }
         assert_eq!(metrics.snapshot().queuing, 10);
         assert_eq!(metrics.snapshot().failed, 0);
@@ -1881,5 +2028,417 @@ mod tests {
         handle.shutdown(true).await;
         assert!(!dir.exists(), "purge shutdown must remove cache dir");
         assert_eq!(quotas.current_bytes("t_worker"), 0);
+    }
+
+    // Point 1: self-buffering sinks (`pgsql`, `mysql`) keep failed rows in their own
+    // internal queue (`BatchGuard`); OutageBuffer must never hold a duplicate copy.
+    struct SelfBufferingSink {
+        kind: &'static str,
+        down: AtomicBool,
+        queue: Mutex<Vec<Bytes>>,
+        delivered: Mutex<Vec<Bytes>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Sink for SelfBufferingSink {
+        async fn send(
+            &self,
+            _topic: &Topic,
+            payload: &Bytes,
+            _qos: QoS,
+        ) -> broker_connectors::Result<()> {
+            self.queue.lock().unwrap().push(payload.clone());
+            if self.down.load(Ordering::SeqCst) {
+                return Err(ConnectorError::Connection(format!("{} down", self.kind)));
+            }
+            let drained: Vec<Bytes> = self.queue.lock().unwrap().drain(..).collect();
+            self.delivered.lock().unwrap().extend(drained);
+            Ok(())
+        }
+
+        async fn flush(&self) -> broker_connectors::Result<()> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(ConnectorError::Connection(format!("{} down", self.kind)));
+            }
+            let drained: Vec<Bytes> = self.queue.lock().unwrap().drain(..).collect();
+            self.delivered.lock().unwrap().extend(drained);
+            Ok(())
+        }
+
+        fn pending_rows(&self) -> usize {
+            self.queue.lock().unwrap().len()
+        }
+
+        fn kind(&self) -> &'static str {
+            self.kind
+        }
+    }
+
+    #[tokio::test]
+    async fn self_buffering_pgsql_and_mysql_produce_no_duplicate_rows_on_outage() {
+        for kind in ["pgsql", "mysql"] {
+            let dir = temp_dir(&format!("single_owner_{kind}"));
+            let inner = Arc::new(SelfBufferingSink {
+                kind,
+                down: AtomicBool::new(true),
+                queue: Mutex::new(Vec::new()),
+                delivered: Mutex::new(Vec::new()),
+            });
+            let metrics = Arc::new(ActionMetrics::new());
+            let opts = crate::v5::action_sinks::ActionResourceOpts {
+                batch_size: 1,
+                batch_time: Duration::ZERO,
+                resend_interval_ms: 500,
+                ..crate::v5::action_sinks::ActionResourceOpts::default()
+            };
+            let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+                Arc::clone(&inner) as Arc<dyn Sink>,
+                opts,
+                Arc::clone(&metrics),
+                None,
+                Arc::new(broker_config::SsrfConf::default),
+                Some((&dir, "t_owner", &format!("act_{kind}"))),
+            );
+            let topic = Topic::new("sensors/outage").unwrap();
+            for i in 0..5 {
+                let payload = Bytes::from(format!(r#"{{"seq":{i}}}"#));
+                let _ = runtime.send(&topic, &payload, QoS::AtLeastOnce).await;
+            }
+            assert_eq!(
+                inner.pending_rows(),
+                5,
+                "{kind}: internal queue must own all 5 failed rows"
+            );
+            assert_eq!(
+                metrics.snapshot().queuing,
+                0,
+                "{kind}: OutageBuffer must not hold duplicate copies"
+            );
+
+            // Recover and flush: exactly 5 rows delivered, zero duplicates.
+            inner.down.store(false, Ordering::SeqCst);
+            runtime.flush().await.expect("flush after recovery");
+            assert_eq!(inner.delivered.lock().unwrap().len(), 5);
+            runtime.shutdown_outage_buffer(true).await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    // Point 2: full buffer + slow sink must not pop a newer head entry when an evicted
+    // in-flight entry completes.
+    #[tokio::test]
+    async fn slow_sink_full_buffer_does_not_pop_evicted_replacement_head() {
+        let dir = temp_dir("entry_id_slow_sink");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let delivered = Arc::new(Mutex::new(Vec::<u64>::new()));
+
+        struct GateOnceSink {
+            first_seen: AtomicBool,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            delivered: Arc<Mutex<Vec<u64>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Sink for GateOnceSink {
+            async fn send(
+                &self,
+                _topic: &Topic,
+                payload: &Bytes,
+                _qos: QoS,
+            ) -> broker_connectors::Result<()> {
+                let v: serde_json::Value = serde_json::from_slice(payload).unwrap();
+                let seq = v["seq"].as_u64().unwrap();
+                if !self.first_seen.swap(true, Ordering::SeqCst) {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                self.delivered.lock().unwrap().push(seq);
+                Ok(())
+            }
+            fn kind(&self) -> &'static str {
+                "test_gate_once"
+            }
+        }
+
+        let sink = Arc::new(GateOnceSink {
+            first_seen: AtomicBool::new(false),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            delivered: Arc::clone(&delivered),
+        });
+        let metrics = Arc::new(ActionMetrics::new());
+        let cfg = OutageBufferConfig {
+            max_memory_records: 2,
+            max_disk_records: 0,
+            max_disk_bytes: 0,
+            resend_interval: Duration::from_millis(20),
+            max_resend_backoff: Duration::from_millis(40),
+            ..OutageBufferConfig::default()
+        };
+        let handle = OutageBufferHandle::spawn(
+            cfg,
+            "t_eid".to_string(),
+            "act_eid".to_string(),
+            dir.clone(),
+            Arc::clone(&sink) as Arc<dyn Sink>,
+            Arc::clone(&metrics),
+            quotas.tracker_for("t_eid"),
+        );
+
+        let topic = Topic::new("t/eid").unwrap();
+        // Push seq=1 (will be picked up and paused inside send).
+        handle.enqueue_failed(
+            &topic,
+            &Bytes::from_static(br#"{"seq":1}"#),
+            QoS::AtLeastOnce,
+            None,
+            None,
+        );
+        entered.notified().await;
+
+        // Overflow memory-only buffer (cap 2) so seq=1 is evicted and seq=2 becomes head.
+        handle.enqueue_failed(
+            &topic,
+            &Bytes::from_static(br#"{"seq":2}"#),
+            QoS::AtLeastOnce,
+            None,
+            None,
+        );
+        handle.enqueue_failed(
+            &topic,
+            &Bytes::from_static(br#"{"seq":3}"#),
+            QoS::AtLeastOnce,
+            None,
+            None,
+        );
+
+        // Release paused seq=1 send. Its entry_id no longer matches front (seq=2), so seq=2 must stay!
+        release.notify_one();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while delivered.lock().unwrap().len() < 3 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*delivered.lock().unwrap(), vec![1, 2, 3]);
+        handle.shutdown(true).await;
+    }
+
+    // Point 5: `${payload}` raw ingress payload survives `tasks.spawn` first send and outage resend.
+    #[tokio::test]
+    async fn raw_payload_survives_first_send_and_outage_resend() {
+        let dir = temp_dir("raw_payload_resend");
+        let down = Arc::new(AtomicBool::new(false));
+        let seen_raw = Arc::new(Mutex::new(Vec::<Option<Bytes>>::new()));
+
+        struct RawCaptureSink {
+            down: Arc<AtomicBool>,
+            seen_raw: Arc<Mutex<Vec<Option<Bytes>>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl Sink for RawCaptureSink {
+            async fn send(
+                &self,
+                _topic: &Topic,
+                _payload: &Bytes,
+                _qos: QoS,
+            ) -> broker_connectors::Result<()> {
+                let raw = broker_connectors::current_raw_payload();
+                self.seen_raw.lock().unwrap().push(raw);
+                if self.down.load(Ordering::SeqCst) {
+                    return Err(ConnectorError::Connection("temporary outage".to_string()));
+                }
+                Ok(())
+            }
+            fn kind(&self) -> &'static str {
+                "test_raw_capture"
+            }
+        }
+
+        let inner = Arc::new(RawCaptureSink {
+            down: Arc::clone(&down),
+            seen_raw: Arc::clone(&seen_raw),
+        });
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            resend_interval_ms: 50,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            Arc::clone(&inner) as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_raw", "act_raw")),
+        );
+
+        let topic = Topic::new("sensors/raw").unwrap();
+        let row_bytes = Bytes::from_static(br#"{"temp":21}"#);
+        let raw_bytes = Bytes::from_static(br#"{"temp":21,"raw_keep":true}"#);
+
+        // 1. First send across tasks.spawn.
+        broker_connectors::with_raw_payload(
+            raw_bytes.clone(),
+            runtime.send(&topic, &row_bytes, QoS::AtLeastOnce),
+        )
+        .await
+        .expect("first send succeeds");
+
+        // 2. Outage send (buffers raw_payload) followed by recovery resend.
+        down.store(true, Ordering::SeqCst);
+        let _ = broker_connectors::with_raw_payload(
+            raw_bytes.clone(),
+            runtime.send(&topic, &row_bytes, QoS::AtLeastOnce),
+        )
+        .await;
+        down.store(false, Ordering::SeqCst);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while metrics.snapshot().success < 2 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let captured = seen_raw.lock().unwrap().clone();
+        assert_eq!(captured.len(), 3, "first send + failed send + resend");
+        for (idx, raw) in captured.iter().enumerate() {
+            assert_eq!(
+                raw.as_ref(),
+                Some(&raw_bytes),
+                "raw payload missing on attempt {idx}"
+            );
+        }
+        runtime.shutdown_outage_buffer(true).await;
+    }
+
+    // Point 7: shutdown aborts an in-flight hanging send immediately and leaves the record buffered.
+    #[tokio::test]
+    async fn shutdown_completes_without_waiting_on_hanging_send_and_keeps_record() {
+        let dir = temp_dir("shutdown_aborts_hang");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+
+        struct HangingSink {
+            entered: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl Sink for HangingSink {
+            async fn send(
+                &self,
+                _topic: &Topic,
+                _payload: &Bytes,
+                _qos: QoS,
+            ) -> broker_connectors::Result<()> {
+                self.entered.notify_one();
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                Ok(())
+            }
+            fn kind(&self) -> &'static str {
+                "test_hang"
+            }
+        }
+
+        let sink = Arc::new(HangingSink {
+            entered: Arc::clone(&entered),
+        });
+        let metrics = Arc::new(ActionMetrics::new());
+        let cfg = OutageBufferConfig {
+            resend_interval: Duration::from_millis(20),
+            ..OutageBufferConfig::default()
+        };
+        let handle = OutageBufferHandle::spawn(
+            cfg,
+            "t_hang".to_string(),
+            "act_hang".to_string(),
+            dir.clone(),
+            Arc::clone(&sink) as Arc<dyn Sink>,
+            Arc::clone(&metrics),
+            quotas.tracker_for("t_hang"),
+        );
+
+        let topic = Topic::new("t/hang").unwrap();
+        handle.enqueue_failed(
+            &topic,
+            &Bytes::from_static(br#"{"seq":99}"#),
+            QoS::AtLeastOnce,
+            None,
+            None,
+        );
+        entered.notified().await;
+
+        let start = tokio::time::Instant::now();
+        handle.shutdown(false).await;
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "shutdown must abort hanging send instead of waiting 60s"
+        );
+
+        // Re-opening the persisted buffer must still contain the unsent record.
+        let mut reopened = OutageBuffer::open(
+            OutageBufferConfig::default(),
+            "t_hang".to_string(),
+            "act_hang".to_string(),
+            dir.clone(),
+            quotas.tracker_for("t_hang"),
+        );
+        assert_eq!(drain_seqs(&mut reopened), vec![99]);
+        reopened.close_and_purge();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Point 11: expired buffered OutageRecord is dropped instead of delivered.
+    #[tokio::test]
+    async fn expired_outage_record_is_dropped_by_request_ttl() {
+        let dir = temp_dir("request_ttl_drop");
+        let quotas = TenantDiskQuotaRegistry::new();
+        let sink = Arc::new(ToggleSink {
+            down: AtomicBool::new(false),
+            delivered: Mutex::new(Vec::new()),
+        });
+        let metrics = Arc::new(ActionMetrics::new());
+        let cfg = OutageBufferConfig {
+            resend_interval: Duration::from_millis(20),
+            request_ttl: Some(Duration::from_millis(50)),
+            ..OutageBufferConfig::default()
+        };
+        let handle = OutageBufferHandle::spawn(
+            cfg,
+            "t_ttl".to_string(),
+            "act_ttl".to_string(),
+            dir.clone(),
+            Arc::clone(&sink) as Arc<dyn Sink>,
+            Arc::clone(&metrics),
+            quotas.tracker_for("t_ttl"),
+        );
+
+        let topic = Topic::new("t/ttl").unwrap();
+        let mut stale = OutageRecord::from_message(
+            &topic,
+            &Bytes::from_static(br#"{"seq":1}"#),
+            QoS::AtLeastOnce,
+        );
+        stale.enqueued_at_ms = Some(chrono::Utc::now().timestamp_millis() - 5_000);
+        {
+            let mut buf = handle.buffer.lock().unwrap();
+            buf.push(stale, None);
+            metrics.matched.fetch_add(1, Ordering::Relaxed);
+            metrics.queuing.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while metrics.snapshot().dropped < 1 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.dropped, 1);
+        assert_eq!(snap.success, 0);
+        assert_eq!(snap.queuing, 0);
+        assert!(sink.delivered.lock().unwrap().is_empty());
+        handle.shutdown(true).await;
     }
 }
