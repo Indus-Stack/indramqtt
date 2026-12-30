@@ -1548,7 +1548,9 @@ impl Sink for MssqlSink {
             return Ok(());
         }
         for item in items {
-            self.buffer_row(&item.topic, &item.payload, item.qos)?;
+            broker_connectors::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            })?;
         }
         self.flush().await
     }
@@ -1799,11 +1801,13 @@ mod tests {
                 topic: first,
                 payload: Bytes::from_static(br#"{"client_id":"d7","v":1}"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
             SinkBatchItem {
                 topic: second,
                 payload: Bytes::from_static(br#"{"client_id":"d7","v":2}"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
         ])
         .await

@@ -1408,6 +1408,7 @@ impl Sink for OracleActionSink {
             topic: topic.clone(),
             payload: payload.clone(),
             qos,
+            raw_payload: broker_connectors::current_raw_payload(),
         }])
         .await
     }
@@ -1420,12 +1421,14 @@ impl Sink for OracleActionSink {
             let binds: Vec<Vec<OracleBindParam>> = items
                 .iter()
                 .map(|item| {
-                    broker_connectors::postgres::resolve_sql_params(
-                        &compiled.params,
-                        &item.topic,
-                        item.qos,
-                        &item.payload,
-                    )
+                    broker_connectors::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                        broker_connectors::postgres::resolve_sql_params(
+                            &compiled.params,
+                            &item.topic,
+                            item.qos,
+                            &item.payload,
+                        )
+                    })
                     .into_iter()
                     .enumerate()
                     .map(|(idx, param)| {

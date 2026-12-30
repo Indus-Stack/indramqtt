@@ -716,7 +716,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
         "{\"client_id\":\"edge-3\"}",
     )
     .await;
-    mv03a_wait_failed(&server, &token, "mv03a-pu-act", 1).await;
+    mv03a_wait_queued(&server, &token, "mv03a-pu-act", 1).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let fake = Mv03aPulsarFake::start_on(down_port).await;
     mv02b_publish(
@@ -740,7 +740,7 @@ async fn mv03a_pulsar_delivers_keyed_messages_and_counts_a_send_error() {
         "{\"client_id\":\"edge-3\"}",
     )
     .await;
-    mv03a_wait_failed(&server, &token, "mv03a-pu-act", 2).await;
+    mv03a_wait_queued(&server, &token, "mv03a-pu-act", 2).await;
 
     // A connector update through the production entry keeps delivery.
     let (status, _) = server

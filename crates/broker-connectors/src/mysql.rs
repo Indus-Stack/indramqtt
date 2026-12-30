@@ -520,11 +520,17 @@ struct MySqlSinkCore {
     last_linger_error: parking_lot::Mutex<Option<String>>,
     /// Tracks when the last linger error was logged.
     last_linger_error_time: parking_lot::Mutex<Option<Instant>>,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl MySqlSinkCore {
     async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (entries, oldest) = self.buffer.lock().take_batch();
         if entries.is_empty() {
             return Ok(());
@@ -532,9 +538,12 @@ impl MySqlSinkCore {
         let mut guard = super::BatchGuard::new(entries, {
             let buffer = &self.buffer;
             let linger_notify = &self.linger_notify;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |entries| {
-                buffer.lock().restore(entries, oldest);
-                linger_notify.notify_one();
+                if !external {
+                    buffer.lock().restore(entries, oldest);
+                    linger_notify.notify_one();
+                }
             }
         });
         let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
@@ -611,9 +620,18 @@ impl MySqlSink {
             linger_notify: Arc::new(Notify::new()),
             last_linger_error: parking_lot::Mutex::new(None),
             last_linger_error_time: parking_lot::Mutex::new(None),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         });
         spawn_linger_flush(&core, linger);
         Ok(Self { core })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &MySqlSinkConfig {
@@ -825,7 +843,9 @@ impl Sink for MySqlSink {
             return Ok(());
         }
         for item in items {
-            self.buffer_row(&item.topic, &item.payload, item.qos);
+            super::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
         }
         self.flush().await
     }
@@ -836,6 +856,12 @@ impl Sink for MySqlSink {
 
     fn pending_rows(&self) -> usize {
         self.core.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {
@@ -914,11 +940,13 @@ mod tests {
                 topic: first,
                 payload: Bytes::from_static(br#"{ "v": 1 }"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
             SinkBatchItem {
                 topic: second,
                 payload: Bytes::from_static(br#"{ "v": 2 }"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
         ])
         .await

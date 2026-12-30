@@ -602,6 +602,7 @@ pub struct ClickHouseSink {
     backoff: parking_lot::Mutex<BackoffState>,
     sent_batches: AtomicU64,
     sent_rows: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl ClickHouseSink {
@@ -618,7 +619,15 @@ impl ClickHouseSink {
             backoff: parking_lot::Mutex::new(BackoffState::default()),
             sent_batches: AtomicU64::new(0),
             sent_rows: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &ClickHouseSinkConfig {
@@ -641,15 +650,23 @@ impl ClickHouseSink {
     /// backing off, fails fast without touching the transport. Any
     /// failure restores the buffer, engages backoff, and propagates.
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
             return Ok(());
         }
         let mut guard = super::BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
         let (inserted, outcome) = self.transport.insert_rows_outcome(guard.rows()).await;
@@ -719,6 +736,11 @@ impl super::Sink for ClickHouseSink {
 
     fn pending_rows(&self) -> usize {
         self.buffered_rows()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

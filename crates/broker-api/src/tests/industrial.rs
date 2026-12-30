@@ -896,7 +896,7 @@ async fn mv03c_opc_ua_delivers_updates_and_counts_a_dead_server_through_the_brok
     // Reason: a closed socket becomes visible at the next poll.
     tokio::time::sleep(std::time::Duration::from_millis(DEAD_SOCKET_SETTLE_MS)).await;
     mv03c_publish_mqtt(server.mqtt_port, "mv03c/opc", "{\"v\":23}").await;
-    mv03a_wait_failed(&server, &token, "mv03c-opc-act", 1).await;
+    mv03a_wait_queued(&server, &token, "mv03c-opc-act", 1).await;
     // The first failure sets a 2 s backoff window. Wait past it so the
     // next event retries the restored row instead of meeting the cap.
     #[cfg(test)]
@@ -1204,7 +1204,7 @@ async fn mv03c_sparkplug_b_delivers_updates_through_the_broker() {
         "{\"metrics\":{\"temp\":24}}",
     )
     .await;
-    mv03a_wait_failed(&server, &token, "mv03c-spb-act", 1).await;
+    mv03a_wait_queued(&server, &token, "mv03c-spb-act", 1).await;
     // Stop the old server and its connector pump before the rebind,
     // so the restarted broker is the only client on the port.
     drop(server);
