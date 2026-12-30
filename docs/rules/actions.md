@@ -588,7 +588,7 @@ success=1
 
 ### `failed`
 
-Type: integer. Rows that the driver refused or failed to send.
+Type: integer. Rows that hit a non-retryable error (for example HTTP `400`, `401`, `403`, a bad template, or a data/constraint error). Temporary faults (HTTP `408`, `429`, `5xx`, or a lost connection) wait in the outage buffer and are retried instead of incrementing `failed` right away.
 
 ```sh test
 python3 - <<'PY'
@@ -866,7 +866,19 @@ PY
 inflight=1
 ```
 
-The broker does not measure a retry count, so the answer has no `retried` field.
+### `retried`
+
+Type: integer. Retry attempts performed from the action outage buffer after a temporary fault.
+
+### Outage buffer and retries
+
+When an action hits a temporary fault, the broker stores the row in the action outage buffer and sends it again later:
+
+- **Retried faults:** lost or reset connections, timeouts, HTTP `408`, HTTP `429`, and HTTP `5xx` answers. While a row waits, `queuing` includes it and each replay attempt increments `retried`.
+- **Non-retryable faults:** other HTTP `4xx` answers, authentication/permission failures, SSRF policy denials, and template/schema/constraint errors. These increment `failed` immediately and are not retried.
+- **Retention and size limits:** rows expire after `request_ttl` (which increments `dropped`). The buffer enforces `max_buffer_bytes` in memory (dropping the oldest row when full) and spills excess entries to disk within the per-tenant disk quota.
+- **Restarts:** buffered entries persisted to disk are loaded and replayed after a broker restart.
+- **Delivery guarantee:** delivery is at-least-once. If a target stores a row and drops the connection before sending the acknowledgment, the target can receive that row two times.
 
 `PUT /api/v1/actions/{id}/metrics/reset` sets every counter to zero. A restart also starts every counter at zero.
 
