@@ -13,6 +13,7 @@ use crate::support::{
 const IMAGE: &str = "wiremock/wiremock:3.9.1";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn01_http_wiremock_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_HTTP_PORT", 18080);

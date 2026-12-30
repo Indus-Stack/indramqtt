@@ -722,3 +722,90 @@ async fn connectors_probe_is_stateless_with_documented_shapes() {
     });
     assert!(!created, "probe must leave no state");
 }
+
+#[tokio::test]
+async fn probe_ssrf_blocks_conflicting_address_fields_for_pgsql_mysql_redis() {
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("local addr").port();
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted_clone = std::sync::Arc::clone(&accepted);
+    let accept_task = tokio::spawn(async move {
+        while let Ok((_stream, _)) = listener.accept().await {
+            accepted_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+
+    // Enable SSRF policy blocking loopback/private ranges.
+    let (st, cfg_body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": [], "deny_cidrs": ["127.0.0.0/8"]}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "enable loopback ssrf deny: {cfg_body}");
+
+    let cases = [
+        (
+            "pgsql",
+            json!({
+                "type": "pgsql",
+                "mqtt_url": "mqtt://public.example:1883",
+                "server": format!("127.0.0.1:{port}"),
+                "database": "telemetry",
+                "username": "postgres",
+                "password": "secret"
+            }),
+        ),
+        (
+            "mysql",
+            json!({
+                "type": "mysql",
+                "mqtt_url": "mqtt://public.example:1883",
+                "server": format!("127.0.0.1:{port}"),
+                "database": "telemetry",
+                "username": "root",
+                "password": "secret"
+            }),
+        ),
+        (
+            "redis",
+            json!({
+                "type": "redis",
+                "server": "public.example:6379",
+                "servers": format!("127.0.0.1:{port}"),
+                "password": "secret"
+            }),
+        ),
+    ];
+
+    for (kind, payload) in cases {
+        let (status, body) = server
+            .post_auth("/api/v1/connectors_probe", payload, &token)
+            .await;
+        assert_eq!(
+            status, 400,
+            "{kind} conflicting-field probe must be 400: {body:?}"
+        );
+        assert_eq!(body["code"], json!("TEST_FAILED"), "{kind} code: {body:?}");
+        let msg = body["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("denied") || msg.contains("SSRF"),
+            "{kind} probe must fail with SSRF denial, got: {body:?}"
+        );
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "blocked loopback listener must receive zero connections"
+    );
+    accept_task.abort();
+}

@@ -14,6 +14,7 @@ use crate::support::{
 const IMAGE: &str = "rabbitmq:4-management-alpine";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn10_rabbitmq_docker_e2e() {
     let host = target_host();
     let amqp_port = target_port("E2E_RABBITMQ_PORT", 15672);

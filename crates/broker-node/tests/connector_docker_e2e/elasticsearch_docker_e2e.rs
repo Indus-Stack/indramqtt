@@ -13,6 +13,7 @@ use crate::support::{
 const IMAGE: &str = "docker.elastic.co/elasticsearch/elasticsearch:8.15.0";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn09_elasticsearch_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_ES_PORT", 19200);

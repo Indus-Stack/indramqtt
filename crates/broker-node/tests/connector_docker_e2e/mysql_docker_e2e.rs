@@ -12,6 +12,7 @@ use crate::support::{
 const IMAGE: &str = "mysql:8.4";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn04_mysql_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_MYSQL_PORT", 13306);

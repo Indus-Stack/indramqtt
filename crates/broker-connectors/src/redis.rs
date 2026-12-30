@@ -794,6 +794,56 @@ impl Sink for RedisSink {
     }
 }
 
+/// Run a bounded authenticated `PING` probe against a resolved Redis endpoint URL
+/// (`redis://` or `rediss://`) pinned to `resolved_ip` so DNS is never re-resolved
+/// after SSRF checks and TLS/credentials match `DriverRedisTransport`.
+pub async fn probe_redis_endpoint(
+    endpoint_url: &str,
+    resolved_ip: std::net::IpAddr,
+    port: u16,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    use redis::IntoConnectionInfo as _;
+    let mut info = endpoint_url
+        .into_connection_info()
+        .map_err(|e| format!("redis probe invalid endpoint: {e}"))?;
+    let host_str = resolved_ip.to_string();
+    info.addr = match info.addr {
+        redis::ConnectionAddr::Tcp(_, _) => redis::ConnectionAddr::Tcp(host_str.clone(), port),
+        redis::ConnectionAddr::TcpTls {
+            insecure,
+            tls_params,
+            ..
+        } => redis::ConnectionAddr::TcpTls {
+            host: host_str.clone(),
+            port,
+            insecure,
+            tls_params,
+        },
+        other => other,
+    };
+    let client = redis::Client::open(info)
+        .map_err(|e| format!("redis probe invalid config for {host_str}:{port}: {e}"))?;
+    let work = async {
+        let mut conn = client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| format!("redis probe failed for {host_str}:{port}: {e}"))?;
+        let reply: String = redis::cmd("PING")
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| format!("redis PING failed for {host_str}:{port}: {e}"))?;
+        if reply.eq_ignore_ascii_case("PONG") {
+            Ok(())
+        } else {
+            Err(format!("redis PING returned unexpected reply: {reply}"))
+        }
+    };
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| format!("redis probe to {host_str}:{port} timed out after {timeout:?}"))?
+}
+
 /// Run a bounded authenticated `PING` probe against a Redis connector JSON document.
 pub async fn probe_redis_doc(
     body: &serde_json::Value,

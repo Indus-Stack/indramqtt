@@ -101,6 +101,7 @@ fn extract_xml_keys(xml: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn12_s3_minio_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_MINIO_PORT", 19000);

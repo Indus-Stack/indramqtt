@@ -15,6 +15,7 @@ use crate::support::{
 const IMAGE: &str = "apache/kafka:3.9.0";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn02_kafka_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_KAFKA_PORT", 19092);

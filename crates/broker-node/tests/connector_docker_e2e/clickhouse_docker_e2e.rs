@@ -13,6 +13,7 @@ use crate::support::{
 const IMAGE: &str = "clickhouse/clickhouse-server:24.8-alpine";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn07_clickhouse_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_CLICKHOUSE_PORT", 18123);

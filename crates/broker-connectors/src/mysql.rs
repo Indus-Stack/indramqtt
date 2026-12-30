@@ -928,6 +928,54 @@ impl Sink for MySqlSink {
     }
 }
 
+/// Probe a MySQL endpoint pinned to a pre-validated `resolved_ip` with optional
+/// TLS matching `DriverMySqlTransport::from_parts`.
+#[allow(clippy::too_many_arguments)]
+pub async fn probe_mysql_target(
+    resolved_ip: std::net::IpAddr,
+    port: u16,
+    user: &str,
+    password: &str,
+    database: Option<&str>,
+    tls: Option<&crate::cloud_tls::TlsClientOptions>,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    let host_str = resolved_ip.to_string();
+    let mut builder = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(host_str.clone())
+        .tcp_port(port)
+        .user(Some(user.to_string()))
+        .pass(if password.is_empty() {
+            None
+        } else {
+            Some(password.to_string())
+        });
+    if let Some(db) = database.filter(|s| !s.is_empty()) {
+        builder = builder.db_name(Some(db.to_string()));
+    }
+    if let Some(tls_opts) = tls.filter(|t| t.enable) {
+        let _ = crate::cloud_tls::default_crypto_provider();
+        builder = builder.ssl_opts(Some(
+            build_mysql_ssl_opts(tls_opts).map_err(|e| format!("mysql probe tls error: {e}"))?,
+        ));
+    }
+
+    let work = async {
+        let mut conn = mysql_async::Conn::new(builder)
+            .await
+            .map_err(|e| format!("mysql connection failed for {host_str}:{port}: {e}"))?;
+        use mysql_async::prelude::Queryable as _;
+        conn.query_drop("SELECT 1")
+            .await
+            .map_err(|e| format!("mysql probe query failed for {host_str}:{port}: {e}"))?;
+        let _ = conn.disconnect().await;
+        Ok::<(), String>(())
+    };
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| format!("mysql probe to {host_str}:{port} timed out after {timeout:?}"))?
+}
+
 /// Run a bounded authenticated `SELECT 1` probe against a MySQL connector JSON document.
 pub async fn probe_mysql_doc(
     body: &serde_json::Value,

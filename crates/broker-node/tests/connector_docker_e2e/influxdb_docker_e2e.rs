@@ -13,6 +13,7 @@ use crate::support::{
 const IMAGE: &str = "influxdb:2.7-alpine";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn08_influxdb_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_INFLUXDB_PORT", 18086);

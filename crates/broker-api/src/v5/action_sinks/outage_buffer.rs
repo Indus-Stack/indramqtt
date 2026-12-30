@@ -3601,4 +3601,195 @@ mod tests {
         runtime.shutdown_outage_buffer(true).await;
         server.abort();
     }
+
+    #[cfg(feature = "elasticsearch")]
+    #[tokio::test]
+    async fn invalid_row_in_elasticsearch_batch_sends_remaining_15() {
+        let dir = temp_dir("es_invalid_11");
+        let transport = Arc::new(broker_connectors::MockElasticsearchTransport::new());
+        transport.script_statuses(vec![200]);
+        let cfg = broker_connectors::ElasticsearchSinkConfig {
+            endpoint: "http://127.0.0.1:9200".to_string(),
+            index_template: "iot-events".to_string(),
+            doc_id_template: None,
+            operation: broker_connectors::ElasticsearchOperation::Index,
+            doc_template: Some("${payload}".to_string()),
+            overwrite: true,
+            doc_as_upsert: false,
+            require_alias: false,
+            routing: None,
+            auth: broker_connectors::ElasticsearchAuth::None,
+            batch_size: 16,
+            batch_timeout_ms: 500,
+            max_retries: 0,
+            request_timeout_ms: None,
+        };
+        let sink = Arc::new(
+            broker_connectors::ElasticsearchSink::new(
+                cfg,
+                Arc::clone(&transport) as Arc<dyn broker_connectors::ElasticsearchTransport>,
+            )
+            .expect("elasticsearch sink")
+            .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 16,
+            batch_time: Duration::from_millis(20),
+            worker_pool_size: 16,
+            inflight_window: 1,
+            resend_interval_ms: 50,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(broker_config::SsrfConf::default),
+            Some((&dir, "t_es_inv", "act_es_inv")),
+        );
+        let topic = Topic::new("sensors/es").unwrap();
+        let items: Vec<broker_connectors::SinkBatchItem> = (0..16)
+            .map(|i| broker_connectors::SinkBatchItem {
+                topic: topic.clone(),
+                payload: if i == 10 {
+                    Bytes::from_static(&[0xff, 0xfe])
+                } else {
+                    Bytes::from(format!(r#"{{"v":{i}}}"#))
+                },
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        let _ = runtime.send_batch(&items).await;
+        let captured = transport.captured();
+        assert_eq!(captured.len(), 1);
+        let ndjson = String::from_utf8_lossy(&captured[0].body);
+        let lines = ndjson.lines().filter(|l| !l.trim().is_empty()).count();
+        assert_eq!(lines, 30, "expected 15 action+source pairs, got:\n{ndjson}");
+        assert_eq!(metrics.snapshot().success, 15);
+        assert_eq!(metrics.snapshot().failed, 1);
+        runtime.shutdown_outage_buffer(true).await;
+    }
+
+    #[cfg(feature = "clickhouse")]
+    #[tokio::test]
+    async fn clickhouse_preserves_raw_payload_on_send_and_outage_replay() {
+        let dir = temp_dir("ch_raw_payload");
+        let down = Arc::new(AtomicBool::new(false));
+        let seen_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let down_clone = Arc::clone(&down);
+        let bodies_clone = Arc::clone(&seen_bodies);
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(
+                move |axum::extract::Query(params): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >,
+                      body: axum::body::Bytes| {
+                    let down_clone = Arc::clone(&down_clone);
+                    let bodies_clone = Arc::clone(&bodies_clone);
+                    async move {
+                        if down_clone.load(Ordering::SeqCst) {
+                            return axum::http::StatusCode::SERVICE_UNAVAILABLE;
+                        }
+                        let query = params.get("query").cloned().unwrap_or_default();
+                        let combined = format!("{query}\n{}", String::from_utf8_lossy(&body));
+                        bodies_clone.lock().unwrap().push(combined);
+                        axum::http::StatusCode::OK
+                    }
+                },
+            ),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = broker_connectors::ClickHouseSinkConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            database: "default".to_string(),
+            table: "events".to_string(),
+            format: "JSONEachRow".to_string(),
+            username: "default".to_string(),
+            password: String::new(),
+            batch_size: 1,
+            batch_timeout_ms: 50,
+            request_timeout_ms: Some(5000),
+        };
+        let ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let transport = broker_connectors::HttpClickHouseTransport::with_client_and_ssrf(
+            &cfg,
+            reqwest::Client::new(),
+            ssrf.clone(),
+        )
+        .expect("clickhouse transport")
+        .with_sql_template(
+            "INSERT INTO events (topic, keep) VALUES (${topic}, ${payload.raw_keep})",
+        );
+        let sink = Arc::new(
+            broker_connectors::ClickHouseSink::new(cfg, Arc::new(transport))
+                .expect("clickhouse sink")
+                .with_external_outage_buffer(true),
+        );
+        let metrics = Arc::new(ActionMetrics::new());
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::ZERO,
+            inflight_window: 1,
+            resend_interval_ms: 25,
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+        let runtime = crate::v5::action_sinks::ActionRuntimeSink::with_outage_context(
+            sink as Arc<dyn Sink>,
+            opts,
+            Arc::clone(&metrics),
+            None,
+            Arc::new(move || ssrf.clone()),
+            Some((&dir, "t_ch_raw", "act_ch_raw")),
+        );
+
+        let topic = Topic::new("sensors/raw").unwrap();
+        let projected = Bytes::from_static(br#"{"temp":21}"#);
+        let raw = Bytes::from_static(br#"{"temp":21,"raw_keep":"yes"}"#);
+
+        broker_connectors::with_raw_payload(
+            raw.clone(),
+            runtime.send(&topic, &projected, QoS::AtLeastOnce),
+        )
+        .await
+        .expect("initial clickhouse send succeeds");
+
+        down.store(true, Ordering::SeqCst);
+        let _ = broker_connectors::with_raw_payload(
+            raw.clone(),
+            runtime.send(&topic, &projected, QoS::AtLeastOnce),
+        )
+        .await;
+        down.store(false, Ordering::SeqCst);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while seen_bodies.lock().unwrap().len() < 2 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let bodies = seen_bodies.lock().unwrap().clone();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "expected initial + replayed clickhouse write"
+        );
+        for (i, body) in bodies.iter().enumerate() {
+            assert!(
+                body.contains("yes"),
+                "clickhouse write {i} lost raw_payload field: {body}"
+            );
+        }
+        runtime.shutdown_outage_buffer(true).await;
+        server.abort();
+    }
 }

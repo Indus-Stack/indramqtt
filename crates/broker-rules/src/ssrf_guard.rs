@@ -85,6 +85,45 @@ pub fn validate_probe_target(target: &str, ssrf: &SsrfConf) -> Result<(), String
     Ok(())
 }
 
+/// Resolve `target` once, validate every resolved address against the active
+/// SSRF policy (and link-local metadata rules), and return the pinned `IpAddr`
+/// so callers connect without a second DNS lookup.
+pub fn resolve_and_validate_probe_target(target: &str, ssrf: &SsrfConf) -> Result<IpAddr, String> {
+    let host =
+        extract_probe_host(target).ok_or_else(|| "probe target is empty or invalid".to_string())?;
+    let host_unbracketed = host.trim_matches(|c| c == '[' || c == ']');
+    if ssrf.enable
+        && broker_config::ssrf_policy::host_matches_deny_hosts(host_unbracketed, &ssrf.deny_hosts)
+    {
+        return Err(format!(
+            "probe target {host} is denied by the SSRF request-filter policy"
+        ));
+    }
+    let addrs: Vec<IpAddr> = if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        let resolved = resolve_host(host_unbracketed)
+            .ok_or_else(|| format!("probe target {host} could not be resolved"))?;
+        if resolved.is_empty() {
+            return Err(format!("probe target {host} resolved to no addresses"));
+        }
+        resolved
+    };
+    for ip in &addrs {
+        if is_link_local_metadata(*ip) && !ip_in_allow_cidrs(*ip, ssrf) {
+            return Err(format!(
+                "probe target {host} is denied: link-local metadata address"
+            ));
+        }
+        if ssrf.enable && !ip_allowed(*ip, ssrf) {
+            return Err(format!(
+                "probe target {host} is denied by the SSRF request-filter policy"
+            ));
+        }
+    }
+    Ok(addrs[0])
+}
+
 /// Validate every address in a comma-separated bootstrap list.
 pub fn validate_probe_target_list(targets: &str, ssrf: &SsrfConf) -> Result<(), String> {
     if targets.trim().is_empty() {

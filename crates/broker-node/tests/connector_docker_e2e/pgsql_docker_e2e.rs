@@ -12,6 +12,7 @@ use crate::support::{
 const IMAGE: &str = "postgres:17-alpine";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn03_pgsql_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_PGSQL_PORT", 15432);

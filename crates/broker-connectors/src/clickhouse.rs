@@ -422,6 +422,33 @@ impl HttpClickHouseTransport {
     }
 }
 
+/// Read at most `max_bytes` from an HTTP error response body so a large or
+/// streaming 4xx/5xx body cannot cause unbounded memory allocation, then drop
+/// the response and return up to `max_chars` trimmed diagnostic characters.
+async fn read_bounded_error_snippet(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    max_chars: usize,
+) -> String {
+    let mut buf = Vec::with_capacity(max_bytes.min(1024));
+    while buf.len() < max_bytes {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = max_bytes - buf.len();
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if chunk.len() >= remaining {
+                    break;
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    drop(response);
+    let text = String::from_utf8_lossy(&buf);
+    text.trim().chars().take(max_chars).collect()
+}
+
 #[async_trait]
 impl ClickHouseTransport for HttpClickHouseTransport {
     async fn insert_rows(&self, rows: &[ClickHouseRow]) -> Result<u64> {
@@ -503,8 +530,7 @@ impl ClickHouseTransport for HttpClickHouseTransport {
                 };
                 if !response.status().is_success() {
                     let status = response.status();
-                    let body_text = response.text().await.unwrap_or_default();
-                    let snippet: String = body_text.trim().chars().take(200).collect();
+                    let snippet = read_bounded_error_snippet(response, 1024, 200).await;
                     let detail = if snippet.is_empty() {
                         String::new()
                     } else {

@@ -910,6 +910,84 @@ pub fn resolve_sql_params(
         .collect()
 }
 
+/// Probe a PostgreSQL endpoint pinned to a pre-validated `resolved_ip` so DNS
+/// is never re-resolved after policy checks. `sni_host` is used only for TLS
+/// certificate verification.
+#[allow(clippy::too_many_arguments)]
+pub async fn probe_postgres_target(
+    sni_host: &str,
+    resolved_ip: std::net::IpAddr,
+    port: u16,
+    user: &str,
+    password: &str,
+    database: &str,
+    tls: Option<&crate::cloud_tls::TlsClientOptions>,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    let effective_timeout = timeout.min(PG_DRIVER_CONNECT_TIMEOUT);
+    let mut cfg = pg_connect_config(sni_host, port, user, password, database);
+    cfg.hostaddr(resolved_ip);
+    cfg.connect_timeout(effective_timeout);
+
+    if let Some(tls_opts) = tls.filter(|t| t.enable) {
+        let tls_connector = pg_tls_connector(Some(tls_opts))
+            .map_err(|e| format!("postgres probe tls error: {e}"))?;
+        let (client, connection) =
+            tokio::time::timeout(effective_timeout, cfg.connect(tls_connector))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "postgres probe timed out after {}s",
+                        effective_timeout.as_secs()
+                    )
+                })?
+                .map_err(|e| format!("postgres probe failed: {}", map_pg_driver_error(&e)))?;
+        let conn_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let res = tokio::time::timeout(effective_timeout, client.simple_query("SELECT 1"))
+            .await
+            .map_err(|_| {
+                format!(
+                    "postgres probe query timed out after {}s",
+                    effective_timeout.as_secs()
+                )
+            })?
+            .map(|_| ())
+            .map_err(|e| format!("postgres probe query failed: {}", map_pg_driver_error(&e)));
+        drop(client);
+        conn_task.abort();
+        res
+    } else {
+        let (client, connection) =
+            tokio::time::timeout(effective_timeout, cfg.connect(tokio_postgres::NoTls))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "postgres probe timed out after {}s",
+                        effective_timeout.as_secs()
+                    )
+                })?
+                .map_err(|e| format!("postgres probe failed: {}", map_pg_driver_error(&e)))?;
+        let conn_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let res = tokio::time::timeout(effective_timeout, client.simple_query("SELECT 1"))
+            .await
+            .map_err(|_| {
+                format!(
+                    "postgres probe query timed out after {}s",
+                    effective_timeout.as_secs()
+                )
+            })?
+            .map(|_| ())
+            .map_err(|e| format!("postgres probe query failed: {}", map_pg_driver_error(&e)));
+        drop(client);
+        conn_task.abort();
+        res
+    }
+}
+
 /// Probe a PostgreSQL connector document by opening a real authenticated
 /// connection and executing `SELECT 1` so wrong passwords or missing
 /// databases never report connected.

@@ -10212,55 +10212,179 @@ pub async fn probe_connector(
     if !broker_config::is_known_connector_type(&kind) {
         return probe_failed(format!("unknown connector type: {kind}"));
     }
-    if crate::v5::action_sinks::canonical_action_kind(&kind) == "pgsql" {
-        let has_server = body
-            .get("server")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty());
-        if !has_server {
-            return probe_failed("missing required field: server for connector type pgsql");
-        }
-        if let Some(target) = extract_target_host_port(&body) {
-            if let Some(r) = check_probe_ssrf(&state, &target) {
-                return r;
+    let probe_doc_field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            body.get(*k)
+                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let parse_probe_host_port =
+        |raw: &str, schemes: &[&str], default_port: u16| -> Result<(String, u16), String> {
+            let mut stripped = raw.trim();
+            for scheme in schemes {
+                if let Some(rest) = stripped.strip_prefix(scheme) {
+                    stripped = rest;
+                    break;
+                }
             }
-        }
-        return match broker_connectors::postgres::probe_postgres_doc(&body, CONNECTOR_PROBE_TIMEOUT)
-            .await
+            let authority = stripped
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or(stripped)
+                .split('@')
+                .next_back()
+                .unwrap_or(stripped)
+                .trim();
+            let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+                let Some((h, after)) = rest.split_once(']') else {
+                    return Err("invalid IPv6 server address".to_string());
+                };
+                let p = if let Some(p_str) = after.strip_prefix(':') {
+                    p_str
+                        .parse::<u16>()
+                        .map_err(|_| "invalid server port".to_string())?
+                } else {
+                    default_port
+                };
+                (h.trim().to_string(), p)
+            } else {
+                match authority.rsplit_once(':') {
+                    Some((h, p)) if p.parse::<u16>().is_ok() => (
+                        h.trim().to_string(),
+                        p.parse::<u16>()
+                            .map_err(|_| "invalid server port".to_string())?,
+                    ),
+                    _ => (authority.to_string(), default_port),
+                }
+            };
+            if host.is_empty() {
+                return Err("server host must not be empty".to_string());
+            }
+            Ok((host, port))
+        };
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "pgsql" {
+        let Some(raw_server) = probe_doc_field(&["server", "host"]) else {
+            return probe_failed("missing required field: server for connector type pgsql");
+        };
+        let Some(database) = probe_doc_field(&["database"]) else {
+            return probe_failed("missing required field: database for connector type pgsql");
+        };
+        let Some(user) = probe_doc_field(&["username", "user"]) else {
+            return probe_failed("missing required field: username for connector type pgsql");
+        };
+        let raw_password = probe_doc_field(&["password"]).unwrap_or_default();
+        let password = broker_connectors::resolve_field_secret(&raw_password);
+        let (host, port) =
+            match parse_probe_host_port(&raw_server, &["postgresql://", "postgres://"], 5432) {
+                Ok(hp) => hp,
+                Err(err) => return probe_failed(err),
+            };
+        let ssrf = state.rule_engine_config.get().ssrf;
+        let resolved_ip = match broker_rules::ssrf_guard::resolve_and_validate_probe_target(
+            &format!("{host}:{port}"),
+            &ssrf,
+        ) {
+            Ok(ip) => ip,
+            Err(err) => return probe_failed(err),
+        };
+        let tls = match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "pgsql probe") {
+            Ok(t) => t,
+            Err(err) => return probe_failed(err),
+        };
+        return match broker_connectors::postgres::probe_postgres_target(
+            &host,
+            resolved_ip,
+            port,
+            &user,
+            &password,
+            &database,
+            tls.as_ref(),
+            CONNECTOR_PROBE_TIMEOUT,
+        )
+        .await
         {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(err) => probe_failed(err),
         };
     }
     if crate::v5::action_sinks::canonical_action_kind(&kind) == "mysql" {
-        let target = extract_target_host_port(&body)
-            .or_else(|| body.get("parameters").and_then(extract_target_host_port));
-        if let Some(target) = target {
-            if let Some(r) = check_probe_ssrf(&state, &target) {
-                return r;
-            }
-            return match broker_connectors::mysql::probe_mysql_doc(&body, CONNECTOR_PROBE_TIMEOUT)
-                .await
+        if let Some(raw_server) = probe_doc_field(&["server", "host"]) {
+            let user = probe_doc_field(&["username", "user"]).unwrap_or_else(|| "root".to_string());
+            let database = probe_doc_field(&["database"]);
+            let raw_password = probe_doc_field(&["password"]).unwrap_or_default();
+            let password = broker_connectors::resolve_field_secret(&raw_password);
+            let (host, port) = match parse_probe_host_port(&raw_server, &["mysql://"], 3306) {
+                Ok(hp) => hp,
+                Err(err) => return probe_failed(err),
+            };
+            let ssrf = state.rule_engine_config.get().ssrf;
+            let resolved_ip = match broker_rules::ssrf_guard::resolve_and_validate_probe_target(
+                &format!("{host}:{port}"),
+                &ssrf,
+            ) {
+                Ok(ip) => ip,
+                Err(err) => return probe_failed(err),
+            };
+            let tls =
+                match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "mysql probe") {
+                    Ok(t) => t,
+                    Err(err) => return probe_failed(err),
+                };
+            return match broker_connectors::mysql::probe_mysql_target(
+                resolved_ip,
+                port,
+                &user,
+                &password,
+                database.as_deref(),
+                tls.as_ref(),
+                CONNECTOR_PROBE_TIMEOUT,
+            )
+            .await
             {
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
                 Err(err) => probe_failed(err),
             };
         }
     }
-    if crate::v5::action_sinks::canonical_action_kind(&kind) == "redis" {
-        let target = extract_target_host_port(&body)
-            .or_else(|| body.get("parameters").and_then(extract_target_host_port));
-        if let Some(target) = target {
-            if let Some(r) = check_probe_ssrf(&state, &target) {
-                return r;
-            }
-            return match broker_connectors::redis::probe_redis_doc(&body, CONNECTOR_PROBE_TIMEOUT)
-                .await
-            {
-                Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                Err(err) => probe_failed(err),
-            };
-        }
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "redis"
+        && probe_doc_field(&["servers", "server", "host"]).is_some()
+    {
+        let endpoint = match crate::v5::action_sinks::resolve_redis_endpoint(
+            &body,
+            "redis-probe",
+            "connector probe",
+        ) {
+            Ok(url) => url,
+            Err(err) => return probe_failed(err),
+        };
+        let (host, port) = match parse_probe_host_port(&endpoint, &["rediss://", "redis://"], 6379)
+        {
+            Ok(hp) => hp,
+            Err(err) => return probe_failed(err),
+        };
+        let ssrf = state.rule_engine_config.get().ssrf;
+        let resolved_ip = match broker_rules::ssrf_guard::resolve_and_validate_probe_target(
+            &format!("{host}:{port}"),
+            &ssrf,
+        ) {
+            Ok(ip) => ip,
+            Err(err) => return probe_failed(err),
+        };
+        return match broker_connectors::redis::probe_redis_endpoint(
+            &endpoint,
+            resolved_ip,
+            port,
+            CONNECTOR_PROBE_TIMEOUT,
+        )
+        .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => probe_failed(err),
+        };
     }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.

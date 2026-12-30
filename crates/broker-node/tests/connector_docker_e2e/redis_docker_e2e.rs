@@ -14,6 +14,7 @@ use crate::support::{
 const IMAGE: &str = "redis:7-alpine";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn05_redis_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_REDIS_PORT", 16379);

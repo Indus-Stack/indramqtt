@@ -424,10 +424,7 @@ pub(crate) async fn maybe_probe_clickhouse_response(
         .map(|raw| broker_connectors::resolve_field_secret(&raw))
         .unwrap_or_default();
     let database = field(&["database"]);
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .build()
+    let client = match broker_connectors::http_ssrf::client_builder(ssrf, Some(timeout), 0).build()
     {
         Ok(c) => c,
         Err(err) => {

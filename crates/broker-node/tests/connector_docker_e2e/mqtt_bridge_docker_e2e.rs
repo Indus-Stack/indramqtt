@@ -15,6 +15,7 @@ use crate::support::{
 const IMAGE: &str = "eclipse-mosquitto:2";
 
 #[tokio::test]
+#[ignore = "requires live Docker containers"]
 async fn cn11_mqtt_bridge_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_MOSQUITTO_PORT", 11883);
