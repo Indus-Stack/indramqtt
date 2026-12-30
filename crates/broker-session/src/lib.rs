@@ -3428,6 +3428,8 @@ pub struct SessionManager {
     quota_store: Arc<quota_store::QuotaStore>,
     /// Tenants temporarily blocked from accepting new connections during delete.
     blocked_tenants: RwLock<std::collections::HashSet<String>>,
+    /// Monotonic delete epoch per tenant, incremented on each tenant session purge.
+    tenant_delete_epochs: RwLock<std::collections::HashMap<String, u64>>,
 }
 
 /// Outcome of [`SessionManager::restore_durable_subscriptions`].
@@ -3532,6 +3534,7 @@ impl SessionManager {
             subscription_store: RwLock::new(None),
             quota_store: Arc::new(quota_store::QuotaStore::default()),
             blocked_tenants: RwLock::new(std::collections::HashSet::new()),
+            tenant_delete_epochs: RwLock::new(std::collections::HashMap::new()),
         }
     }
 
@@ -3555,10 +3558,28 @@ impl SessionManager {
         self.blocked_tenants.read().contains(tenant)
     }
 
+    /// Return the monotonic delete epoch for `tenant` (0 if never purged).
+    pub fn tenant_delete_epoch(&self, tenant: &str) -> u64 {
+        self.tenant_delete_epochs
+            .read()
+            .get(tenant)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Increment and return the monotonic delete epoch for `tenant`.
+    pub fn bump_tenant_delete_epoch(&self, tenant: &str) -> u64 {
+        let mut epochs = self.tenant_delete_epochs.write();
+        let entry = epochs.entry(tenant.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+        *entry
+    }
+
     /// Remove all in-memory and on-disk session state for `tenant` (both
     /// connected and disconnected sessions). Returns `(client_id, filters)`
     /// pairs so the caller can drop all corresponding router entries.
     pub fn remove_all_in_tenant(&self, tenant: &str) -> Vec<(String, Vec<TopicFilter>)> {
+        self.bump_tenant_delete_epoch(tenant);
         let removed_map = self.sessions.write().remove(tenant);
         let mut removed_subs = Vec::new();
         let mut removed_clients = std::collections::HashSet::new();

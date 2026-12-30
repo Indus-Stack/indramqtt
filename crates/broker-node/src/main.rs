@@ -1452,6 +1452,8 @@ async fn apply_bind_request_inner(
     // Reuse keeps one bind at one count.
     let mut cached_none_tenant: Option<String> = None;
     let mut cached_verified_tenant: Option<String> = None;
+    let mut pre_auth_tenant: Option<String> = None;
+    let mut pre_auth_delete_epoch: u64 = 0;
     let mut acquired_slot_user: Option<(String, String)> = None;
     let mut pre_validated_will = None;
     let mut incumbent_session_bind: Option<Arc<broker_session::Session>> = None;
@@ -1489,7 +1491,9 @@ async fn apply_bind_request_inner(
                 Ok(res) => res,
                 Err(reply) => return reply,
             };
-        // Store the render for later steps in this bind.
+        // Store the render and tenant delete epoch before authentication runs.
+        pre_auth_delete_epoch = shared.sessions.tenant_delete_epoch(&tenant_for_ban);
+        pre_auth_tenant = Some(tenant_for_ban.clone());
         cached_none_tenant = Some(tenant_for_ban.clone());
         if shared.bans.is_banned_in_tenant(
             &tenant_for_ban,
@@ -2579,7 +2583,11 @@ async fn apply_bind_request_inner(
             // A queued API-kick Will and this reconnect must observe one
             // ordering: cancellation and the new binding form one step.
             let reconnect_gate = shared.will_delay.reconnect_gate.lock().await;
-            if shared.sessions.is_tenant_blocked(&tenant_for_bind) {
+            let delete_epoch_changed = pre_auth_tenant
+                .as_deref()
+                .is_some_and(|pre| pre == tenant_for_bind)
+                && shared.sessions.tenant_delete_epoch(&tenant_for_bind) != pre_auth_delete_epoch;
+            if shared.sessions.is_tenant_blocked(&tenant_for_bind) || delete_epoch_changed {
                 drop(reconnect_gate);
                 let rc = if req.protocol_version == 5 {
                     0x87u8
@@ -11638,6 +11646,7 @@ async fn serve_api(listener: tokio::net::TcpListener, shared: Shared) -> std::io
     state.will_delay_cancel_tenant = Some(Arc::new(move |tenant: &str| {
         will_delay_store.cancel_tenant(tenant);
     }));
+    state.reconnect_gate = shared.will_delay.reconnect_gate.clone();
     state.stats = shared.stats.clone();
     // Share the kernel's readiness flag (W1-27) so `GET /status` reports
     // the same atomic the kernel marks ready. One `Arc` clone, one load

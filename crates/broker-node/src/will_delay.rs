@@ -49,7 +49,7 @@ pub struct WillDelayStore {
     api_tx: UnboundedSender<ApiDelayedWillMsg>,
     api_rx: Mutex<Option<UnboundedReceiver<ApiDelayedWillMsg>>>,
     /// Orders queued API Wills against reconnect cancellation and binding.
-    pub(crate) reconnect_gate: AsyncMutex<()>,
+    pub(crate) reconnect_gate: Arc<AsyncMutex<()>>,
 }
 
 impl Default for WillDelayStore {
@@ -75,7 +75,7 @@ impl WillDelayStore {
             notify: Notify::new(),
             api_tx,
             api_rx: Mutex::new(Some(api_rx)),
-            reconnect_gate: AsyncMutex::new(()),
+            reconnect_gate: Arc::new(AsyncMutex::new(())),
         }
     }
 

@@ -52,14 +52,14 @@ mod v1_disk_log;
 pub mod v5;
 pub mod ws;
 
+/// Callback cancelling all pending delayed wills for one tenant.
+pub type WillDelayCancelTenantFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Shared node state injected into every management endpoint: the rule
 /// engine (mutable via the rules API), session directory, subscription
 /// router, delivery directory (shared with the BrokerLink plane so the
 /// dashboard WebSocket console receives the same fan-out), and node
 /// metrics.
-/// Callback cancelling all pending delayed wills for one tenant.
-pub type WillDelayCancelTenantFn = Arc<dyn Fn(&str) + Send + Sync>;
-
 #[derive(Clone)]
 pub struct ApiState {
     pub engine: Arc<RuleEngine>,
@@ -95,6 +95,8 @@ pub struct ApiState {
     >,
     /// Cancels all pending delayed wills for one tenant during tenant deletion.
     pub will_delay_cancel_tenant: Option<WillDelayCancelTenantFn>,
+    /// Serializes tenant session purge against in-flight CONNECT session binds.
+    pub reconnect_gate: Arc<tokio::sync::Mutex<()>>,
     /// Ban directory for `/api/v1/banned` (W1-01): bounded matcher map
     /// with lazy expiry. Management-plane only; never touched on the
     /// per-message path.
@@ -676,6 +678,7 @@ impl ApiState {
             edge_tx,
             will_delay_tx: None,
             will_delay_cancel_tenant: None,
+            reconnect_gate: Arc::new(tokio::sync::Mutex::new(())),
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms,
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),
@@ -802,6 +805,7 @@ impl ApiState {
             edge_tx,
             will_delay_tx: None,
             will_delay_cancel_tenant: None,
+            reconnect_gate: Arc::new(tokio::sync::Mutex::new(())),
             bans: Arc::new(crate::v5::banned::BanStore::new()),
             alarms: Arc::new(crate::v5::alarms::AlarmStore::new()),
             monitor: Arc::new(crate::v5::monitor::MonitorHistory::new()),
