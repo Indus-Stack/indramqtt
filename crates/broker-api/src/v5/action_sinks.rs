@@ -3337,8 +3337,11 @@ pub(crate) fn build_webhook_sink(
                 record.id
             )
         })?;
+    let body_template = param_string(record, "body");
     Ok(Arc::new(
-        broker_connectors::HttpWebhookSink::new(target, headers, client).with_ssrf(ssrf.clone()),
+        broker_connectors::HttpWebhookSink::new(target, headers, client)
+            .with_ssrf(ssrf.clone())
+            .with_body_template(body_template),
     ))
 }
 
@@ -3557,9 +3560,11 @@ pub(crate) fn build_sparkplug_b_sink(
 pub(crate) fn build_console_sink(
     record: &ActionRecord,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    Ok(Arc::new(broker_connectors::ConsoleLoggerSink::new(
-        record.id.clone(),
-    )))
+    let payload_template = param_string(record, "payload_template");
+    Ok(Arc::new(
+        broker_connectors::ConsoleLoggerSink::new(record.id.clone())
+            .with_payload_template(payload_template),
+    ))
 }
 
 /// Read one required connector field through its accepted key aliases.
@@ -6439,29 +6444,29 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
     );
     let (directory, filename_prefix, filename_extension) =
         disk_log_parts_in_managed_dir(&filepath, &record.id, data_dir, &managed_root)?;
-    let max_file_size = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["max_file_size"],
-        "max_file_size",
-    )?;
-    let max_file_size_bytes = parse_size(&max_file_size).ok_or_else(|| {
-        format!(
-            "connector {connector:?} field `max_file_size` value {max_file_size:?} is not a byte size (action {:?})",
-            record.id
-        )
-    })?;
-    let max_file_number = connector_doc
-        .get("max_file_number")
-        .and_then(|value| value.as_u64())
-        .filter(|value| *value > 0)
-        .ok_or_else(|| {
+    const DEFAULT_DISK_LOG_MAX_FILE_SIZE: &str = "10MB";
+    const DEFAULT_DISK_LOG_MAX_FILE_NUMBER: usize = 5;
+    let max_file_size_bytes = match first_string(connector_doc, &["max_file_size"]) {
+        Some(max_file_size) => parse_size(&max_file_size).ok_or_else(|| {
             format!(
-                "connector {connector:?} is missing required field: max_file_number (action {:?})",
+                "connector {connector:?} field `max_file_size` value {max_file_size:?} is not a byte size (action {:?})",
                 record.id
             )
-        })? as usize;
+        })?,
+        None => parse_size(DEFAULT_DISK_LOG_MAX_FILE_SIZE).unwrap_or(10 * 1024 * 1024),
+    };
+    let max_file_number = match connector_doc.get("max_file_number") {
+        None | Some(serde_json::Value::Null) => DEFAULT_DISK_LOG_MAX_FILE_NUMBER,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                format!(
+                    "connector {connector:?} field `max_file_number` must be a positive integer (action {:?})",
+                    record.id
+                )
+            })? as usize,
+    };
     let rotation = connector_doc.get("rotation");
     let max_file_age_secs = rotation
         .and_then(|value| value.get("period"))
@@ -6504,12 +6509,15 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
             record.id
         )
     })?;
-    let sink = DiskLogSink::new(config, Arc::new(writer)).map_err(|error| {
-        format!(
-            "action {:?} cannot open its disk_log sink: {error}",
-            record.id
-        )
-    })?;
+    let payload_template = param_string(record, "payload_template");
+    let sink = DiskLogSink::new(config, Arc::new(writer))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot open its disk_log sink: {error}",
+                record.id
+            )
+        })?
+        .with_payload_template(payload_template);
     Ok(Arc::new(sink))
 }
 
