@@ -10257,7 +10257,6 @@ fn probe_kind_needs_document_handshake(kind: &str) -> bool {
     )
 }
 
-/// MongoDB probe: open one connection and run the driver handshake
 /// Build a MongoDB probe URI pinned to `pinned_addr` with percent-encoded
 /// credentials and `directConnection=true`.
 #[cfg_attr(not(any(feature = "mongodb", test)), allow(dead_code))]
@@ -10287,6 +10286,7 @@ pub(crate) fn build_mongodb_probe_uri(
     Ok(connection_string)
 }
 
+/// MongoDB probe: open one connection and run the driver handshake
 /// (HELLO plus SCRAM when credentials are configured).
 async fn probe_mongodb_handshake(
     body: &serde_json::Value,
@@ -11134,7 +11134,7 @@ pub async fn probe_action(
     }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
-    if let Some(field) = probe_document_missing_field(&kind, &body) {
+    if let Some(field) = probe_document_missing_field(&kind, probe_doc) {
         return probe_failed(format!("missing required field: {field}"));
     }
     // Runtime probe hook (the connector dial path reused from the
@@ -11161,10 +11161,10 @@ pub async fn probe_action(
     {
         return resp;
     }
-    let target = extract_target_host_port(&body).or_else(|| {
+    let target = extract_target_host_port(probe_doc).or_else(|| {
         if probe_kind_needs_target(&kind) {
             probe_string(
-                &body,
+                probe_doc,
                 &[
                     "mqtt_url",
                     "broker_address",
@@ -11194,7 +11194,7 @@ pub async fn probe_action(
             ACTION_PROBE_TIMEOUT,
             broker_connectors::http_ssrf::probe_tcp_reachable(
                 &dial_target,
-                probe_health_check_timeout(&body),
+                probe_health_check_timeout(probe_doc),
                 &ssrf,
             ),
         )
@@ -11202,7 +11202,7 @@ pub async fn probe_action(
         match dial {
             Ok(Ok(())) => {
                 if probe_kind_needs_http_handshake(&kind) {
-                    let use_tls = probe_body_wants_tls(&body);
+                    let use_tls = probe_body_wants_tls(probe_doc);
                     match tokio::time::timeout(
                         ACTION_PROBE_TIMEOUT,
                         probe_http_root(&target, use_tls, &state.rule_engine_config.get().ssrf),
@@ -11444,6 +11444,30 @@ mod cn_batch1_msg_tests {
                 .any(|(k, _)| k.eq_ignore_ascii_case("tlscafile")),
             "unexpected tlsCAFile query parameter: {pairs:?}"
         );
+    }
+
+    #[cfg(feature = "mongodb")]
+    #[test]
+    fn build_mongodb_probe_uri_roundtrips_through_parse_connection_string() {
+        let addr: std::net::SocketAddr = "203.0.113.10:27017".parse().expect("socket addr");
+        let user = "usr@a:b/c%d e";
+        let pass = "p@ss:w/rd%20 !";
+        let auth_source = "auth@db:1/2%3 4";
+        let doc = serde_json::json!({
+            "username": user,
+            "password": pass,
+            "auth_source": auth_source
+        });
+        let uri = build_mongodb_probe_uri(&doc, addr).expect("build uri");
+        let parsed =
+            broker_connectors_enterprise::parse_connection_string(&uri).expect("parse uri");
+        assert_eq!(parsed.username.as_deref(), Some(user));
+        assert_eq!(parsed.password.as_deref(), Some(pass));
+        assert_eq!(parsed.auth_source, auth_source);
+        assert!(broker_connectors_enterprise::parse_connection_string(
+            "mongodb://u%ZZ:p@127.0.0.1"
+        )
+        .is_err());
     }
 
     #[test]

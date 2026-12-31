@@ -1559,7 +1559,10 @@ async fn apply_materialized(
         commits.push(ConfigRoot::Namespaces(conf.clone()));
     }
 
-    crate::config_runtime::validate_tenant_secret_refs(&candidate).map_err(ApiError::BadRequest)?;
+    if let Err(err) = crate::config_runtime::validate_tenant_secret_refs(&candidate) {
+        let _ = state.bans.replace_all(previous_bans.clone());
+        return Err(ApiError::BadRequest(err));
+    }
 
     let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {

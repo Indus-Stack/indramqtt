@@ -803,31 +803,25 @@ pub(crate) fn tls_source_policy_for_tenant(
 
 /// Check whether a URL/connection string sets MongoDB file-path TLS options
 /// (`tlsCAFile` or `tlsCertificateKeyFile`) in its query string.
+/// Reads all text after the first `?` (without truncating at `#`) to match
+/// the MongoDB connection string parser.
 fn contains_mongodb_file_option(raw: &str) -> bool {
     let Some((_, query)) = raw.split_once('?') else {
         return false;
     };
-    let query_no_frag = query.split('#').next().unwrap_or(query);
-    for pair in query_no_frag.split('&') {
+    for pair in query.split('&') {
         let key = pair.split('=').next().unwrap_or(pair);
         let lower = key.to_ascii_lowercase();
         if matches!(lower.as_str(), "tlscafile" | "tlscertificatekeyfile") {
             return true;
         }
     }
-    if let Ok(parsed) = reqwest::Url::parse(raw) {
-        for (key, _) in parsed.query_pairs() {
-            let lower = key.to_ascii_lowercase();
-            if matches!(lower.as_str(), "tlscafile" | "tlscertificatekeyfile") {
-                return true;
-            }
-        }
-    }
     false
 }
 
-/// Refuse MongoDB file-path TLS options (`tlsCAFile`, `tlsCertificateKeyFile`)
-/// inside connection string fields for scoped callers or non-`default` tenants.
+/// Refuse MongoDB file-path TLS options (`tlsCAFile`, `tlsCertificateKeyFile`),
+/// `#`, or ASCII control characters inside connection string fields for scoped
+/// callers or non-`default` tenants.
 pub(crate) fn validate_no_mongodb_file_options(
     value: &serde_json::Value,
     caller_tenant: Option<&str>,
@@ -844,6 +838,11 @@ pub(crate) fn validate_no_mongodb_file_options(
             else {
                 continue;
             };
+            if text.contains('#') || text.chars().any(|c| c.is_ascii_control()) {
+                return Err(format!(
+                    "field `{prefix}{key}` must not contain `#` or control characters for this tenant"
+                ));
+            }
             if contains_mongodb_file_option(text) {
                 return Err(format!(
                     "field `{prefix}{key}` must not include tlsCAFile or tlsCertificateKeyFile for this tenant"
@@ -860,6 +859,15 @@ const ALLOWED_TENANT_SSL_KEYS: &[&str] = &[
     "verify",
     "verify_hostname",
     "server_name_indication",
+    "versions",
+    "ciphers",
+    "depth",
+    "reuse_sessions",
+    "secure_renegotiate",
+    "hibernate_after",
+    "log_level",
+    "middlebox_comp_mode",
+    "password",
     "cacertfile",
     "ca_cert_file",
     "ca_cert",

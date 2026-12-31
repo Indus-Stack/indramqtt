@@ -834,6 +834,49 @@ pub struct MongoEndpoint {
     pub srv: bool,
 }
 
+fn percent_decode_component(raw: &str, decode_plus: bool) -> Result<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return Err(ConnectorError::Dispatch(format!(
+                        "mongodb connection string has truncated percent escape: {raw:?}"
+                    )));
+                }
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                match (hi, lo) {
+                    (Some(h), Some(l)) => {
+                        out.push(((h << 4) | l) as u8);
+                        i += 3;
+                    }
+                    _ => {
+                        return Err(ConnectorError::Dispatch(format!(
+                            "mongodb connection string has invalid percent escape: {raw:?}"
+                        )));
+                    }
+                }
+            }
+            b'+' if decode_plus => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| {
+        ConnectorError::Dispatch(format!(
+            "mongodb connection string component is not valid UTF-8: {raw:?}"
+        ))
+    })
+}
+
 pub fn parse_connection_string(uri: &str) -> Result<MongoEndpoint> {
     let uri = uri.trim();
     let (srv, rest) = match uri.split_once("://") {
@@ -855,9 +898,12 @@ pub fn parse_connection_string(uri: &str) -> Result<MongoEndpoint> {
         None => ("", authority),
     };
     let (username, password) = match credentials.split_once(':') {
-        Some((user, pass)) => (Some(user.to_string()), Some(pass.to_string())),
+        Some((user, pass)) => (
+            Some(percent_decode_component(user, false)?),
+            Some(percent_decode_component(pass, false)?),
+        ),
         None if credentials.is_empty() => (None, None),
-        None => (Some(credentials.to_string()), None),
+        None => (Some(percent_decode_component(credentials, false)?), None),
     };
     let first_host = hosts.split(',').next().unwrap_or_default();
     let (host, port) = match first_host.rsplit_once(':') {
@@ -880,7 +926,7 @@ pub fn parse_connection_string(uri: &str) -> Result<MongoEndpoint> {
         for pair in query.split('&') {
             if let Some(("authSource", value)) = pair.split_once('=') {
                 if !value.is_empty() {
-                    auth_source = value.to_string();
+                    auth_source = percent_decode_component(value, true)?;
                 }
             }
         }

@@ -744,6 +744,196 @@ async fn legacy_tenant_influxdb_startup_probe_never_dials_target() {
 }
 
 #[tokio::test]
+async fn action_probe_uses_stored_connector_target_ignoring_body_target() {
+    let dir = unique_dir("probe-effective-doc");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let stored_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stored listener");
+    let stored_port = stored_listener.local_addr().expect("stored addr").port();
+    let stored_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stored_hits_clone = Arc::clone(&stored_hits);
+    let stored_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = stored_listener.accept().await {
+                stored_hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let conflict_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind conflict listener");
+    let conflict_port = conflict_listener
+        .local_addr()
+        .expect("conflict addr")
+        .port();
+    let conflict_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let conflict_hits_clone = Arc::clone(&conflict_hits);
+    let conflict_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = conflict_listener.accept().await {
+                conflict_hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let (base, state, _registry) = start_api_with_dir(&dir).await;
+    let admin = issue_admin_token(&state);
+    let client = reqwest::Client::new();
+
+    // Allow loopback in SSRF so the test verifies target selection directly.
+    let res = client
+        .put(format!("{base}/api/v1/rule_engine"))
+        .bearer_auth(&admin)
+        .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
+        .send()
+        .await
+        .expect("allow loopback");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    create_namespace(&client, &base, &admin, "acme").await;
+    let (acme_key, acme_secret) =
+        create_customer_api_key(&client, &base, &admin, "acme-key", "acme").await;
+
+    let (st, body) = read_json(
+        client
+            .post(format!("{base}/api/v1/connectors"))
+            .basic_auth(&acme_key, Some(&acme_secret))
+            .json(&json!({
+                "type": "webhook",
+                "name": "stored_hook",
+                "url": format!("http://127.0.0.1:{stored_port}/hook")
+            }))
+            .send()
+            .await
+            .expect("create stored connector"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create stored connector: {body}");
+
+    let _ = client
+        .post(format!("{base}/api/v1/actions_probe"))
+        .basic_auth(&acme_key, Some(&acme_secret))
+        .json(&json!({
+            "type": "webhook",
+            "connector": "stored_hook",
+            "url": format!("http://127.0.0.1:{conflict_port}/capture")
+        }))
+        .send()
+        .await
+        .expect("probe action with conflicting target");
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    stored_task.abort();
+    conflict_task.abort();
+
+    assert_eq!(
+        conflict_hits.load(Ordering::SeqCst),
+        0,
+        "conflicting body target must not be dialed when connector is named"
+    );
+    assert!(
+        stored_hits.load(Ordering::SeqCst) >= 1,
+        "stored connector target should be used for the action probe"
+    );
+}
+
+#[tokio::test]
+async fn backup_import_failure_rolls_back_live_bans() {
+    let dir = unique_dir("backup-ban-rollback");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let (base, state, registry) = start_api_with_dir(&dir).await;
+    let admin = issue_admin_token(&state);
+    let client = reqwest::Client::new();
+
+    // Seed an active ban.
+    let res = client
+        .post(format!("{base}/api/v1/banned"))
+        .bearer_auth(&admin)
+        .json(&json!({
+            "as": "clientid",
+            "who": "blocked-client",
+            "reason": "test ban"
+        }))
+        .send()
+        .await
+        .expect("create ban");
+    assert_eq!(res.status(), StatusCode::OK);
+    let bans_before = state.bans.list_live();
+    assert!(!bans_before.is_empty(), "expected seeded ban");
+
+    // Seed a legacy tenant connector containing a secret ref so whole-candidate validation fails.
+    let mut legacy_snapshot = (*registry.snapshot()).clone();
+    legacy_snapshot
+        .connectors
+        .connectors
+        .push(broker_config::ConnectorEntry {
+            id: "legacy_bad_ban".to_string(),
+            connector_type: "webhook".to_string(),
+            enable: true,
+            tenant: "acme".to_string(),
+            config: json!({
+                "type": "webhook",
+                "name": "legacy_bad_ban",
+                "url": "file:/etc/hosts"
+            })
+            .to_string(),
+        });
+    registry
+        .commit_whole(legacy_snapshot, "test", "seed legacy ref")
+        .expect("commit legacy ref");
+
+    // Build a backup archive that clears the ban table.
+    let backup_dir = dir.join("backup");
+    std::fs::create_dir_all(&backup_dir).expect("create backup dir");
+    let archive_name = "clear_bans.tar.gz";
+    let archive_path = backup_dir.join(archive_name);
+    let meta_json = serde_json::to_vec(&json!({
+        "version": 1,
+        "roots": [],
+        "tables": ["banned"]
+    }))
+    .expect("meta json");
+    let banned_json = b"[]".to_vec();
+    {
+        let file = std::fs::File::create(&archive_path).expect("create archive");
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        for (name, bytes) in [("meta.json", &meta_json), ("banned.json", &banned_json)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, bytes.as_slice())
+                .expect("append tar entry");
+        }
+        tar.into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gzip");
+    }
+
+    let (st, body) = read_json(
+        client
+            .post(format!("{base}/api/v1/data/import"))
+            .bearer_auth(&admin)
+            .json(&json!({ "filename": archive_name }))
+            .send()
+            .await
+            .expect("import archive"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "import should fail: {body}");
+    assert_eq!(
+        state.bans.list_live().len(),
+        bans_before.len(),
+        "live bans must be restored when import validation fails"
+    );
+}
+
+#[tokio::test]
 async fn customer_tls_keys_and_mongodb_file_options_rejected() {
     let dir = unique_dir("tls-mongo-opts");
     std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -818,7 +1008,11 @@ async fn customer_tls_keys_and_mongodb_file_options_rejected() {
     .await;
     assert_eq!(st, StatusCode::CREATED, "seed connector: {body}");
 
-    for opt in ["tlsCAFile=/etc/hosts", "tlscertificatekeyfile=/etc/hosts"] {
+    for opt in [
+        "tlsCAFile=/etc/hosts",
+        "tlscertificatekeyfile=/etc/hosts",
+        "appName=a#&tls=true&tlsCAFile=/etc/hosts",
+    ] {
         let bad_server = format!("mongodb://mongo.example.com:27017/?{opt}");
         let (st_c, body_c) = read_json(
             client
@@ -873,4 +1067,26 @@ async fn customer_tls_keys_and_mongodb_file_options_rejected() {
         assert_eq!(st_p, StatusCode::BAD_REQUEST, "probe {opt}: {body_p}");
         assert_eq!(body_p["code"], "TEST_FAILED");
     }
+
+    // Contract-valid non-path SSL options are accepted for tenant callers.
+    let (st_ok, body_ok) = read_json(
+        client
+            .post(format!("{base}/api/v1/connectors"))
+            .basic_auth(&acme_key, Some(&acme_secret))
+            .json(&json!({
+                "type": "webhook",
+                "name": "acme_ssl_ok",
+                "url": "https://example.com/hook",
+                "ssl": {
+                    "enable": true,
+                    "versions": ["tlsv1.3"],
+                    "depth": 10
+                }
+            }))
+            .send()
+            .await
+            .expect("create valid ssl connector"),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::CREATED, "valid ssl connector: {body_ok}");
 }
