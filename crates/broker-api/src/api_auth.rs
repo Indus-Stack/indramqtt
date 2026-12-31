@@ -368,6 +368,9 @@ fn tenant_may_call(tenant: &str, method: &axum::http::Method, path: &str) -> boo
         | ["connectors", _]
         | ["connectors", _, "enable", _]
         | ["connectors", _, _] => true,
+        ["connectors_probe"] | ["actions_probe"] => *method == axum::http::Method::POST,
+        ["schemas", "connectors" | "actions"] => get,
+        ["action_types"] => get,
         ["nodes", _, "connectors", _, _] => true,
         ["actions"] | ["actions", _] | ["actions_summary"] => true,
         ["actions", _, "enable", _] => *method == axum::http::Method::PUT,

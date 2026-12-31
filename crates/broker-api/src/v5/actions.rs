@@ -876,6 +876,9 @@ pub async fn create_action(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    if let Err(msg) = super::action_validation::validate_no_secret_refs(&body, ct, &tenant) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Err(message) = super::action_validation::reject_non_empty_fallback_actions(&body) {
         return ApiError::BadRequest(message).into_response();
     }
@@ -1326,6 +1329,9 @@ pub async fn update_action(
         crate::v5::action_sinks::action_connector_enable(&state.connectors, &stored);
     // A secret sent back as the mask keeps the stored secret.
     let mut body = body;
+    if let Err(msg) = super::action_validation::validate_no_secret_refs(&body, ct, &stored.tenant) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     {
         let mut old = stored.params.clone();
         if let Some(map) = old.as_object_mut() {
@@ -1333,6 +1339,9 @@ pub async fn update_action(
         }
         broker_config::secrets::restore_masked_secrets(&mut body, &old);
         super::action_validation::preserve_omitted_secrets(&mut body, &old);
+    }
+    if let Err(msg) = super::action_validation::validate_no_secret_refs(&body, ct, &stored.tenant) {
+        return ApiError::BadRequest(msg).into_response();
     }
     if let Err(message) = super::action_validation::reject_non_empty_fallback_actions(&body) {
         return ApiError::BadRequest(message).into_response();

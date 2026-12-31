@@ -905,6 +905,16 @@ fn materialize(state: &ApiState, parsed: &ParsedBackup) -> Result<Materialized, 
             "rules" => {
                 let conf: RulesConf = parse_part("rules", value)?;
                 check_part("rules", &conf)?;
+                for rule in &conf.rules {
+                    if let Ok(actions_val) = serde_json::to_value(&rule.actions) {
+                        crate::v5::action_validation::validate_no_secret_refs(
+                            &actions_val,
+                            None,
+                            &rule.tenant,
+                        )
+                        .map_err(ApiError::BadRequest)?;
+                    }
+                }
                 out.rules = Some(conf);
             }
             "authn_node_cache" => {

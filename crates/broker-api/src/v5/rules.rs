@@ -669,6 +669,11 @@ pub async fn create_rule(
         Ok(tenant) => tenant,
         Err(response) => return *response,
     };
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let raw_actions: Vec<serde_json::Value> = match obj.get("actions") {
         None => Vec::new(),
         Some(value) => match value.as_array() {
@@ -837,6 +842,13 @@ pub async fn update_rule(
         return ApiError::BadRequest("request body must be a JSON object".to_string())
             .into_response();
     };
+    if let Err(msg) = crate::v5::action_validation::validate_no_secret_refs(
+        &body,
+        caller_tenant,
+        &existing.tenant,
+    ) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Some(body_id) = obj
         .get("id")
         .and_then(|v| v.as_str())
@@ -940,6 +952,11 @@ pub async fn update_rule(
             }
         }
     };
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Some(response) = super::connectors::check_rule_action_tenants(&state, &tenant, &actions)
     {
         return response;
@@ -3771,6 +3788,7 @@ pub async fn try_register_live_sink_with_tenant(
     data_dir: &std::path::Path,
     tenant: &str,
 ) -> Result<(), String> {
+    crate::v5::action_validation::validate_no_secret_refs(body, None, tenant)?;
     if let Some(message) = kind_refusal(conn_type) {
         return Err(message);
     }
@@ -3894,6 +3912,7 @@ pub async fn register_live_sink_with_tenant(
     data_dir: &std::path::Path,
     tenant: &str,
 ) -> Result<(), String> {
+    crate::v5::action_validation::validate_no_secret_refs(body, None, tenant)?;
     // First build error in this call. Each arm records its failure
     // through the macro below instead of dropping it, and the tail of
     // this function refuses with it. Arms that register nothing by
@@ -7914,6 +7933,9 @@ pub async fn create_connector(
     tenant: String,
     Json(mut body): Json<serde_json::Value>,
 ) -> Response {
+    if let Err(msg) = crate::v5::action_validation::validate_no_secret_refs(&body, None, &tenant) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let sink_guard = state.action_sink_locks.lock_tenant(&tenant).await;
     let Some(obj_check) = body.as_object() else {
         return ApiError::BadRequest("request body must be a JSON object".to_string())
@@ -8612,9 +8634,19 @@ pub(crate) async fn update_connector_scoped(
     }
     // Fail closed (S1-01): same required-field gate as create; an update
     // that drops a credential or identity is rejected with the field named.
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &stored_tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     apply_cloud_reference_fields(&conn_type, &mut body);
     crate::v5::action_validation::preserve_omitted_secrets(&mut body, &stored);
     broker_config::secrets::restore_masked_secrets(&mut body, &stored);
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &stored_tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let tls_policy =
         crate::v5::action_validation::tls_source_policy_for_tenant(caller_tenant, &stored_tenant);
     if let Err(msg) = crate::v5::action_validation::validate_connector_tls_policy(&body, tls_policy)
@@ -10872,6 +10904,10 @@ pub async fn probe_action(
     if !body.is_object() {
         return probe_failed("request body must be a JSON object");
     }
+    if let Err(msg) = crate::v5::action_validation::validate_no_secret_refs(&body, ct, probe_tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let kind = body
         .get("type")
         .and_then(|v| v.as_str())
@@ -10912,6 +10948,13 @@ pub async fn probe_action(
         None
     };
     let probe_doc = resolved_connector.as_ref().unwrap_or(&body);
+    if let Some(doc) = resolved_connector.as_ref() {
+        if let Err(msg) =
+            crate::v5::action_validation::validate_no_secret_refs(doc, ct, probe_tenant)
+        {
+            return ApiError::BadRequest(msg).into_response();
+        }
+    }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
     if let Some(field) = probe_document_missing_field(&kind, &body) {

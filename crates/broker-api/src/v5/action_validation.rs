@@ -678,6 +678,100 @@ pub(crate) async fn probe_connector_reachable_with_ssrf(
     }
 }
 
+/// True when secret references (`file:` / `env:`) are allowed for this caller and tenant.
+///
+/// Only global operator callers (`caller_tenant == None`) operating on the `default`
+/// tenant may use secret references.
+pub(crate) fn secret_refs_allowed_for_tenant(caller_tenant: Option<&str>, tenant: &str) -> bool {
+    caller_tenant.is_none() && broker_config::canonical_rule_tenant(tenant) == "default"
+}
+
+fn find_secret_ref_path(value: &serde_json::Value, path: &str) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            if broker_config::secrets::is_secret_ref(text.trim()) {
+                Some(if path.is_empty() {
+                    "body".to_string()
+                } else {
+                    path.to_string()
+                })
+            } else {
+                None
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let next = if path.is_empty() {
+                    format!("[{index}]")
+                } else {
+                    format!("{path}[{index}]")
+                };
+                if let Some(found) = find_secret_ref_path(item, &next) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                let next = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                if let Some(found) = find_secret_ref_path(item, &next) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Refuse any `file:` or `env:` string anywhere inside `value` for scoped callers
+/// or non-`default` tenants without attempting to read or resolve the reference.
+pub(crate) fn validate_no_secret_refs(
+    value: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> Result<(), String> {
+    if secret_refs_allowed_for_tenant(caller_tenant, tenant) {
+        return Ok(());
+    }
+    if let Some(field) = find_secret_ref_path(value, "") {
+        return Err(format!(
+            "field `{field}` must not use a secret reference for this tenant"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse any `file:` or `env:` string inside a raw serialized config string for a
+/// non-`default` tenant without attempting to read or resolve the reference.
+pub(crate) fn validate_raw_config_no_secret_refs(
+    raw: &str,
+    tenant: &str,
+    field_prefix: &str,
+) -> Result<(), String> {
+    if secret_refs_allowed_for_tenant(None, tenant) {
+        return Ok(());
+    }
+    if broker_config::secrets::is_secret_ref(raw.trim()) {
+        return Err(format!(
+            "field `{field_prefix}` must not use a secret reference for this tenant"
+        ));
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+        if let Some(field) = find_secret_ref_path(&parsed, field_prefix) {
+            return Err(format!(
+                "field `{field}` must not use a secret reference for this tenant"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Determine the [`broker_connectors::TlsSourcePolicy`] for a connector request.
 ///
 /// Mode A / non-admin tenants (any scoped caller tenant or non-default tenant)

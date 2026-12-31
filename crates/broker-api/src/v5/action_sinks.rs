@@ -1674,6 +1674,13 @@ pub(crate) fn build_action_sink_with_dir(
     data_dir: &std::path::Path,
     ssrf: &broker_config::SsrfConf,
 ) -> Result<Option<Arc<dyn broker_connectors::Sink>>, String> {
+    crate::v5::action_validation::validate_no_secret_refs(
+        &record.parameters,
+        None,
+        &record.tenant,
+    )?;
+    crate::v5::action_validation::validate_no_secret_refs(&record.params, None, &record.tenant)?;
+    crate::v5::action_validation::validate_no_secret_refs(connector_doc, None, &record.tenant)?;
     match canonical_action_kind(record.action_type.as_str()) {
         "pgsql" => build_pgsql_sink(record, connector_doc, opts).map(Some),
         "mysql" => build_mysql_sink(record, connector_doc).map(Some),
