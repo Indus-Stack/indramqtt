@@ -415,22 +415,6 @@ async fn apply_restore(
             let pending_live = guard
                 .finish_post_commit(state, &post_commit_candidate)
                 .await;
-            // Ensure the live rule engine cannot retain rules for any tenant
-            // pruned from the committed snapshot.
-            let live_ns: std::collections::HashSet<&str> = committed
-                .namespaces
-                .namespaces
-                .iter()
-                .map(|ns| ns.name.as_str())
-                .collect();
-            for rule in state.engine.list_rules() {
-                if !rule.tenant.is_empty()
-                    && rule.tenant != crate::v5::mt::default_tenant_id()
-                    && !live_ns.contains(rule.tenant.as_str())
-                {
-                    let _ = state.engine.remove_rule(&rule.id);
-                }
-            }
             state.sessions.quota().configure(
                 committed.quotas.default_max_connections,
                 committed.quotas.default_max_publish_rate,
@@ -3699,6 +3683,59 @@ mod tests {
                 .iter()
                 .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
             "live engine must stay free of old acme rules after recreating acme"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_preserves_new_tenant_and_allows_concurrent_rule_creation() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let base_snap = (*harness.state.config.snapshot()).clone();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": base_snap, "actor": "op", "summary": "pre-beta"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "seed pre-beta snapshot: {body}");
+        let v1_id = body["version"].as_u64().expect("version id");
+
+        // Create tenant `beta` after v1. Restoring v1 must preserve `beta`, and
+        // rules created in `beta` must stay intact in the live engine.
+        let (status, _) = harness
+            .post_auth("/api/v1/mt/ns/beta", json!({}), &token)
+            .await;
+        assert_eq!(status, 204);
+
+        let res = apply_restore(&harness.state, v1_id, "admin", true).await;
+        assert!(res.is_ok(), "restore should succeed: {res:?}");
+
+        assert!(
+            harness.state.namespaces.get("beta").is_some(),
+            "restore must preserve new tenant namespace beta"
+        );
+        harness
+            .state
+            .engine
+            .create_rule_in_tenant(
+                "beta".to_string(),
+                "beta-rule".to_string(),
+                broker_protocol::TopicFilter::new("beta/#").expect("valid filter"),
+                Some("SELECT * FROM \"beta/#\"".to_string()),
+                true,
+                Vec::new(),
+            )
+            .expect("create beta rule after restore");
+        assert!(
+            harness
+                .state
+                .engine
+                .list_rules()
+                .iter()
+                .any(|r| r.name == "beta-rule" && r.tenant == "beta"),
+            "beta rule must remain present in the live engine"
         );
     }
 }
