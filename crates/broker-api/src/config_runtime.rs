@@ -294,12 +294,36 @@ async fn apply_candidate(
     }
 }
 
+/// Remove entries from tenant-scoped configuration roots (`rules`,
+/// `connectors`, `actions`) whose owning tenant is neither `"default"` nor
+/// present in `snapshot.namespaces`.
+fn prune_deleted_tenant_entries(snapshot: &mut FullSnapshot) {
+    let live_namespaces: std::collections::HashSet<&str> = snapshot
+        .namespaces
+        .namespaces
+        .iter()
+        .map(|ns| ns.name.as_str())
+        .collect();
+    let keep = |tenant: &str| {
+        let trimmed = tenant.trim();
+        trimmed.is_empty() || trimmed == "default" || live_namespaces.contains(trimmed)
+    };
+    snapshot.rules.rules.retain(|entry| keep(&entry.tenant));
+    snapshot
+        .connectors
+        .connectors
+        .retain(|entry| keep(&entry.tenant));
+    snapshot.actions.actions.retain(|entry| keep(&entry.tenant));
+}
+
 /// Restore one recorded version end to end through the validate-whole
 /// path (validate, live apply, version, persist).
 ///
 /// Tenant/state-only roots (`mqtt_users`, `api_keys`, `namespaces`) are not
 /// recorded in `config-history.json` on mutation, so restore preserves their
-/// live values immediately before committing.
+/// live values immediately before committing, prunes rules/connectors/actions
+/// belonging to deleted tenants, and snapshots the current live configuration
+/// into history (`before restore of version N`) before applying the restore.
 async fn apply_restore(
     state: &ApiState,
     id: u64,
@@ -321,6 +345,7 @@ async fn apply_restore(
     candidate.mqtt_users = previous.mqtt_users.clone();
     candidate.api_keys = previous.api_keys.clone();
     candidate.namespaces = previous.namespaces.clone();
+    prune_deleted_tenant_entries(&mut candidate);
 
     if let Err(err) = state.config.validate_whole_snapshot(&candidate) {
         return Err(Box::new(bad_request(err.to_string())));
@@ -351,21 +376,33 @@ async fn apply_restore(
         };
 
     // Re-read the preserved roots from live state immediately before commit
-    // under `quota_tx_lock` so changes made during restore staging are kept.
+    // under `quota_tx_lock` so changes made during restore staging are kept,
+    // snapshot the full live config first so actions/sources/admin users made
+    // after the newest history version remain recoverable, and prune any
+    // rule/connector/action belonging to a deleted tenant.
     let commit_result = {
         let _quota_tx = state
             .quota_tx_lock
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let live = state.config.snapshot();
-        let mut to_commit = candidate.clone();
-        to_commit.mqtt_users = live.mqtt_users.clone();
-        to_commit.api_keys = live.api_keys.clone();
-        to_commit.namespaces = live.namespaces.clone();
-        state
-            .config
-            .commit_whole(to_commit.clone(), actor, &format!("restore version {id}"))
-            .map(|version| (version, to_commit))
+        if let Err(err) = state.config.commit_whole(
+            (*live).clone(),
+            actor,
+            &format!("before restore of version {id}"),
+        ) {
+            Err(err)
+        } else {
+            let mut to_commit = candidate.clone();
+            to_commit.mqtt_users = live.mqtt_users.clone();
+            to_commit.api_keys = live.api_keys.clone();
+            to_commit.namespaces = live.namespaces.clone();
+            prune_deleted_tenant_entries(&mut to_commit);
+            state
+                .config
+                .commit_whole(to_commit.clone(), actor, &format!("restore version {id}"))
+                .map(|version| (version, to_commit))
+        }
     };
 
     match commit_result {
@@ -3369,6 +3406,183 @@ mod tests {
             harness.state.sessions.quota().default_max_connections(),
             Some(42),
             "restore must reapply the restored quota defaults without restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_prunes_rules_connectors_and_actions_of_deleted_tenants() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, _) = harness
+            .post_auth("/api/v1/mt/ns/gone", json!({}), &token)
+            .await;
+        assert_eq!(status, 204);
+
+        let mut snap = (*harness.state.config.snapshot()).clone();
+        snap.rules.rules.push(broker_config::RuleEntry {
+            id: "gone-rule".to_string(),
+            name: "gone-rule".to_string(),
+            description: String::new(),
+            metadata: serde_json::json!({}),
+            enabled: true,
+            sql_query: Some("SELECT * FROM \"gone/#\"".to_string()),
+            tenant: "gone".to_string(),
+            topic_filter: "gone/#".to_string(),
+            actions: vec![],
+        });
+        snap.connectors
+            .connectors
+            .push(broker_config::ConnectorEntry {
+                id: "gone-conn".to_string(),
+                connector_type: "console".to_string(),
+                enable: true,
+                tenant: "gone".to_string(),
+                config: String::new(),
+            });
+        snap.actions.actions.push(broker_config::ActionEntry {
+            id: "gone-act".to_string(),
+            action_type: "console".to_string(),
+            enable: true,
+            tenant: "gone".to_string(),
+            config: String::new(),
+        });
+        snap.rules.rules.push(broker_config::RuleEntry {
+            id: "default-rule".to_string(),
+            name: "default-rule".to_string(),
+            description: String::new(),
+            metadata: serde_json::json!({}),
+            enabled: true,
+            sql_query: Some("SELECT * FROM \"keep/#\"".to_string()),
+            tenant: "default".to_string(),
+            topic_filter: "keep/#".to_string(),
+            actions: vec![],
+        });
+        let (status, body) = harness
+            .post_auth("/api/v1/config/reload", json!({"snapshot": snap}), &token)
+            .await;
+        assert_eq!(status, 200, "seed snapshot with tenant entries: {body}");
+        let seeded_version = body["version"].as_u64().expect("version id");
+
+        let (status, _) = harness
+            .send("DELETE", "/api/v1/mt/ns/gone", None, Some(&token))
+            .await;
+        assert_eq!(status, 204);
+
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{seeded_version}/restore"),
+                json!({"actor": "tester"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore after tenant delete: {body}");
+
+        let after = harness.state.config.snapshot();
+        assert!(
+            !after.rules.rules.iter().any(|r| r.id == "gone-rule"),
+            "deleted tenant rule must not be resurrected"
+        );
+        assert!(
+            !after
+                .connectors
+                .connectors
+                .iter()
+                .any(|c| c.id == "gone-conn"),
+            "deleted tenant connector must not be resurrected"
+        );
+        assert!(
+            !after.actions.actions.iter().any(|a| a.id == "gone-act"),
+            "deleted tenant action must not be resurrected"
+        );
+        assert!(
+            after.rules.rules.iter().any(|r| r.id == "default-rule"),
+            "default tenant rule must remain"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_snapshots_live_config_so_recent_action_is_recoverable() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let base_snap = (*harness.state.config.snapshot()).clone();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": base_snap, "actor": "op", "summary": "baseline"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "seed baseline: {body}");
+        let baseline_version = body["version"].as_u64().expect("baseline version");
+
+        // Create an action after the newest history version (actions do not
+        // push a history entry on mutation).
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/actions",
+                json!({
+                    "name": "recent-console-action",
+                    "type": "console",
+                    "connector": "recent-console-conn",
+                    "enable": true
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 201, "create recent action: {body}");
+
+        // Restore the baseline version (which drops the recent action).
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{baseline_version}/restore"),
+                json!({"actor": "op"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore baseline: {body}");
+        assert!(
+            !harness
+                .state
+                .config
+                .snapshot()
+                .actions
+                .actions
+                .iter()
+                .any(|a| a.id == "recent-console-action"),
+            "baseline restore drops the action created after baseline"
+        );
+
+        let expected_summary = format!("before restore of version {baseline_version}");
+        let backup_version = harness
+            .state
+            .config
+            .history_list()
+            .into_iter()
+            .find(|v| v.summary == expected_summary)
+            .expect("before-restore history snapshot must exist")
+            .id;
+
+        // Restore the automatic `before restore` snapshot: the action returns.
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{backup_version}/restore"),
+                json!({"actor": "op"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore backup snapshot: {body}");
+        assert!(
+            harness
+                .state
+                .config
+                .snapshot()
+                .actions
+                .actions
+                .iter()
+                .any(|a| a.id == "recent-console-action"),
+            "restoring before-restore snapshot must recover the recent action"
         );
     }
 }
