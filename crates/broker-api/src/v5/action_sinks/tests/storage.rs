@@ -65,7 +65,7 @@ async fn s3_action_builder_requires_the_bucket_and_key() {
 
 #[cfg(feature = "s3")]
 #[tokio::test]
-async fn cn12_s3_accepts_default_endpoint_connector_bucket_and_payload_content() {
+async fn cn12_s3_accepts_default_endpoint_and_payload_content_and_refuses_connector_bucket() {
     let rec = mv02d_record(
         "act-s3",
         "s3",
@@ -77,14 +77,22 @@ async fn cn12_s3_accepts_default_endpoint_connector_bucket_and_payload_content()
         }),
     );
     let doc = serde_json::json!({
+        "access_key_id": "ak",
+        "secret_access_key": "sk"
+    });
+    let sink = build_s3_object_sink(&rec, &doc, &ActionResourceOpts::default())
+        .expect("omitted endpoint defaults to aws s3 and ${payload} is accepted");
+    assert_eq!(sink.kind(), "s3");
+
+    let doc_with_bucket = serde_json::json!({
         "bucket": "connector-default-bucket",
         "access_key_id": "ak",
         "secret_access_key": "sk"
     });
-    let sink = build_s3_object_sink(&rec, &doc, &ActionResourceOpts::default()).expect(
-        "omitted endpoint defaults to aws s3 and connector bucket + ${payload} are accepted",
-    );
-    assert_eq!(sink.kind(), "s3");
+    let error = build_s3_object_sink(&rec, &doc_with_bucket, &ActionResourceOpts::default())
+        .err()
+        .expect("connector-level bucket must be refused");
+    assert!(error.contains("bucket"), "{error}");
 }
 
 #[cfg(feature = "azure_blob")]

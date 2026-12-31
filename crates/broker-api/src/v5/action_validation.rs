@@ -566,11 +566,35 @@ const EXCLUSIVE_SECRET_GROUPS: &[&[&str]] = &[
     &["shared_access_key", "key"],
 ];
 
+fn is_redacted_secret_ref_marker(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed
+        .strip_prefix("<redacted:")
+        .and_then(|r| r.strip_suffix('>'))
+        .is_some_and(|inner| broker_config::secrets::SecretRef::parse(inner).is_some())
+}
+
+fn is_echoed_mask_or_ref(incoming: &serde_json::Value, stored: &serde_json::Value) -> bool {
+    let Some(sent) = incoming.as_str() else {
+        return false;
+    };
+    if sent == broker_config::secrets::SECRET_MASK {
+        return true;
+    }
+    stored.as_str().is_some_and(|old| {
+        let old = old.trim();
+        broker_config::secrets::is_secret_ref(old)
+            && sent == broker_config::secrets::redact_value(old)
+    })
+}
+
 fn has_real_secret_value(val: &serde_json::Value) -> bool {
     match val {
         serde_json::Value::String(s) => {
             let trimmed = s.trim();
-            !trimmed.is_empty() && trimmed != broker_config::secrets::SECRET_MASK
+            !trimmed.is_empty()
+                && trimmed != broker_config::secrets::SECRET_MASK
+                && !is_redacted_secret_ref_marker(trimmed)
         }
         _ => false,
     }
@@ -654,15 +678,20 @@ fn preserve_omitted_secrets_inner(
                 };
                 if broker_config::secrets::is_secret_key(key) {
                     if key == "password" && src_has_username && !dst_has_username {
+                        if dst
+                            .get(key)
+                            .is_some_and(|v| is_echoed_mask_or_ref(v, stored_val))
+                        {
+                            dst.remove(key);
+                        }
                         continue;
                     }
                     if incoming_provides_group_member(root_incoming, key, current_container) {
-                        // Drop a masked echo of the retired credential so a
-                        // subsequent `restore_masked_secrets` cannot put OLD back.
+                        // Drop a masked or redacted-ref echo of the retired credential
+                        // so a subsequent `restore_masked_secrets` cannot put OLD back.
                         if dst
                             .get(key)
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|s| s == broker_config::secrets::SECRET_MASK)
+                            .is_some_and(|v| is_echoed_mask_or_ref(v, stored_val))
                         {
                             dst.remove(key);
                         }
@@ -672,8 +701,8 @@ fn preserve_omitted_secrets_inner(
                         serde_json::Value::String(s) if !s.trim().is_empty() => {
                             let preserve = match dst.get(key) {
                                 None => true,
-                                Some(serde_json::Value::String(incoming)) => {
-                                    incoming == broker_config::secrets::SECRET_MASK
+                                Some(incoming) if is_echoed_mask_or_ref(incoming, stored_val) => {
+                                    true
                                 }
                                 Some(serde_json::Value::Null) => false,
                                 _ => false,
@@ -1022,5 +1051,75 @@ KEY
             masked_old_with_new_sas["sas_token"],
             "sv=2024-01-01&sig=new-sas"
         );
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_retires_and_retains_redacted_secret_references() {
+        let env_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": "env:OLD_BLOB_KEY",
+            "container": "data"
+        });
+        let mut env_switch_to_sas = broker_config::secrets::masked_secrets(&env_stored);
+        assert_eq!(
+            env_switch_to_sas["account_key"],
+            "<redacted:env:OLD_BLOB_KEY>"
+        );
+        env_switch_to_sas["sas_token"] = json!("sv=2024-01-01&sig=new-sas");
+        preserve_omitted_secrets(&mut env_switch_to_sas, &env_stored);
+        broker_config::secrets::restore_masked_secrets(&mut env_switch_to_sas, &env_stored);
+        assert!(
+            env_switch_to_sas.get("account_key").is_none(),
+            "echoed env redacted ref alongside new sas_token must be retired"
+        );
+        assert_eq!(env_switch_to_sas["sas_token"], "sv=2024-01-01&sig=new-sas");
+
+        let file_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": "file:/run/secrets/old_blob_key",
+            "container": "data"
+        });
+        let mut file_switch_to_token = broker_config::secrets::masked_secrets(&file_stored);
+        assert_eq!(
+            file_switch_to_token["account_key"],
+            "<redacted:file:/run/secrets/old_blob_key>"
+        );
+        file_switch_to_token["token"] = json!("new-bearer-token");
+        preserve_omitted_secrets(&mut file_switch_to_token, &file_stored);
+        broker_config::secrets::restore_masked_secrets(&mut file_switch_to_token, &file_stored);
+        assert!(
+            file_switch_to_token.get("account_key").is_none(),
+            "echoed file redacted ref alongside new token must be retired"
+        );
+        assert_eq!(file_switch_to_token["token"], "new-bearer-token");
+
+        let mut env_switch_to_env_sas = broker_config::secrets::masked_secrets(&env_stored);
+        env_switch_to_env_sas["sas_token"] = json!("env:NEW_SAS_TOKEN");
+        preserve_omitted_secrets(&mut env_switch_to_env_sas, &env_stored);
+        broker_config::secrets::restore_masked_secrets(&mut env_switch_to_env_sas, &env_stored);
+        assert!(
+            env_switch_to_env_sas.get("account_key").is_none(),
+            "echoed env redacted ref alongside new env: sas_token must be retired"
+        );
+        assert_eq!(env_switch_to_env_sas["sas_token"], "env:NEW_SAS_TOKEN");
+
+        let mut env_ordinary_edit = broker_config::secrets::masked_secrets(&env_stored);
+        env_ordinary_edit["container"] = json!("data-2");
+        preserve_omitted_secrets(&mut env_ordinary_edit, &env_stored);
+        broker_config::secrets::restore_masked_secrets(&mut env_ordinary_edit, &env_stored);
+        assert_eq!(env_ordinary_edit["account_key"], "env:OLD_BLOB_KEY");
+        assert_eq!(env_ordinary_edit["container"], "data-2");
+
+        let mut file_ordinary_edit = broker_config::secrets::masked_secrets(&file_stored);
+        file_ordinary_edit["container"] = json!("data-2");
+        preserve_omitted_secrets(&mut file_ordinary_edit, &file_stored);
+        broker_config::secrets::restore_masked_secrets(&mut file_ordinary_edit, &file_stored);
+        assert_eq!(
+            file_ordinary_edit["account_key"],
+            "file:/run/secrets/old_blob_key"
+        );
+        assert_eq!(file_ordinary_edit["container"], "data-2");
     }
 }
