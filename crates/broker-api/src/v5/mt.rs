@@ -884,6 +884,7 @@ pub fn apply_stored_retained_caps(
 /// The entry goes last, so a failed step can be repeated with the same
 /// delete call.
 async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
+    let sink_guard = state.action_sink_locks.lock_tenant(tenant).await;
     for rule in state.engine.list_rules() {
         if rule.tenant == tenant {
             state.engine.remove_rule(&rule.id).map_err(|error| {
@@ -894,7 +895,6 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
             })?;
         }
     }
-    let sink_guard = state.action_sink_locks.lock_tenant(tenant).await;
     let mut actions_changed = false;
     for action in state.actions.snapshot() {
         if action.tenant == tenant {

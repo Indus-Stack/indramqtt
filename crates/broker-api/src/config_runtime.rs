@@ -294,12 +294,36 @@ async fn apply_candidate(
     }
 }
 
+/// Remove entries from tenant-scoped configuration roots (`rules`,
+/// `connectors`, `actions`) whose owning tenant is neither `"default"` nor
+/// present in `snapshot.namespaces`.
+fn prune_deleted_tenant_entries(snapshot: &mut FullSnapshot) {
+    let live_namespaces: std::collections::HashSet<&str> = snapshot
+        .namespaces
+        .namespaces
+        .iter()
+        .map(|ns| ns.name.as_str())
+        .collect();
+    let keep = |tenant: &str| {
+        let trimmed = tenant.trim();
+        trimmed.is_empty() || trimmed == "default" || live_namespaces.contains(trimmed)
+    };
+    snapshot.rules.rules.retain(|entry| keep(&entry.tenant));
+    snapshot
+        .connectors
+        .connectors
+        .retain(|entry| keep(&entry.tenant));
+    snapshot.actions.actions.retain(|entry| keep(&entry.tenant));
+}
+
 /// Restore one recorded version end to end through the validate-whole
 /// path (validate, live apply, version, persist).
 ///
 /// Tenant/state-only roots (`mqtt_users`, `api_keys`, `namespaces`) are not
 /// recorded in `config-history.json` on mutation, so restore preserves their
-/// live values immediately before committing.
+/// live values immediately before committing, prunes rules/connectors/actions
+/// belonging to deleted tenants, and snapshots the current live configuration
+/// into history (`before restore of version N`) before applying the restore.
 async fn apply_restore(
     state: &ApiState,
     id: u64,
@@ -314,6 +338,7 @@ async fn apply_restore(
             ))))
         }
     };
+    let _sink_guard = state.action_sink_locks.write_global().await;
     let previous = state.config.snapshot();
     let mut candidate = version.snapshot.clone();
     // Preserve live tenant/state-only roots so restoring an operator snapshot
@@ -321,6 +346,7 @@ async fn apply_restore(
     candidate.mqtt_users = previous.mqtt_users.clone();
     candidate.api_keys = previous.api_keys.clone();
     candidate.namespaces = previous.namespaces.clone();
+    prune_deleted_tenant_entries(&mut candidate);
 
     if let Err(err) = state.config.validate_whole_snapshot(&candidate) {
         return Err(Box::new(bad_request(err.to_string())));
@@ -340,7 +366,6 @@ async fn apply_restore(
     }
     let diff = state.config.diff(&previous, &candidate);
     let history_len_before = state.config.history_list().len();
-    let _sink_guard = state.action_sink_locks.write_global().await;
     let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
             Ok(guard) => guard,
@@ -351,21 +376,33 @@ async fn apply_restore(
         };
 
     // Re-read the preserved roots from live state immediately before commit
-    // under `quota_tx_lock` so changes made during restore staging are kept.
+    // under `quota_tx_lock` so changes made during restore staging are kept,
+    // snapshot the full live config first so actions/sources/admin users made
+    // after the newest history version remain recoverable, and prune any
+    // rule/connector/action belonging to a deleted tenant.
     let commit_result = {
         let _quota_tx = state
             .quota_tx_lock
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let live = state.config.snapshot();
-        let mut to_commit = candidate.clone();
-        to_commit.mqtt_users = live.mqtt_users.clone();
-        to_commit.api_keys = live.api_keys.clone();
-        to_commit.namespaces = live.namespaces.clone();
-        state
-            .config
-            .commit_whole(to_commit.clone(), actor, &format!("restore version {id}"))
-            .map(|version| (version, to_commit))
+        if let Err(err) = state.config.commit_whole(
+            (*live).clone(),
+            actor,
+            &format!("before restore of version {id}"),
+        ) {
+            Err(err)
+        } else {
+            let mut to_commit = candidate.clone();
+            to_commit.mqtt_users = live.mqtt_users.clone();
+            to_commit.api_keys = live.api_keys.clone();
+            to_commit.namespaces = live.namespaces.clone();
+            prune_deleted_tenant_entries(&mut to_commit);
+            state
+                .config
+                .commit_whole(to_commit.clone(), actor, &format!("restore version {id}"))
+                .map(|version| (version, to_commit))
+        }
     };
 
     match commit_result {
@@ -3369,6 +3406,336 @@ mod tests {
             harness.state.sessions.quota().default_max_connections(),
             Some(42),
             "restore must reapply the restored quota defaults without restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_prunes_rules_connectors_and_actions_of_deleted_tenants() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, _) = harness
+            .post_auth("/api/v1/mt/ns/gone", json!({}), &token)
+            .await;
+        assert_eq!(status, 204);
+
+        let mut snap = (*harness.state.config.snapshot()).clone();
+        snap.rules.rules.push(broker_config::RuleEntry {
+            id: "gone-rule".to_string(),
+            name: "gone-rule".to_string(),
+            description: String::new(),
+            metadata: serde_json::json!({}),
+            enabled: true,
+            sql_query: Some("SELECT * FROM \"gone/#\"".to_string()),
+            tenant: "gone".to_string(),
+            topic_filter: "gone/#".to_string(),
+            actions: vec![],
+        });
+        snap.connectors
+            .connectors
+            .push(broker_config::ConnectorEntry {
+                id: "gone-conn".to_string(),
+                connector_type: "console".to_string(),
+                enable: true,
+                tenant: "gone".to_string(),
+                config: String::new(),
+            });
+        snap.actions.actions.push(broker_config::ActionEntry {
+            id: "gone-act".to_string(),
+            action_type: "console".to_string(),
+            enable: true,
+            tenant: "gone".to_string(),
+            config: String::new(),
+        });
+        snap.rules.rules.push(broker_config::RuleEntry {
+            id: "default-rule".to_string(),
+            name: "default-rule".to_string(),
+            description: String::new(),
+            metadata: serde_json::json!({}),
+            enabled: true,
+            sql_query: Some("SELECT * FROM \"keep/#\"".to_string()),
+            tenant: "default".to_string(),
+            topic_filter: "keep/#".to_string(),
+            actions: vec![],
+        });
+        let (status, body) = harness
+            .post_auth("/api/v1/config/reload", json!({"snapshot": snap}), &token)
+            .await;
+        assert_eq!(status, 200, "seed snapshot with tenant entries: {body}");
+        let seeded_version = body["version"].as_u64().expect("version id");
+
+        let (status, _) = harness
+            .send("DELETE", "/api/v1/mt/ns/gone", None, Some(&token))
+            .await;
+        assert_eq!(status, 204);
+
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{seeded_version}/restore"),
+                json!({"actor": "tester"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore after tenant delete: {body}");
+
+        let after = harness.state.config.snapshot();
+        assert!(
+            !after.rules.rules.iter().any(|r| r.id == "gone-rule"),
+            "deleted tenant rule must not be resurrected"
+        );
+        assert!(
+            !after
+                .connectors
+                .connectors
+                .iter()
+                .any(|c| c.id == "gone-conn"),
+            "deleted tenant connector must not be resurrected"
+        );
+        assert!(
+            !after.actions.actions.iter().any(|a| a.id == "gone-act"),
+            "deleted tenant action must not be resurrected"
+        );
+        assert!(
+            after.rules.rules.iter().any(|r| r.id == "default-rule"),
+            "default tenant rule must remain"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_snapshots_live_config_so_recent_action_is_recoverable() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let base_snap = (*harness.state.config.snapshot()).clone();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": base_snap, "actor": "op", "summary": "baseline"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "seed baseline: {body}");
+        let baseline_version = body["version"].as_u64().expect("baseline version");
+
+        // Create an action after the newest history version (actions do not
+        // push a history entry on mutation).
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/actions",
+                json!({
+                    "name": "recent-console-action",
+                    "type": "console",
+                    "connector": "recent-console-conn",
+                    "enable": true
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 201, "create recent action: {body}");
+
+        // Restore the baseline version (which drops the recent action).
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{baseline_version}/restore"),
+                json!({"actor": "op"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore baseline: {body}");
+        assert!(
+            !harness
+                .state
+                .config
+                .snapshot()
+                .actions
+                .actions
+                .iter()
+                .any(|a| a.id == "recent-console-action"),
+            "baseline restore drops the action created after baseline"
+        );
+
+        let expected_summary = format!("before restore of version {baseline_version}");
+        let backup_version = harness
+            .state
+            .config
+            .history_list()
+            .into_iter()
+            .find(|v| v.summary == expected_summary)
+            .expect("before-restore history snapshot must exist")
+            .id;
+
+        // Restore the automatic `before restore` snapshot: the action returns.
+        let (status, body) = harness
+            .post_auth(
+                &format!("/api/v1/config/history/{backup_version}/restore"),
+                json!({"actor": "op"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "restore backup snapshot: {body}");
+        assert!(
+            harness
+                .state
+                .config
+                .snapshot()
+                .actions
+                .actions
+                .iter()
+                .any(|a| a.id == "recent-console-action"),
+            "restoring before-restore snapshot must recover the recent action"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_blocked_on_tenant_delete_prunes_both_registry_and_engine() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, _) = harness
+            .post_auth("/api/v1/mt/ns/acme", json!({}), &token)
+            .await;
+        assert_eq!(status, 204);
+
+        let mut snap = (*harness.state.config.snapshot()).clone();
+        snap.rules.rules.push(broker_config::RuleEntry {
+            id: "acme-rule".to_string(),
+            name: "acme-rule".to_string(),
+            description: String::new(),
+            metadata: serde_json::json!({}),
+            enabled: true,
+            sql_query: Some("SELECT * FROM \"acme/#\"".to_string()),
+            tenant: "acme".to_string(),
+            topic_filter: "acme/#".to_string(),
+            actions: vec![],
+        });
+        let (status, body) = harness
+            .post_auth("/api/v1/config/reload", json!({"snapshot": snap}), &token)
+            .await;
+        assert_eq!(status, 200, "seed snapshot with acme rule: {body}");
+        let v1_id = body["version"].as_u64().expect("version id");
+
+        // Hold the tenant sink guard to simulate an in-flight delete of `acme`
+        // while the namespace still exists in the registry.
+        let tenant_guard = harness.state.action_sink_locks.lock_tenant("acme").await;
+
+        let state_clone = harness.state.clone();
+        let restore_task =
+            tokio::spawn(async move { apply_restore(&state_clone, v1_id, "admin", true).await });
+
+        // Give restore time to block on `write_global()`.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // Complete the tenant rule and namespace removal under the guard.
+        let _ = harness.state.engine.remove_rule("acme-rule");
+        assert!(harness
+            .state
+            .namespaces
+            .remove("acme")
+            .expect("remove acme"));
+        drop(tenant_guard);
+
+        let res = restore_task.await.expect("restore task joined");
+        assert!(res.is_ok(), "restore should succeed: {res:?}");
+
+        assert!(
+            !harness
+                .state
+                .config
+                .snapshot()
+                .rules
+                .rules
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "registry must not contain deleted tenant rules after restore"
+        );
+        assert!(
+            !harness
+                .state
+                .engine
+                .list_rules()
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "live engine must not contain deleted tenant rules after restore"
+        );
+
+        // Recreating the tenant must not resurrect historical rules.
+        harness
+            .state
+            .namespaces
+            .create("acme")
+            .expect("recreate acme");
+        assert!(
+            !harness
+                .state
+                .config
+                .snapshot()
+                .rules
+                .rules
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "registry must stay free of old acme rules after recreating acme"
+        );
+        assert!(
+            !harness
+                .state
+                .engine
+                .list_rules()
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "live engine must stay free of old acme rules after recreating acme"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_preserves_new_tenant_and_allows_concurrent_rule_creation() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let base_snap = (*harness.state.config.snapshot()).clone();
+        let (status, body) = harness
+            .post_auth(
+                "/api/v1/config/reload",
+                json!({"snapshot": base_snap, "actor": "op", "summary": "pre-beta"}),
+                &token,
+            )
+            .await;
+        assert_eq!(status, 200, "seed pre-beta snapshot: {body}");
+        let v1_id = body["version"].as_u64().expect("version id");
+
+        // Create tenant `beta` after v1. Restoring v1 must preserve `beta`, and
+        // rules created in `beta` must stay intact in the live engine.
+        let (status, _) = harness
+            .post_auth("/api/v1/mt/ns/beta", json!({}), &token)
+            .await;
+        assert_eq!(status, 204);
+
+        let res = apply_restore(&harness.state, v1_id, "admin", true).await;
+        assert!(res.is_ok(), "restore should succeed: {res:?}");
+
+        assert!(
+            harness.state.namespaces.get("beta").is_some(),
+            "restore must preserve new tenant namespace beta"
+        );
+        harness
+            .state
+            .engine
+            .create_rule_in_tenant(
+                "beta".to_string(),
+                "beta-rule".to_string(),
+                broker_protocol::TopicFilter::new("beta/#").expect("valid filter"),
+                Some("SELECT * FROM \"beta/#\"".to_string()),
+                true,
+                Vec::new(),
+            )
+            .expect("create beta rule after restore");
+        assert!(
+            harness
+                .state
+                .engine
+                .list_rules()
+                .iter()
+                .any(|r| r.name == "beta-rule" && r.tenant == "beta"),
+            "beta rule must remain present in the live engine"
         );
     }
 }
