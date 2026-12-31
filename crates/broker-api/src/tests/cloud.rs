@@ -285,21 +285,8 @@ fn mv03b_publish_response(count: usize) -> Vec<u8> {
 ))]
 #[cfg(test)]
 async fn mv03b_wait_failed(server: &TestServer, token: &str, action: &str) -> u64 {
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
-            .await;
-        assert_eq!(status, 200);
-        let m = &metrics["metrics"];
-        let count = m["failed"].as_u64().unwrap_or(0)
-            + m["queuing"].as_u64().unwrap_or(0)
-            + m["retried"].as_u64().unwrap_or(0);
-        if count >= 1 {
-            return count;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    0
+    mv03a_wait_queued(server, token, action, 1).await;
+    1
 }
 
 #[cfg(feature = "kinesis")]
@@ -437,7 +424,7 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     // next forward dials the restarted fake instead of failing fast.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     mv02b_publish(&server, &token, "mv03b/k", "{\"v\":5}").await;
-    mv02b_wait_success(&server, &token, "mv03b-kinesis-act", 4).await;
+    mv03a_wait_recovered(&server, &token, "mv03b-kinesis-act", 5).await;
     let got = fake.wait_for(1).await;
     let body = Mv02bFake::body_text(&got[0]);
     let doc: serde_json::Value = serde_json::from_str(&body).expect("kinesis body is JSON");
@@ -567,7 +554,7 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     // next forward dials the restarted fake instead of failing fast.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     mv02b_publish(&server, &token, "mv03b/g", "{\"v\":4}").await;
-    mv02b_wait_success(&server, &token, "mv03b-gcp-act", 3).await;
+    mv03a_wait_recovered(&server, &token, "mv03b-gcp-act", 4).await;
     // The restored event travels first, then the new event.
     let got = fake.wait_for(2).await;
     assert_eq!(
@@ -697,7 +684,7 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     // next forward dials the restarted fake instead of failing fast.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     mv02b_publish(&server, &token, "mv03b/e", "{\"v\":24}").await;
-    mv02b_wait_success(&server, &token, "mv03b-azeh-act", 3).await;
+    mv03a_wait_recovered(&server, &token, "mv03b-azeh-act", 4).await;
     let got = fake.wait_for(1).await;
     let wire: serde_json::Value =
         serde_json::from_str(&Mv02bFake::body_text(&got[0])).expect("eventhubs body is JSON");

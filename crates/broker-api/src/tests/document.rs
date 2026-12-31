@@ -153,31 +153,21 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     let down_port = fake.port;
     drop(fake);
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":4}").await;
-    let mut observed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02c-es-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        let m = &metrics["metrics"];
-        observed = m["failed"].as_u64().unwrap_or(0)
-            + m["queuing"].as_u64().unwrap_or(0)
-            + m["retried"].as_u64().unwrap_or(0);
-        if observed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(
-        observed >= 1,
-        "expected dead elasticsearch forward failed or queued"
-    );
+    mv03a_wait_queued(&server, &token, "mv02c-es-act", 1).await;
     // The server returns on the same port: delivery resumes.
     let fake = Mv02bFake::start_on(down_port, 200, "{}").await;
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":5}").await;
-    let got = fake.wait_for(1).await;
-    assert_eq!(got.len(), 1);
-    mv02b_wait_success(&server, &token, "mv02c-es-act", 5).await;
+    mv03a_wait_recovered(&server, &token, "mv02c-es-act", 5).await;
+    let got = fake.wait_for(2).await;
+    let combined = got
+        .iter()
+        .map(Mv02bFake::body_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("\"v\":4") && combined.contains("\"v\":5"),
+        "expected both queued and new elasticsearch rows: {combined}"
+    );
     drop(server);
     drop(registry);
     std::fs::remove_dir_all(&dir).ok();

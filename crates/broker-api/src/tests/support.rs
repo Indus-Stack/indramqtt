@@ -1517,7 +1517,8 @@ pub(crate) async fn mv03a_wait_failed(server: &TestServer, token: &str, action: 
 }
 
 /// Poll one action's metrics until a retryable failure is queued in the outage
-/// buffer (`queuing >= want`, `failed == 0`, and `success + failed + dropped + queuing == matched`).
+/// buffer and at least one retry attempt has run (`queuing == want`,
+/// `failed == 0`, `retried >= 1`, and `success + failed + dropped + queuing == matched`).
 #[cfg(test)]
 pub(crate) async fn mv03a_wait_queued(server: &TestServer, token: &str, action: &str, want: u64) {
     for _ in 0..400 {
@@ -1527,7 +1528,8 @@ pub(crate) async fn mv03a_wait_queued(server: &TestServer, token: &str, action: 
         assert_eq!(status, 200);
         let m = &metrics["metrics"];
         let queuing = m["queuing"].as_u64().unwrap_or(0);
-        if queuing >= want {
+        let retried = m["retried"].as_u64().unwrap_or(0);
+        if queuing == want && retried >= 1 {
             let success = m["success"].as_u64().unwrap_or(0);
             let failed = m["failed"].as_u64().unwrap_or(0);
             let dropped = m["dropped"].as_u64().unwrap_or(0);
@@ -1545,7 +1547,37 @@ pub(crate) async fn mv03a_wait_queued(server: &TestServer, token: &str, action: 
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    panic!("action {action} never reached queuing >= {want}");
+    panic!("action {action} never reached queuing == {want} with retried >= 1");
+}
+
+/// Poll one action's metrics until all published rows (including replayed
+/// outage-buffer entries) have been delivered (`success == want_success`,
+/// `queuing == 0`, `failed == 0`).
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) async fn mv03a_wait_recovered(
+    server: &TestServer,
+    token: &str,
+    action: &str,
+    want_success: u64,
+) {
+    for _ in 0..400 {
+        let (status, metrics) = server
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
+            .await;
+        assert_eq!(status, 200);
+        let m = &metrics["metrics"];
+        let success = m["success"].as_u64().unwrap_or(0);
+        let queuing = m["queuing"].as_u64().unwrap_or(0);
+        let failed = m["failed"].as_u64().unwrap_or(0);
+        if success == want_success && queuing == 0 && failed == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "action {action} never recovered to success == {want_success}, queuing == 0, failed == 0"
+    );
 }
 
 /// The `Authorization: Basic` value for an API key.
