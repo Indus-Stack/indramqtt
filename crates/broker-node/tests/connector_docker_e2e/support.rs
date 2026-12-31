@@ -52,7 +52,12 @@ impl DockerGuard {
 
     /// Starts a pinned Docker container with explicit command arguments placed
     /// after `image` (so Docker does not treat the command as the image name).
-    pub fn start_with_cmd(name: &str, image: &str, docker_args: &[&str], cmd_args: &[&str]) -> Self {
+    pub fn start_with_cmd(
+        name: &str,
+        image: &str,
+        docker_args: &[&str],
+        cmd_args: &[&str],
+    ) -> Self {
         assert!(
             !image.ends_with(":latest"),
             "pinned image tag required, got {image}"
@@ -337,6 +342,63 @@ fn encode_remaining_len(out: &mut Vec<u8>, mut len: usize) {
 /// Returns an unreachable local port for probe failure tests without pre-binding port 0.
 pub async fn closed_port() -> u16 {
     1
+}
+
+/// Queries the broker for an action's status/reason and metrics for timeout diagnostics.
+pub async fn action_diagnostics(
+    client: &reqwest::Client,
+    api_port: u16,
+    action_id: &str,
+) -> String {
+    let encoded_id = action_id.replace('/', "%2F");
+    let (st, action) = api_request(
+        client,
+        api_port,
+        reqwest::Method::GET,
+        &format!("/api/v1/actions/{encoded_id}"),
+        None,
+    )
+    .await;
+    let status = action.get("status").cloned().unwrap_or(Value::Null);
+    let reason = action.get("status_reason").cloned().unwrap_or(Value::Null);
+    let (mst, metrics) = api_request(
+        client,
+        api_port,
+        reqwest::Method::GET,
+        &format!("/api/v1/actions/{encoded_id}/metrics"),
+        None,
+    )
+    .await;
+    format!(
+        "action_http={st} status={status} status_reason={reason} metrics_http={mst} metrics={metrics}"
+    )
+}
+
+/// Polls `check` until it returns `(true, _)` or `timeout` elapses, printing
+/// the last observed count/state, action status/reason, and action metrics on timeout.
+pub async fn wait_until_action<F, Fut>(
+    desc: &str,
+    timeout: Duration,
+    client: &reqwest::Client,
+    api_port: u16,
+    action_id: &str,
+    mut check: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = (bool, String)>,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        let (done, detail) = check().await;
+        if done {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let diag = action_diagnostics(client, api_port, action_id).await;
+            panic!("timed out waiting for {desc}; last_state={detail}; {diag}");
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// Polls `check` until it returns `true` or `timeout` elapses.

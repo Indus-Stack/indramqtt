@@ -7,12 +7,12 @@ use ring::{digest, hmac};
 use serde_json::json;
 
 use crate::support::{
-    create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
-    start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    action_diagnostics, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
+    probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
+    wait_until, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
-const IMAGE: &str = "minio/minio:RELEASE.2024-11-07T00-52-20Z";
+const IMAGE: &str = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z";
 const ACCESS_KEY: &str = "indraadmin";
 const SECRET_KEY: &str = "indrapass";
 const REGION: &str = "us-east-1";
@@ -239,11 +239,13 @@ async fn cn12_s3_minio_docker_e2e() {
         if found.len() >= MESSAGE_COUNT {
             break found;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for 20 s3 objects in minio (got {})",
-            found.len()
-        );
+        if tokio::time::Instant::now() >= deadline {
+            let diag = action_diagnostics(&api, broker.api_port(), &action_id).await;
+            panic!(
+                "timed out waiting for 20 s3 objects in minio (got {}); {diag}",
+                found.len()
+            );
+        }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
 

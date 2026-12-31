@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::support::{
     create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
     start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    wait_until_action, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "clickhouse/clickhouse-server:24.8-alpine";
@@ -148,22 +148,31 @@ async fn cn07_clickhouse_docker_e2e() {
     let messages = telemetry_messages("e2e/cn07");
     mqtt_publish_qos1_batch(broker.mqtt_port(), "cn07-pub", &messages).await;
 
-    wait_until("20 clickhouse rows", DELIVERY_TIMEOUT, || async {
-        let Ok(resp) = http
-            .post(format!("{base_url}/"))
-            .basic_auth("default", Some("indrapass"))
-            .query(&[("database", "telemetry")])
-            .body("SELECT count() FROM telemetry FORMAT TabSeparated")
-            .send()
-            .await
-        else {
-            return false;
-        };
-        let text = resp.text().await.unwrap_or_default();
-        text.trim()
-            .parse::<usize>()
-            .is_ok_and(|c| c >= MESSAGE_COUNT)
-    })
+    wait_until_action(
+        "20 clickhouse rows",
+        DELIVERY_TIMEOUT,
+        &api,
+        broker.api_port(),
+        &action_id,
+        || async {
+            let Ok(resp) = http
+                .post(format!("{base_url}/"))
+                .basic_auth("default", Some("indrapass"))
+                .query(&[("database", "telemetry")])
+                .body("SELECT count() FROM telemetry FORMAT TabSeparated")
+                .send()
+                .await
+            else {
+                return (false, "query_error".to_string());
+            };
+            let text = resp.text().await.unwrap_or_default();
+            let count = text.trim().parse::<usize>().ok();
+            (
+                count.is_some_and(|c| c >= MESSAGE_COUNT),
+                format!("rows={}", text.trim()),
+            )
+        },
+    )
     .await;
 
     let raw = exec_sql("SELECT clientid, temp, note FROM telemetry FORMAT JSON").await;

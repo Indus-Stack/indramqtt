@@ -4,9 +4,9 @@ use mysql_async::prelude::Queryable;
 use serde_json::json;
 
 use crate::support::{
-    create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
-    start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    action_diagnostics, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
+    probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
+    wait_until, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "mysql:8.4";
@@ -130,10 +130,10 @@ async fn cn04_mysql_docker_e2e() {
         if count.is_some_and(|c| c >= MESSAGE_COUNT as u64) {
             break;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for 20 mysql rows"
-        );
+        if tokio::time::Instant::now() >= deadline {
+            let diag = action_diagnostics(&api, broker.api_port(), &action_id).await;
+            panic!("timed out waiting for 20 mysql rows; rows={count:?}; {diag}");
+        }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 

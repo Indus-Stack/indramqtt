@@ -10224,7 +10224,7 @@ fn probe_string(body: &serde_json::Value, keys: &[&str]) -> Option<String> {
 fn probe_kind_needs_document_handshake(kind: &str) -> bool {
     matches!(
         crate::v5::action_sinks::canonical_action_kind(kind),
-        "mongodb" | "couchbase" | "rabbitmq"
+        "mongodb" | "couchbase"
     )
 }
 
@@ -10345,24 +10345,52 @@ async fn probe_couchbase_handshake(body: &serde_json::Value, target: &str) -> Re
     }
 }
 
-/// RabbitMQ probe: open an authenticated AMQP 0-9-1 connection (checking
-/// username, password, and virtual host) within `timeout`, then close it.
-pub(crate) async fn probe_rabbitmq_handshake(
+/// RabbitMQ probe: build the endpoint once (matching sink precedence:
+/// `servers` then `server`), resolve and SSRF-check that exact host/port
+/// once, then connect `lapin` directly to the validated literal IP address
+/// within `timeout`.
+pub(crate) async fn probe_rabbitmq_endpoint_ssrf(
     body: &serde_json::Value,
-    target: &str,
+    ssrf: &broker_config::SsrfConf,
     timeout: std::time::Duration,
 ) -> Result<(), String> {
     #[cfg(feature = "rabbitmq")]
     {
         let endpoint =
             crate::v5::action_sinks::rabbitmq_endpoint_from_doc(body, "probe", "rabbitmq probe")?;
-        broker_connectors::rabbitmq::probe_amqp_endpoint(&endpoint, timeout)
+        let (host, port) = broker_connectors::rabbitmq::parse_endpoint_host_port(&endpoint)
+            .map_err(|error| format!("rabbitmq probe failed: {error}"))?;
+        let host_port = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&host_port, ssrf)?;
+        let resolved: Vec<std::net::SocketAddr> =
+            tokio::time::timeout(timeout, tokio::net::lookup_host((host.as_str(), port)))
+                .await
+                .map_err(|_| format!("rabbitmq probe dns lookup for {host_port} timed out"))?
+                .map_err(|err| format!("rabbitmq probe dns lookup for {host_port} failed: {err}"))?
+                .collect();
+        let addr = resolved
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("rabbitmq probe host {host_port} did not resolve"))?;
+        let ip_target = match addr.ip() {
+            std::net::IpAddr::V4(v4) => format!("{v4}:{port}"),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&ip_target, ssrf)?;
+        let pinned_endpoint =
+            broker_connectors::rabbitmq::rewrite_endpoint_ip(&endpoint, addr.ip())
+                .map_err(|error| format!("rabbitmq probe failed: {error}"))?;
+        broker_connectors::rabbitmq::probe_amqp_endpoint(&pinned_endpoint, timeout)
             .await
-            .map_err(|error| format!("rabbitmq handshake to {target} failed: {error}"))
+            .map_err(|error| format!("rabbitmq handshake to {host_port} failed: {error}"))
     }
     #[cfg(not(feature = "rabbitmq"))]
     {
-        let _ = (body, target, timeout);
+        let _ = (body, ssrf, timeout);
         Err("rabbitmq feature is disabled in this build".to_string())
     }
 }
@@ -10375,7 +10403,6 @@ async fn probe_document_handshake(
     match crate::v5::action_sinks::canonical_action_kind(kind) {
         "mongodb" => probe_mongodb_handshake(body, target).await,
         "couchbase" => probe_couchbase_handshake(body, target).await,
-        "rabbitmq" => probe_rabbitmq_handshake(body, target, CONNECTOR_PROBE_TIMEOUT).await,
         _ => Ok(()),
     }
 }
@@ -10676,6 +10703,13 @@ pub async fn probe_connector(
     // reachable. Kinds without a network target count as reachable once
     // the kind itself validated. No store write, no runtime registration,
     // no background task survives the return.
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "rabbitmq" {
+        let ssrf = state.rule_engine_config.get().ssrf;
+        return match probe_rabbitmq_endpoint_ssrf(&body, &ssrf, CONNECTOR_PROBE_TIMEOUT).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(error) => probe_failed(error),
+        };
+    }
     let target = extract_target_host_port(&body).or_else(|| {
         if probe_kind_needs_target(&kind) {
             probe_string(
@@ -10897,6 +10931,13 @@ pub async fn probe_action(
     // reachable. Kinds without one count as reachable once the kind
     // itself validated. No store write, no runtime registration, no
     // background task survives the return.
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "rabbitmq" {
+        let ssrf = state.rule_engine_config.get().ssrf;
+        return match probe_rabbitmq_endpoint_ssrf(&body, &ssrf, CONNECTOR_PROBE_TIMEOUT).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(error) => probe_failed(error),
+        };
+    }
     let target = extract_target_host_port(&body).or_else(|| {
         if probe_kind_needs_target(&kind) {
             probe_string(

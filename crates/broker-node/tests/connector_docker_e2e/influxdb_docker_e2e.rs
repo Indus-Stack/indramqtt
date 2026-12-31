@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::support::{
     create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
     start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    wait_until_action, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "influxdb:2.7-alpine";
@@ -125,28 +125,38 @@ async fn cn08_influxdb_docker_e2e() {
     let messages = telemetry_messages("e2e/cn08");
     mqtt_publish_qos1_batch(broker.mqtt_port(), "cn08-pub", &messages).await;
 
-    let flux = r#"from(bucket: "telemetry") |> range(start: -1h) |> filter(fn: (r) => r._measurement == "cn08_telemetry" and r._field == "temp") |> count()"#;
-    wait_until("20 influxdb points", DELIVERY_TIMEOUT, || async {
-        let Ok(resp) = http
-            .post(format!("{base_url}/api/v2/query"))
-            .header("Authorization", "Token indratoken")
-            .header("Content-Type", "application/vnd.flux")
-            .header("Accept", "application/csv")
-            .query(&[("org", "indraorg")])
-            .body(flux)
-            .send()
-            .await
-        else {
-            return false;
-        };
-        let text = resp.text().await.unwrap_or_default();
-        text.lines().any(|line| {
-            line.contains("cn08_telemetry")
-                && line
-                    .split(',')
-                    .any(|col| col.trim() == MESSAGE_COUNT.to_string())
-        })
-    })
+    let flux = r#"from(bucket: "telemetry") |> range(start: -1h) |> filter(fn: (r) => r._measurement == "cn08_telemetry" and r._field == "temp") |> group(columns: ["_measurement"]) |> count()"#;
+    wait_until_action(
+        "20 influxdb points",
+        DELIVERY_TIMEOUT,
+        &api,
+        broker.api_port(),
+        &action_id,
+        || async {
+            let Ok(resp) = http
+                .post(format!("{base_url}/api/v2/query"))
+                .header("Authorization", "Token indratoken")
+                .header("Content-Type", "application/vnd.flux")
+                .header("Accept", "application/csv")
+                .query(&[("org", "indraorg")])
+                .body(flux)
+                .send()
+                .await
+            else {
+                return (false, "query_error".to_string());
+            };
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            let done = text.lines().any(|line| {
+                line.contains("cn08_telemetry")
+                    && line
+                        .split(',')
+                        .any(|col| col.trim() == MESSAGE_COUNT.to_string())
+            });
+            let preview = text.lines().take(5).collect::<Vec<_>>().join(" | ");
+            (done, format!("http={status} csv={preview}"))
+        },
+    )
     .await;
 
     broker.stop();

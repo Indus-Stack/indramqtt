@@ -5,7 +5,7 @@ use tokio_postgres::NoTls;
 
 use crate::support::{
     create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
-    start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
+    start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until_action,
     DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
@@ -123,11 +123,25 @@ async fn cn03_pgsql_docker_e2e() {
     let messages = telemetry_messages("e2e/cn03");
     mqtt_publish_qos1_batch(broker.mqtt_port(), "cn03-pub", &messages).await;
 
-    wait_until("20 postgres rows", DELIVERY_TIMEOUT, || async {
-        pg.query_one("SELECT COUNT(*)::bigint FROM telemetry", &[])
-            .await
-            .is_ok_and(|row| row.get::<_, i64>(0) >= MESSAGE_COUNT as i64)
-    })
+    wait_until_action(
+        "20 postgres rows",
+        DELIVERY_TIMEOUT,
+        &api,
+        broker.api_port(),
+        &action_id,
+        || async {
+            match pg
+                .query_one("SELECT COUNT(*)::bigint FROM telemetry", &[])
+                .await
+            {
+                Ok(row) => {
+                    let c = row.get::<_, i64>(0);
+                    (c >= MESSAGE_COUNT as i64, format!("rows={c}"))
+                }
+                Err(e) => (false, format!("query_error={e}")),
+            }
+        },
+    )
     .await;
 
     let rows = pg

@@ -945,5 +945,65 @@ async fn probe_rabbitmq_rejects_tcp_listener_without_valid_amqp_auth() {
         "live status probe must return false when AMQP handshake fails"
     );
 
+    // Special characters in credentials must be percent-encoded without breaking URL parsing,
+    // and TLS/amqps must return a clear unsupported error.
+    let tls_body = json!({
+        "type": "rabbitmq",
+        "servers": format!("127.0.0.1:{port}"),
+        "username": "u/a#b%c@d",
+        "password": "p/a#b%c@d",
+        "ssl": {"enable": true}
+    });
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", tls_body, &token)
+        .await;
+    assert_eq!(status, 400, "rabbitmq TLS must be rejected: {body:?}");
+    assert!(
+        body.to_string().contains("does not support TLS"),
+        "must report clear TLS refusal: {body:?}"
+    );
+
+    // Conflicting `server` (allowed) vs `servers` (denied) must never dial the denied listener.
+    let denied_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind denied listener");
+    let denied_port = denied_listener.local_addr().expect("denied addr").port();
+    let denied_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let denied_hits_bg = std::sync::Arc::clone(&denied_hits);
+    let denied_task = tokio::spawn(async move {
+        while let Ok((_stream, _)) = denied_listener.accept().await {
+            denied_hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let (st, cfg_body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": [], "deny_cidrs": ["127.0.0.0/8"]}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "deny loopback: {cfg_body}");
+    let conflicting = json!({
+        "type": "rabbitmq",
+        "server": "public.example:5672",
+        "servers": format!("127.0.0.1:{denied_port}"),
+        "username": "guest",
+        "password": "guest"
+    });
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", conflicting, &token)
+        .await;
+    assert_eq!(
+        status, 400,
+        "conflicting rabbitmq probe must fail: {body:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        denied_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "second (denied) listener must receive zero connections"
+    );
+
+    denied_task.abort();
     fake_server.abort();
 }

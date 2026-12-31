@@ -254,8 +254,7 @@ fn split_action_body(
     // action id.
     let id_is_setting = !raw_name.is_empty()
         && !raw_id_field.is_empty()
-        && super::typed::bare_name(raw_id_field, &kind)
-            != super::typed::bare_name(raw_name, &kind);
+        && super::typed::bare_name(raw_id_field, &kind) != super::typed::bare_name(raw_name, &kind);
     let raw_id = if id_is_setting || raw_id_field.is_empty() {
         raw_name.to_string()
     } else {

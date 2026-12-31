@@ -488,15 +488,9 @@ pub(crate) async fn probe_connector_reachable_with_ssrf(
         .is_ok();
     }
     if crate::v5::action_sinks::canonical_action_kind(kind) == "rabbitmq" {
-        let Some(target) = extract_target_host_port(body) else {
-            return false;
-        };
-        if broker_rules::ssrf_guard::validate_probe_target(&target, ssrf).is_err() {
-            return false;
-        }
-        return super::rules::probe_rabbitmq_handshake(
+        return super::rules::probe_rabbitmq_endpoint_ssrf(
             body,
-            &target,
+            ssrf,
             probe_health_check_timeout(body),
         )
         .await

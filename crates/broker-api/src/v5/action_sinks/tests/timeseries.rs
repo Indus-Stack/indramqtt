@@ -767,7 +767,10 @@ async fn influxdb_connector_omits_measurement_and_action_supplies_or_inherits_it
             &token,
         )
         .await;
-    assert_eq!(st, 201, "influxdb connector with default measurement: {body}");
+    assert_eq!(
+        st, 201,
+        "influxdb connector with default measurement: {body}"
+    );
     let (st, body) = server
         .post_auth(
             "/api/v1/actions",

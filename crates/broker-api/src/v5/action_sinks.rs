@@ -6815,11 +6815,14 @@ pub(crate) fn rabbitmq_endpoint_from_doc(
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
         || servers.trim().starts_with("amqps://");
-    let scheme = if use_tls { "amqps" } else { "amqp" };
+    if use_tls {
+        return Err(format!(
+            "connector {connector:?}: rabbitmq connector does not support TLS (amqps://) yet ({context})"
+        ));
+    }
     let raw_host = servers
         .trim()
         .trim_start_matches("amqp://")
-        .trim_start_matches("amqps://")
         .trim_end_matches('/');
     let has_port = if let Some((_, rest)) = raw_host.rsplit_once(']') {
         rest.starts_with(':')
@@ -6830,10 +6833,14 @@ pub(crate) fn rabbitmq_endpoint_from_doc(
         (false, Some(port)) => format!("{raw_host}:{port}"),
         _ => raw_host.to_string(),
     };
-    Ok(format!(
-        "{scheme}://{username}:{password}@{host}{vhost}",
-        vhost = virtual_host_for_url(&virtual_host)
-    ))
+    let enc_user = broker_connectors::rabbitmq::percent_encode_component(&username);
+    let enc_pass = broker_connectors::rabbitmq::percent_encode_component(&password);
+    let enc_vhost = if virtual_host.trim().is_empty() || virtual_host.trim() == "/" {
+        "%2f".to_string()
+    } else {
+        broker_connectors::rabbitmq::percent_encode_component(virtual_host.trim())
+    };
+    Ok(format!("amqp://{enc_user}:{enc_pass}@{host}/{enc_vhost}"))
 }
 
 /// Build the action's `rabbitmq` sink: the connection comes from the
@@ -6888,8 +6895,11 @@ pub(crate) fn rabbitmq_sink_config(
             ));
         }
     }
-    let endpoint =
-        rabbitmq_endpoint_from_doc(connector_doc, &connector, &format!("action {:?}", record.id))?;
+    let endpoint = rabbitmq_endpoint_from_doc(
+        connector_doc,
+        &connector,
+        &format!("action {:?}", record.id),
+    )?;
     let routing_key = param_string(record, "routing_key").ok_or_else(|| {
         format!(
             "action {:?} is missing required field: routing_key (field `parameters.routing_key`)",
@@ -6955,20 +6965,6 @@ pub(crate) fn rabbitmq_sink_config(
         pool_size,
         properties_template,
     })
-}
-
-/// Render one virtual host for an AMQP URL: `/` becomes the default
-/// `%2f` segment, any other value is used as the path.
-#[cfg(feature = "rabbitmq")]
-fn virtual_host_for_url(virtual_host: &str) -> String {
-    let trimmed = virtual_host.trim();
-    if trimmed.is_empty() || trimmed == "/" {
-        "/%2f".to_string()
-    } else if trimmed.starts_with('/') {
-        trimmed.to_string()
-    } else {
-        format!("/{trimmed}")
-    }
 }
 
 /// Build the action's `rabbitmq` sink from its config. The config

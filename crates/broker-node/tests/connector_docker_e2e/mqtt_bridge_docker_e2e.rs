@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::support::{
     closed_port, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
     probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
-    wait_until, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    wait_until_action, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "eclipse-mosquitto:2";
@@ -38,15 +38,28 @@ async fn cn11_mqtt_bridge_docker_e2e() {
 
     let received: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let rx_copy = Arc::clone(&received);
+    let (suback_tx, suback_rx) = tokio::sync::oneshot::channel();
     let sub_task = tokio::spawn(async move {
+        let mut suback_tx = Some(suback_tx);
         while let Ok(event) = eventloop.poll().await {
-            if let Event::Incoming(Packet::Publish(p)) = event {
-                let text = String::from_utf8_lossy(&p.payload).into_owned();
-                rx_copy.lock().expect("lock").push(text);
+            match event {
+                Event::Incoming(Packet::SubAck(_)) => {
+                    if let Some(tx) = suback_tx.take() {
+                        let _ = tx.send(());
+                    }
+                }
+                Event::Incoming(Packet::Publish(p)) => {
+                    let text = String::from_utf8_lossy(&p.payload).into_owned();
+                    rx_copy.lock().expect("lock").push(text);
+                }
+                _ => {}
             }
         }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(READY_TIMEOUT, suback_rx)
+        .await
+        .expect("timed out waiting for downstream SUBACK")
+        .expect("SUBACK channel closed");
 
     let server = format!("{host}:{port}");
     let (mut broker, api) = start_broker("cn11-mqtt-bridge-e2e").await;
@@ -109,9 +122,17 @@ async fn cn11_mqtt_bridge_docker_e2e() {
     let messages = telemetry_messages("e2e/cn11");
     mqtt_publish_qos1_batch(broker.mqtt_port(), "cn11-pub", &messages).await;
 
-    wait_until("20 bridged mqtt messages", DELIVERY_TIMEOUT, || async {
-        received.lock().expect("lock").len() >= MESSAGE_COUNT
-    })
+    wait_until_action(
+        "20 bridged mqtt messages",
+        DELIVERY_TIMEOUT,
+        &api,
+        broker.api_port(),
+        &action_id,
+        || async {
+            let count = received.lock().expect("lock").len();
+            (count >= MESSAGE_COUNT, format!("received={count}"))
+        },
+    )
     .await;
 
     let items = received.lock().expect("lock").clone();

@@ -176,7 +176,8 @@ impl ElasticsearchSinkConfig {
             self.resolve_index("dummy", 0)?;
         }
         if let Some(template) = &self.doc_id_template {
-            let sample_bytes = Self::validation_sample_for_template(template, "elasticsearch doc_id_template")?;
+            let sample_bytes =
+                Self::validation_sample_for_template(template, "elasticsearch doc_id_template")?;
             self.resolve_doc_id(template, "dummy", &sample_bytes, 0)?;
         }
         if let Some(template) = &self.doc_template {
@@ -185,7 +186,8 @@ impl ElasticsearchSinkConfig {
                     "elasticsearch doc_template must not be empty".to_string(),
                 ));
             }
-            let sample_bytes = Self::validation_sample_for_template(template, "elasticsearch doc_template")?;
+            let sample_bytes =
+                Self::validation_sample_for_template(template, "elasticsearch doc_template")?;
             self.render_doc(template, "dummy", &sample_bytes, 0, 0)?;
         }
         self.auth.header_value().map(|_| ())?;
@@ -221,22 +223,51 @@ impl ElasticsearchSinkConfig {
                     "empty template variable in {label} {template:?}"
                 )));
             }
-            let field = var
-                .strip_prefix("payload.")
-                .or_else(|| var.strip_prefix("field:"))
-                .unwrap_or(var);
-            if !matches!(
-                field,
-                "topic" | "client_id" | "clientid" | "qos" | "timestamp" | "payload"
-            ) && !field.is_empty()
+            let (is_payload_prefixed, raw_path) = if let Some(inner) = var.strip_prefix("payload.")
             {
-                sample
-                    .entry(field.to_string())
-                    .or_insert_with(|| serde_json::json!(1));
+                (true, inner)
+            } else if let Some(inner) = var.strip_prefix("field:") {
+                (false, inner)
+            } else {
+                (false, var)
+            };
+            let skip_builtin = !is_payload_prefixed
+                && matches!(
+                    raw_path,
+                    "topic" | "client_id" | "clientid" | "qos" | "timestamp" | "payload"
+                );
+            if !skip_builtin && !raw_path.is_empty() {
+                Self::insert_sample_path(&mut sample, raw_path, serde_json::json!(1));
             }
             rest = &after[close + 1..];
         }
         Ok(serde_json::to_vec(&sample).unwrap_or_else(|_| b"{}".to_vec()))
+    }
+
+    /// Insert a dot-separated field path into `root` as nested JSON objects.
+    fn insert_sample_path(
+        root: &mut serde_json::Map<String, serde_json::Value>,
+        path: &str,
+        leaf: serde_json::Value,
+    ) {
+        let mut segments = path.split('.').filter(|s| !s.is_empty()).peekable();
+        let mut current = root;
+        while let Some(segment) = segments.next() {
+            if segments.peek().is_none() {
+                current.entry(segment.to_string()).or_insert(leaf);
+                return;
+            }
+            let entry = current
+                .entry(segment.to_string())
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            if !entry.is_object() {
+                *entry = serde_json::Value::Object(serde_json::Map::new());
+            }
+            let Some(next) = entry.as_object_mut() else {
+                return;
+            };
+            current = next;
+        }
     }
 
     /// Render + sanitize the index name for one flush. Elasticsearch
@@ -2468,9 +2499,8 @@ mod tests {
     fn validate_accepts_rule_projected_fields_and_rejects_bad_templates() {
         let mut cfg = test_config();
         cfg.doc_id_template = Some("${seq}".to_string());
-        cfg.doc_template = Some(
-            r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#.to_string(),
-        );
+        cfg.doc_template =
+            Some(r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#.to_string());
         assert!(
             cfg.validate().is_ok(),
             "rule fields in doc_template and doc_id_template must pass creation validation"
@@ -2502,5 +2532,15 @@ mod tests {
                 0,
             )
             .is_err());
+
+        // Built-in names under `payload.` and nested dotted paths must pass validation.
+        let mut nested = test_config();
+        nested.doc_template = Some(
+            r#"{"ts":${payload.timestamp},"nested":${payload.a.b},"flat":${a.b}}"#.to_string(),
+        );
+        assert!(
+            nested.validate().is_ok(),
+            "payload.timestamp, payload.a.b, and a.b must pass validation"
+        );
     }
 }
