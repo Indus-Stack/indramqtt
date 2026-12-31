@@ -394,17 +394,44 @@ pub(crate) fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String, Str
             "rabbitmq endpoint needs a username".to_string(),
         ));
     }
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((host, port)) => (
-            host.to_string(),
-            port.parse::<u16>().map_err(|_| {
+    let (host, port) = if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return Err(ConnectorError::Dispatch(format!(
+                "rabbitmq unclosed IPv6 literal in {:?}",
+                endpoint_without_credentials(endpoint)
+            )));
+        };
+        let port = if after.is_empty() {
+            5672
+        } else if let Some(port_str) = after.strip_prefix(':') {
+            port_str.parse::<u16>().map_err(|_| {
                 ConnectorError::Dispatch(format!(
                     "rabbitmq bad port in {:?}",
                     endpoint_without_credentials(endpoint)
                 ))
-            })?,
-        ),
-        None => (hostport.to_string(), 5672),
+            })?
+        } else {
+            return Err(ConnectorError::Dispatch(format!(
+                "rabbitmq bad hostport in {:?}",
+                endpoint_without_credentials(endpoint)
+            )));
+        };
+        (ipv6.to_string(), port)
+    } else if hostport.matches(':').count() > 1 {
+        (hostport.to_string(), 5672)
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((host, port)) => (
+                host.to_string(),
+                port.parse::<u16>().map_err(|_| {
+                    ConnectorError::Dispatch(format!(
+                        "rabbitmq bad port in {:?}",
+                        endpoint_without_credentials(endpoint)
+                    ))
+                })?,
+            ),
+            None => (hostport.to_string(), 5672),
+        }
     };
     if host.is_empty() {
         return Err(ConnectorError::Dispatch(format!(
@@ -669,6 +696,16 @@ mod tests {
         assert_eq!(user, "u/a#b%c@d");
         assert_eq!(pass, "p/a#b%c@d");
         assert_eq!(vhost, "v/a#b%c");
+
+        let (h, p, _, _, _) =
+            parse_endpoint("amqp://guest:guest@[2001:db8::1]:5673/%2f").expect("ipv6 with port");
+        assert_eq!((h.as_str(), p), ("2001:db8::1", 5673));
+        let (h, p, _, _, _) =
+            parse_endpoint("amqp://guest:guest@[2001:db8::1]/%2f").expect("bracketed ipv6");
+        assert_eq!((h.as_str(), p), ("2001:db8::1", 5672));
+        let (h, p, _, _, _) =
+            parse_endpoint("amqp://guest:guest@2001:db8::1/%2f").expect("unbracketed ipv6");
+        assert_eq!((h.as_str(), p), ("2001:db8::1", 5672));
     }
 
     #[test]

@@ -88,6 +88,10 @@ pub struct S3SinkConfig {
     /// Linger flush window (default 60,000 ms).
     #[serde(default = "default_batch_timeout_ms")]
     pub batch_timeout_ms: u64,
+    /// Optional per-row content template rendered via `render_event_template`
+    /// when non-default (not empty, `${.}`, or `${payload}`).
+    #[serde(default)]
+    pub content_template: Option<String>,
     /// Request timeout in ms (default 5000).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
@@ -800,7 +804,26 @@ impl S3Sink {
                 "s3 row requires a non-empty topic".to_string(),
             ));
         }
-        let row = render_row(topic, payload, qos, now_millis())?;
+        let row = match self
+            .config
+            .content_template
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "${.}" && *s != "${payload}")
+        {
+            Some(tmpl) => {
+                let vars = [("topic", topic.as_str().to_string())];
+                let raw = super::current_raw_payload();
+                let line = super::render_event_template(tmpl, &vars, payload, raw.as_deref())
+                    .map_err(|err| {
+                        ConnectorError::Dispatch(format!("s3 content template error: {err}"))
+                    })?;
+                S3Row {
+                    topic: topic.as_str().to_string(),
+                    line,
+                }
+            }
+            None => render_row(topic, payload, qos, now_millis())?,
+        };
         let added = row.line.len() + 1; // line plus its newline
         let mut buffer = self.buffer.lock();
         let full = buffer.queue.push(row);
@@ -876,6 +899,7 @@ mod tests {
             batch_size: 1_000,
             batch_bytes: 5 * 1024 * 1024,
             batch_timeout_ms: 60_000,
+            content_template: None,
             timeout_ms: None,
         }
     }
@@ -885,6 +909,44 @@ mod tests {
         let transport = Arc::new(MockS3Transport::new());
         let sink = S3Sink::new(test_config(), transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[tokio::test]
+    async fn test_s3_content_template_renders_rule_fields_and_rejects_unknown() {
+        let transport = Arc::new(MockS3Transport::new());
+        let mut cfg = test_config();
+        cfg.batch_size = 1;
+        cfg.content_template =
+            Some(r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#.to_string());
+        let sink = S3Sink::new(cfg, transport.clone()).expect("valid sink");
+        let payload =
+            Bytes::from_static(br#"{"clientid":"cn12-pub","temp":20.5,"note":"O'Reilly"}"#);
+        sink.send(
+            &Topic::new("e2e/cn12/0").unwrap(),
+            &payload,
+            QoS::AtLeastOnce,
+        )
+        .await
+        .expect("sends templated row");
+        let puts = transport.puts();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(
+            std::str::from_utf8(&puts[0].body).unwrap(),
+            "{\"clientid\":\"cn12-pub\",\"temp\":20.5,\"note\":\"O'Reilly\"}\n"
+        );
+
+        let mut bad_cfg = test_config();
+        bad_cfg.content_template = Some("${missing_field}".to_string());
+        let bad_sink = S3Sink::new(bad_cfg, Arc::new(MockS3Transport::new())).expect("valid sink");
+        let err = bad_sink
+            .send(
+                &Topic::new("e2e/cn12/0").unwrap(),
+                &payload,
+                QoS::AtLeastOnce,
+            )
+            .await
+            .expect_err("unknown placeholder must error");
+        assert!(matches!(err, ConnectorError::Dispatch(_)));
     }
 
     #[test]

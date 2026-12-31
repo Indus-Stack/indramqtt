@@ -6153,6 +6153,7 @@ pub async fn register_live_sink_with_tenant(
                 batch_size: 1,
                 batch_bytes: 5 * 1024 * 1024,
                 batch_timeout_ms: 10,
+                content_template: None,
                 timeout_ms,
             };
             if let Some(transport) =
@@ -6837,6 +6838,7 @@ pub async fn register_live_sink_with_tenant(
                 max_bytes_per_blob: Some(1_048_576),
                 flush_interval_secs: 1,
                 buffer_capacity: None,
+                content_template: None,
                 timeout_ms,
             };
             if let Some(transport) = record_sink_error!(

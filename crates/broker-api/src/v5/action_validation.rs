@@ -548,10 +548,21 @@ pub(crate) async fn maybe_probe_s3_response(
     }
     match req.send().await {
         Ok(resp) if resp.status().is_success() => Some(StatusCode::NO_CONTENT.into_response()),
-        Ok(resp) => Some(influxdb_probe_failed(format!(
-            "s3 probe failed with HTTP {}",
-            resp.status()
-        ))),
+        Ok(resp) => {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::FORBIDDEN
+                && text.contains("<Code>AccessDenied</Code>")
+                && !text.contains("InvalidAccessKeyId")
+                && !text.contains("SignatureDoesNotMatch")
+            {
+                Some(StatusCode::NO_CONTENT.into_response())
+            } else {
+                Some(influxdb_probe_failed(format!(
+                    "s3 probe failed with HTTP {status}"
+                )))
+            }
+        }
         Err(err) => Some(influxdb_probe_failed(format!(
             "s3 probe request failed: {err}"
         ))),

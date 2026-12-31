@@ -2507,14 +2507,6 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
 /// driver content type, so a non-default value is refused instead of
 /// accepted and ignored.
 fn refuse_object_upload_overrides(record: &ActionRecord) -> Result<(), String> {
-    if let Some(content) = param_string(record, "content") {
-        if content != "${.}" && content != "${payload}" {
-            return Err(format!(
-                "action {:?} field `parameters.content` value {content:?} is not supported: the driver writes the projected event body",
-                record.id
-            ));
-        }
-    }
     if let Some(headers) = param_value(record, "headers") {
         if !headers.as_object().is_some_and(|map| map.is_empty()) {
             return Err(format!(
@@ -5433,6 +5425,8 @@ pub(crate) fn build_s3_object_sink(
         batch_size: s3_batch.batch_size,
         batch_bytes: 5 * 1024 * 1024,
         batch_timeout_ms: s3_batch.batch_timeout_ms,
+        content_template: param_string(record, "content")
+            .filter(|c| c != "${.}" && c != "${payload}"),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
     let transport = SdkS3Transport::new(&config).map_err(|error| {
@@ -5598,6 +5592,8 @@ pub(crate) fn build_azure_blob_sink(
         max_bytes_per_blob: Some(10_485_760),
         flush_interval_secs: az_batch.flush_interval_secs,
         buffer_capacity: az_batch.buffer_capacity,
+        content_template: param_string(record, "content")
+            .filter(|c| c != "${.}" && c != "${payload}"),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
     let client = reqwest::Client::builder()
