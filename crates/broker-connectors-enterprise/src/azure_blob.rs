@@ -1097,6 +1097,36 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_azure_blob_content_template_renders_rule_fields_and_rejects_unknown() {
+        let transport = Arc::new(MockAzureBlobTransport::new());
+        let mut cfg = test_config();
+        cfg.max_records_per_blob = Some(1);
+        cfg.content_template =
+            Some(r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#.to_string());
+        let sink = AzureBlobSink::new(cfg, transport.clone()).expect("valid sink");
+        let payload = Bytes::from_static(br#"{"clientid":"az-pub","temp":20.5,"note":"O'Reilly"}"#);
+        sink.send(&Topic::new("e2e/az/0").unwrap(), &payload, QoS::AtLeastOnce)
+            .await
+            .expect("sends templated row");
+        let puts = transport.puts();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(
+            std::str::from_utf8(&puts[0].body).unwrap(),
+            "{\"clientid\":\"az-pub\",\"temp\":20.5,\"note\":\"O'Reilly\"}\n"
+        );
+
+        let mut bad_cfg = test_config();
+        bad_cfg.content_template = Some("${missing_field}".to_string());
+        let bad_sink = AzureBlobSink::new(bad_cfg, Arc::new(MockAzureBlobTransport::new()))
+            .expect("valid sink");
+        let err = bad_sink
+            .send(&Topic::new("e2e/az/0").unwrap(), &payload, QoS::AtLeastOnce)
+            .await
+            .expect_err("unknown placeholder must error");
+        assert!(matches!(err, ConnectorError::Dispatch(_)));
+    }
+
     #[test]
     fn test_config_validation() {
         let mut config = test_config();
