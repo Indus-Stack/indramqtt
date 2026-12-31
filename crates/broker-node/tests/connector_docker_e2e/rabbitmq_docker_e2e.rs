@@ -6,9 +6,9 @@ use lapin::{Connection, ConnectionProperties};
 use serde_json::json;
 
 use crate::support::{
-    create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
-    start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, DockerGuard,
-    DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    action_diagnostics, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
+    probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
+    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "rabbitmq:4-management-alpine";
@@ -147,17 +147,18 @@ async fn cn10_rabbitmq_docker_e2e() {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         }
     }
-    assert_eq!(
-        received.len(),
-        MESSAGE_COUNT,
-        "expected {MESSAGE_COUNT} RabbitMQ messages, got {}",
-        received.len()
-    );
+    if received.len() != MESSAGE_COUNT {
+        let diag = action_diagnostics(&api, broker.api_port(), &action_id).await;
+        panic!(
+            "expected {MESSAGE_COUNT} RabbitMQ messages, got {}; {diag}",
+            received.len()
+        );
+    }
     assert!(
         received
             .iter()
             .any(|m| m.contains("cn10-pub") && m.contains("20.5") && m.contains("O'Reilly")),
-        "expected clientid, temp=20.5, and apostrophe note in RabbitMQ payloads"
+        "expected clientid, temp=20.5, and apostrophe note in RabbitMQ payloads, received={received:?}"
     );
 
     broker.stop();

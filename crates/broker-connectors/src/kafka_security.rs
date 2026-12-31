@@ -281,8 +281,9 @@ pub fn apply_rdkafka_security(
 }
 
 /// Builds a `FutureRecord`, omitting `.partition(...)` when `partition < 0`
-/// so `librdkafka` routes via real broker metadata, and omitting `.key(...)`
-/// under `random_partition` when partition is unset.
+/// so `librdkafka` routes via real broker metadata, and preserving `.key(...)`
+/// when provided (random partition selection is handled via `partitioner=random`
+/// on the producer config).
 #[cfg(feature = "kafka")]
 pub fn build_future_record<'a>(
     topic: &'a str,
@@ -290,7 +291,7 @@ pub fn build_future_record<'a>(
     payload: &'a [u8],
     key: Option<&'a [u8]>,
     headers: rdkafka::message::OwnedHeaders,
-    random_partition: bool,
+    _random_partition: bool,
 ) -> rdkafka::producer::FutureRecord<'a, [u8], [u8]> {
     let mut wire: rdkafka::producer::FutureRecord<'_, [u8], [u8]> =
         rdkafka::producer::FutureRecord::to(topic)
@@ -299,10 +300,8 @@ pub fn build_future_record<'a>(
     if partition >= 0 {
         wire = wire.partition(partition);
     }
-    if !random_partition || partition >= 0 {
-        if let Some(key_bytes) = key {
-            wire = wire.key(key_bytes);
-        }
+    if let Some(key_bytes) = key {
+        wire = wire.key(key_bytes);
     }
     wire
 }
@@ -336,4 +335,23 @@ pub fn is_terminal_kafka_error(
         return is_terminal_rdkafka_code(code);
     }
     fallback(&format!("{error:?}"))
+}
+
+#[cfg(all(test, feature = "kafka"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_future_record_keeps_key_under_random_partition() {
+        let wire = build_future_record(
+            "indra-e2e-cn02",
+            -1,
+            br#"{"temp":20.5}"#,
+            Some(b"cn02-pub"),
+            rdkafka::message::OwnedHeaders::new(),
+            true,
+        );
+        assert_eq!(wire.key, Some(b"cn02-pub".as_slice()));
+        assert_eq!(wire.partition, None);
+    }
 }

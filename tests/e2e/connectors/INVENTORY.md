@@ -5,13 +5,13 @@ Run `python3 tools/connector_inventory.py --write` to update it.
 The drift test fails when this file differs from the source.
 
 Connectors: 47.
-Items: 799.
+Items: 801.
 
 | Kind | Crate | Direction | Status | Config type | Items |
 |---|---|---|---|---|---|
 | `alloydb` | broker-connectors-enterprise | sink | mvp | `AlloydbConfig` | 19 |
 | `aws_iot` | broker-connectors-enterprise | both | out-of-mvp | `AwsIotConfig` | 24 |
-| `azure_blob` | broker-connectors-enterprise | sink | mvp | `AzureBlobSinkConfig` | 17 |
+| `azure_blob` | broker-connectors-enterprise | sink | mvp | `AzureBlobSinkConfig` | 18 |
 | `azure_eventhubs` | broker-connectors-enterprise | sink | mvp | `AzureEventHubsSinkConfig` | 16 |
 | `azure_iot` | broker-connectors-enterprise | both | out-of-mvp | `AzureIotConfig` | 19 |
 | `bigquery` | broker-connectors-enterprise | sink | mvp | `BigQuerySinkConfig` | 19 |
@@ -48,7 +48,7 @@ Items: 799.
 | `redis` | broker-connectors | sink | mvp | `RedisSinkConfig` | 8 |
 | `redshift` | broker-connectors-enterprise | sink | mvp | `RedshiftSinkConfig` | 19 |
 | `rocketmq` | broker-connectors-enterprise | sink | mvp | `RocketMqSinkConfig` | 14 |
-| `s3` | broker-connectors | sink | mvp | `S3SinkConfig` | 14 |
+| `s3` | broker-connectors | sink | mvp | `S3SinkConfig` | 15 |
 | `snowflake` | broker-connectors-enterprise | sink | mvp | `SnowflakeSinkConfig` | 20 |
 | `sparkplug_b` | broker-connectors-enterprise | both | mvp | `SparkplugSinkConfig` | 9 |
 | `tablestore` | broker-connectors-enterprise | sink | mvp | `TablestoreSinkConfig` | 27 |
@@ -138,6 +138,7 @@ Direction: sink. Status: mvp.
 | `azure_blob.max_bytes_per_blob` | `max_bytes_per_blob` | `Option<usize>` | other |
 | `azure_blob.flush_interval_secs` | `flush_interval_secs` | `u64` | batching |
 | `azure_blob.buffer_capacity` | `buffer_capacity` | `Option<usize>` | buffering |
+| `azure_blob.content_template` | `content_template` | `Option<String>` | mapping |
 | `azure_blob.timeout_ms` | `timeout_ms` | `Option<u64>` | retry |
 | `azure_blob.tls` | `tls` | `feature` | tls |
 
@@ -1034,6 +1035,7 @@ Direction: sink. Status: mvp.
 | `s3.batch_size` | `batch_size` | `usize` | batching |
 | `s3.batch_bytes` | `batch_bytes` | `usize` | batching |
 | `s3.batch_timeout_ms` | `batch_timeout_ms` | `u64` | batching |
+| `s3.content_template` | `content_template` | `Option<String>` | mapping |
 | `s3.timeout_ms` | `timeout_ms` | `Option<u64>` | retry |
 | `s3.tls` | `tls` | `feature` | tls |
 

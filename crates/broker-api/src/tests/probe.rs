@@ -895,3 +895,486 @@ async fn probe_pgsql_missing_fields_and_ipv6_ssrf_denial() {
         "must mention verify_none: {body:?}"
     );
 }
+
+#[cfg(feature = "rabbitmq")]
+#[tokio::test]
+async fn probe_rabbitmq_rejects_tcp_listener_without_valid_amqp_auth() {
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake amqp listener");
+    let port = listener.local_addr().expect("local addr").port();
+    // Accept TCP connections and immediately drop them without an AMQP handshake.
+    let fake_server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
+
+    let probe_body = json!({
+        "type": "rabbitmq",
+        "server": format!("127.0.0.1:{port}"),
+        "username": "guest",
+        "password": "wrong-password",
+        "virtual_host": "/"
+    });
+
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", probe_body.clone(), &token)
+        .await;
+    assert_eq!(
+        status, 400,
+        "rabbitmq probe must fail when AMQP handshake fails, got {status}: {body:?}"
+    );
+    assert_eq!(body["code"], json!("TEST_FAILED"));
+    assert!(
+        !body.to_string().contains("wrong-password"),
+        "probe error must redact password: {body:?}"
+    );
+
+    let ssrf = broker_config::SsrfConf {
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        ..broker_config::SsrfConf::default()
+    };
+    assert!(
+        !crate::v5::action_validation::probe_connector_reachable_with_ssrf(&probe_body, &ssrf)
+            .await,
+        "live status probe must return false when AMQP handshake fails"
+    );
+
+    // Special characters in credentials must be percent-encoded without breaking URL parsing,
+    // and TLS/amqps must return a clear unsupported error.
+    let tls_body = json!({
+        "type": "rabbitmq",
+        "servers": format!("127.0.0.1:{port}"),
+        "username": "u/a#b%c@d",
+        "password": "p/a#b%c@d",
+        "ssl": {"enable": true}
+    });
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", tls_body, &token)
+        .await;
+    assert_eq!(status, 400, "rabbitmq TLS must be rejected: {body:?}");
+    assert!(
+        body.to_string().contains("does not support TLS"),
+        "must report clear TLS refusal: {body:?}"
+    );
+
+    // Conflicting `server` (allowed) vs `servers` (denied) must never dial the denied listener.
+    let denied_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind denied listener");
+    let denied_port = denied_listener.local_addr().expect("denied addr").port();
+    let denied_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let denied_hits_bg = std::sync::Arc::clone(&denied_hits);
+    let denied_task = tokio::spawn(async move {
+        while let Ok((_stream, _)) = denied_listener.accept().await {
+            denied_hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let (st, cfg_body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": [], "deny_cidrs": ["127.0.0.0/8"]}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "deny loopback: {cfg_body}");
+    let conflicting = json!({
+        "type": "rabbitmq",
+        "server": "public.example:5672",
+        "servers": format!("127.0.0.1:{denied_port}"),
+        "username": "guest",
+        "password": "guest"
+    });
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", conflicting, &token)
+        .await;
+    assert_eq!(
+        status, 400,
+        "conflicting rabbitmq probe must fail: {body:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        denied_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "second (denied) listener must receive zero connections"
+    );
+
+    denied_task.abort();
+    fake_server.abort();
+}
+
+#[cfg(feature = "rabbitmq")]
+#[tokio::test]
+async fn probe_rabbitmq_bounds_shutdown_when_close_ok_withheld() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn method_frame(class_id: u16, method_id: u16, args: &[u8]) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(4 + args.len());
+        payload.extend_from_slice(&class_id.to_be_bytes());
+        payload.extend_from_slice(&method_id.to_be_bytes());
+        payload.extend_from_slice(args);
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.push(1); // FRAME_METHOD
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(&payload);
+        out.push(0xCE); // FRAME_END
+        out
+    }
+
+    async fn read_frame(stream: &mut tokio::net::TcpStream) {
+        let mut hdr = [0u8; 7];
+        stream.read_exact(&mut hdr).await.expect("read frame hdr");
+        let size = u32::from_be_bytes([hdr[3], hdr[4], hdr[5], hdr[6]]) as usize;
+        let mut body = vec![0u8; size + 1];
+        stream.read_exact(&mut body).await.expect("read frame body");
+    }
+
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake amqp");
+    let port = listener.local_addr().expect("local addr").port();
+    let server_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut proto = [0u8; 8];
+                if stream.read_exact(&mut proto).await.is_err() {
+                    return;
+                }
+                let mut start = vec![0, 9];
+                start.extend_from_slice(&0u32.to_be_bytes());
+                start.extend_from_slice(&(5u32).to_be_bytes());
+                start.extend_from_slice(b"PLAIN");
+                start.extend_from_slice(&(5u32).to_be_bytes());
+                start.extend_from_slice(b"en_US");
+                let _ = stream.write_all(&method_frame(10, 10, &start)).await;
+                read_frame(&mut stream).await; // StartOk
+                let mut tune = Vec::new();
+                tune.extend_from_slice(&0u16.to_be_bytes());
+                tune.extend_from_slice(&131072u32.to_be_bytes());
+                tune.extend_from_slice(&0u16.to_be_bytes());
+                let _ = stream.write_all(&method_frame(10, 30, &tune)).await;
+                read_frame(&mut stream).await; // TuneOk
+                read_frame(&mut stream).await; // Open
+                let _ = stream.write_all(&method_frame(10, 41, &[0u8])).await;
+                read_frame(&mut stream).await; // Close — withhold CloseOk
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            });
+        }
+    });
+
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (st, cfg_body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"], "deny_cidrs": []}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "allow loopback: {cfg_body}");
+
+    let payload = json!({
+        "type": "rabbitmq",
+        "server": format!("127.0.0.1:{port}"),
+        "username": "guest",
+        "password": "guest"
+    });
+    let started = std::time::Instant::now();
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", payload.clone(), &token)
+        .await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, 204, "connector probe should succeed: {body:?}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1200),
+        "connector probe must bound CloseOk wait, took {elapsed:?}"
+    );
+
+    let ssrf = broker_config::SsrfConf {
+        enable: true,
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        deny_cidrs: Vec::new(),
+        deny_hosts: Vec::new(),
+    };
+    let started = std::time::Instant::now();
+    let res = crate::v5::rules::probe_rabbitmq_endpoint_ssrf(
+        &payload,
+        &ssrf,
+        std::time::Duration::from_millis(1500),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert!(res.is_ok(), "direct helper should succeed: {res:?}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1200),
+        "direct helper must bound CloseOk wait, took {elapsed:?}"
+    );
+
+    // actions_probe must use the stored RabbitMQ connector document.
+    let (st, conn_body) = server
+        .post_auth(
+            "/api/v1/connectors",
+            json!({
+                "name": "rmq-probe-act-conn",
+                "type": "rabbitmq",
+                "server": format!("127.0.0.1:{port}"),
+                "username": "guest",
+                "password": "guest"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 201, "create rabbitmq connector: {conn_body:?}");
+    let (st, body) = server
+        .post_auth(
+            "/api/v1/actions_probe",
+            json!({
+                "type": "rabbitmq",
+                "connector": "rmq-probe-act-conn",
+                "routing_key": "telemetry"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        st, 204,
+        "actions_probe rabbitmq via stored connector must pass: {body:?}"
+    );
+
+    server_task.abort();
+}
+
+#[cfg(not(feature = "rabbitmq"))]
+#[tokio::test]
+async fn probe_rabbitmq_reports_disabled_without_feature() {
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .post_auth(
+            "/api/v1/connectors_probe",
+            json!({
+                "type": "rabbitmq",
+                "server": "127.0.0.1:5672",
+                "username": "guest",
+                "password": "guest"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "disabled rabbitmq must return 400: {body:?}");
+    assert!(
+        body.to_string().contains("rabbitmq feature is disabled"),
+        "must report feature disabled: {body:?}"
+    );
+}
+
+#[tokio::test]
+async fn probe_s3_auth_aliases_access_denied_host_port_and_body_cap() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let saw_sigv4 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mode_bg = std::sync::Arc::clone(&mode);
+    let sig_bg = std::sync::Arc::clone(&saw_sigv4);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake s3");
+    let port = listener.local_addr().expect("local addr").port();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mode = std::sync::Arc::clone(&mode_bg);
+            let saw_sigv4 = std::sync::Arc::clone(&sig_bg);
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                if req.to_ascii_lowercase().contains("aws4-hmac-sha256") {
+                    saw_sigv4.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                match mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    0 => {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    }
+                    1 => {
+                        let body = b"<Error><Code>AccessDenied</Code></Error>";
+                        let resp = format!(
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                    }
+                    2 => {
+                        let body = b"<Error><Code>SignatureDoesNotMatch</Code></Error>";
+                        let resp = format!(
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                    }
+                    _ => {
+                        // Oversized chunked 403 body (> 64 KiB).
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n",
+                            )
+                            .await;
+                        let chunk = vec![b'A'; 4096];
+                        for _ in 0..20 {
+                            if stream
+                                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                                .await
+                                .is_err()
+                                || stream.write_all(&chunk).await.is_err()
+                                || stream.write_all(b"\r\n").await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        let _ = stream.write_all(b"0\r\n\r\n").await;
+                    }
+                }
+            });
+        }
+    });
+
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (st, cfg_body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"], "deny_cidrs": []}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "allow loopback: {cfg_body}");
+
+    // 1. access_key/secret_key aliases + host + separate port (ssl.enable=false) -> signed 204.
+    mode.store(0, std::sync::atomic::Ordering::SeqCst);
+    let aliased = json!({
+        "type": "s3",
+        "host": "127.0.0.1",
+        "port": port,
+        "ssl": {"enable": false},
+        "region": "us-east-1",
+        "access_key": "AKIAEXAMPLE",
+        "secret_key": "SECRETEXAMPLE"
+    });
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased.clone(), &token)
+        .await;
+    assert_eq!(st, 204, "aliased host+port probe must pass: {body:?}");
+    assert!(
+        saw_sigv4.load(std::sync::atomic::Ordering::SeqCst),
+        "probe must send SigV4 Authorization header for access_key/secret_key"
+    );
+
+    // 2. Signed 403 AccessDenied -> 204.
+    mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased.clone(), &token)
+        .await;
+    assert_eq!(st, 204, "signed AccessDenied must pass: {body:?}");
+
+    // 3. Unsigned 403 AccessDenied -> 400 TEST_FAILED.
+    let unsigned =
+        json!({"type": "s3", "host": "127.0.0.1", "port": port, "ssl": {"enable": false}});
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", unsigned, &token)
+        .await;
+    assert_eq!(st, 400, "unsigned AccessDenied must fail: {body:?}");
+
+    // 4. Signed 403 SignatureDoesNotMatch -> 400 TEST_FAILED.
+    mode.store(2, std::sync::atomic::Ordering::SeqCst);
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased.clone(), &token)
+        .await;
+    assert_eq!(st, 400, "SignatureDoesNotMatch must fail: {body:?}");
+
+    let ssrf = broker_config::SsrfConf {
+        enable: true,
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        deny_cidrs: Vec::new(),
+        deny_hosts: Vec::new(),
+    };
+    assert!(
+        !crate::v5::action_validation::probe_connector_reachable_with_ssrf(&aliased, &ssrf).await,
+        "live status probe must fail on SignatureDoesNotMatch"
+    );
+    mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        crate::v5::action_validation::probe_connector_reachable_with_ssrf(&aliased, &ssrf).await,
+        "live status probe must pass on signed AccessDenied"
+    );
+
+    // 5. Oversized chunked 403 body -> 400 TEST_FAILED (capped at 16 KiB).
+    mode.store(3, std::sync::atomic::Ordering::SeqCst);
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased, &token)
+        .await;
+    assert_eq!(st, 400, "oversized chunked 403 must fail closed: {body:?}");
+    assert!(
+        body.to_string().contains("16 KiB"),
+        "must report capped body overflow: {body:?}"
+    );
+
+    // 6. actions_probe uses the stored S3 connector document when the body names only `connector`.
+    #[cfg(feature = "s3")]
+    {
+        let (st, conn_body) = server
+            .post_auth(
+                "/api/v1/connectors",
+                json!({
+                    "name": "s3-probe-act-conn",
+                    "type": "s3",
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "ssl": {"enable": false},
+                    "region": "us-east-1",
+                    "access_key": "AKIAEXAMPLE",
+                    "secret_key": "SECRETEXAMPLE"
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(st, 201, "create s3 connector: {conn_body:?}");
+        let act_probe = json!({
+            "type": "s3",
+            "connector": "s3-probe-act-conn",
+            "bucket": "telemetry",
+            "key": "cn12/${seq}.json"
+        });
+        mode.store(0, std::sync::atomic::Ordering::SeqCst);
+        let (st, body) = server
+            .post_auth("/api/v1/actions_probe", act_probe.clone(), &token)
+            .await;
+        assert_eq!(
+            st, 204,
+            "actions_probe valid s3 connector must pass: {body:?}"
+        );
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        let (st, body) = server
+            .post_auth("/api/v1/actions_probe", act_probe, &token)
+            .await;
+        assert_eq!(
+            st, 400,
+            "actions_probe wrong-key s3 connector must fail: {body:?}"
+        );
+    }
+
+    srv.abort();
+}

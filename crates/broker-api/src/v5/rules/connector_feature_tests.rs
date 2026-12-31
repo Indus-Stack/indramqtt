@@ -309,6 +309,7 @@ async fn test_enabled_s3_through_rule_engine() {
         batch_size: 1,
         batch_bytes: 5 * 1024 * 1024,
         batch_timeout_ms: 10,
+        content_template: None,
         timeout_ms: None,
     };
     let sink = Arc::new(S3Sink::new(config, transport.clone()).expect("valid sink"));

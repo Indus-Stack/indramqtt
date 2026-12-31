@@ -7,12 +7,12 @@ use ring::{digest, hmac};
 use serde_json::json;
 
 use crate::support::{
-    create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
-    start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    action_diagnostics, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
+    probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
+    wait_until, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
-const IMAGE: &str = "minio/minio:RELEASE.2024-11-07T00-52-20Z";
+const IMAGE: &str = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z";
 const ACCESS_KEY: &str = "indraadmin";
 const SECRET_KEY: &str = "indrapass";
 const REGION: &str = "us-east-1";
@@ -106,7 +106,7 @@ async fn cn12_s3_minio_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_MINIO_PORT", 19000);
     let port_map = format!("{port}:9000");
-    let _guard = DockerGuard::start(
+    let _guard = DockerGuard::start_with_cmd(
         "indra-e2e-minio",
         IMAGE,
         &[
@@ -116,10 +116,8 @@ async fn cn12_s3_minio_docker_e2e() {
             "MINIO_ROOT_USER=indraadmin",
             "-e",
             "MINIO_ROOT_PASSWORD=indrapass",
-            "--",
-            "server",
-            "/data",
         ],
+        &["server", "/data"],
     );
     wait_for_tcp(&host, port, READY_TIMEOUT).await;
 
@@ -233,19 +231,23 @@ async fn cn12_s3_minio_docker_e2e() {
             &host,
             port,
             &format!("/{BUCKET}"),
-            "list-type=2&prefix=cn12/",
+            "list-type=2&prefix=cn12%2F",
         )
         .await;
+        let status = resp.status();
         let xml = resp.text().await.unwrap_or_default();
         let found = extract_xml_keys(&xml);
         if found.len() >= MESSAGE_COUNT {
             break found;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for 20 s3 objects in minio (got {})",
-            found.len()
-        );
+        if tokio::time::Instant::now() >= deadline {
+            let diag = action_diagnostics(&api, broker.api_port(), &action_id).await;
+            let preview: String = xml.chars().take(300).collect();
+            panic!(
+                "timed out waiting for 20 s3 objects in minio (got {}, list_status={status}, list_body={preview:?}); {diag}",
+                found.len()
+            );
+        }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     };
 

@@ -6,9 +6,9 @@ use redis::AsyncCommands;
 use serde_json::json;
 
 use crate::support::{
-    create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
-    start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    action_diagnostics, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
+    probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
+    wait_until, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "redis:7-alpine";
@@ -19,17 +19,11 @@ async fn cn05_redis_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_REDIS_PORT", 16379);
     let port_map = format!("{port}:6379");
-    let _guard = DockerGuard::start(
+    let _guard = DockerGuard::start_with_cmd(
         "indra-e2e-redis",
         IMAGE,
-        &[
-            "-p",
-            &port_map,
-            "--",
-            "redis-server",
-            "--requirepass",
-            "indrapass",
-        ],
+        &["-p", &port_map],
+        &["redis-server", "--requirepass", "indrapass"],
     );
     wait_for_tcp(&host, port, READY_TIMEOUT).await;
 
@@ -130,10 +124,13 @@ async fn cn05_redis_docker_e2e() {
         if keys.len() >= MESSAGE_COUNT {
             break;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for 20 redis hashes"
-        );
+        if tokio::time::Instant::now() >= deadline {
+            let diag = action_diagnostics(&api, broker.api_port(), &action_id).await;
+            panic!(
+                "timed out waiting for 20 redis hashes; keys={}; {diag}",
+                keys.len()
+            );
+        }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 

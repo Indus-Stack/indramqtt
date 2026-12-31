@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::support::{
     closed_port, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
     probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
-    wait_until, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    wait_until, wait_until_action, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "wiremock/wiremock:3.9.1";
@@ -110,21 +110,30 @@ async fn cn01_http_wiremock_docker_e2e() {
     mqtt_publish_qos1_batch(broker.mqtt_port(), "cn01-pub", &messages).await;
 
     // Verify all 20 requests recorded by WireMock with expected fields.
-    wait_until("20 wiremock requests", DELIVERY_TIMEOUT, || async {
-        let Ok(resp) = http
-            .get(format!("{base_url}/__admin/requests"))
-            .send()
-            .await
-        else {
-            return false;
-        };
-        let Ok(val) = resp.json::<serde_json::Value>().await else {
-            return false;
-        };
-        val["requests"]
-            .as_array()
-            .is_some_and(|arr| arr.len() >= MESSAGE_COUNT)
-    })
+    wait_until_action(
+        "20 wiremock requests",
+        DELIVERY_TIMEOUT,
+        &api,
+        broker.api_port(),
+        &action_id,
+        || async {
+            let Ok(resp) = http
+                .get(format!("{base_url}/__admin/requests"))
+                .send()
+                .await
+            else {
+                return (false, "journal_request_error".to_string());
+            };
+            let Ok(val) = resp.json::<serde_json::Value>().await else {
+                return (false, "journal_json_error".to_string());
+            };
+            let count = val["requests"].as_array().map(|arr| arr.len());
+            (
+                count.is_some_and(|c| c >= MESSAGE_COUNT),
+                format!("requests={count:?}"),
+            )
+        },
+    )
     .await;
 
     let journal: serde_json::Value = http

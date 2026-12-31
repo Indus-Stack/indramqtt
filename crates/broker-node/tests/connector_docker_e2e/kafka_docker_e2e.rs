@@ -7,9 +7,9 @@ use rdkafka::{ClientConfig, Message};
 use serde_json::json;
 
 use crate::support::{
-    closed_port, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
-    probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    action_diagnostics, closed_port, create_action, create_connector, create_rule,
+    mqtt_publish_qos1_batch, probe_connector, start_broker, target_host, target_port,
+    telemetry_messages, wait_for_tcp, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "apache/kafka:3.9.0";
@@ -132,17 +132,18 @@ async fn cn02_kafka_docker_e2e() {
             received.push((key, val));
         }
     }
-    assert_eq!(
-        received.len(),
-        MESSAGE_COUNT,
-        "expected {MESSAGE_COUNT} kafka records, got {}",
-        received.len()
-    );
+    if received.len() != MESSAGE_COUNT {
+        let diag = action_diagnostics(&api, broker.api_port(), &action_id).await;
+        panic!(
+            "expected {MESSAGE_COUNT} kafka records, got {}; {diag}",
+            received.len()
+        );
+    }
     assert!(
         received
             .iter()
             .any(|(k, v)| k == "cn02-pub" && v.contains("20.5") && v.contains("O'Reilly")),
-        "expected key=cn02-pub and templated value in Kafka records"
+        "expected key=cn02-pub and templated value in Kafka records, received={received:?}"
     );
 
     broker.stop();

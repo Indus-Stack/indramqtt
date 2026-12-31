@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::support::{
     create_action, create_connector, create_rule, mqtt_publish_qos1_batch, probe_connector,
     start_broker, target_host, target_port, telemetry_messages, wait_for_tcp, wait_until,
-    DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    wait_until_action, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "mongo:7";
@@ -125,11 +125,19 @@ async fn cn06_mongodb_docker_e2e() {
     let messages = telemetry_messages("e2e/cn06");
     mqtt_publish_qos1_batch(broker.mqtt_port(), "cn06-pub", &messages).await;
 
-    wait_until("20 mongodb documents", DELIVERY_TIMEOUT, || async {
-        coll.count_documents(doc! {})
-            .await
-            .is_ok_and(|c| c >= MESSAGE_COUNT as u64)
-    })
+    wait_until_action(
+        "20 mongodb documents",
+        DELIVERY_TIMEOUT,
+        &api,
+        broker.api_port(),
+        &action_id,
+        || async {
+            match coll.count_documents(doc! {}).await {
+                Ok(c) => (c >= MESSAGE_COUNT as u64, format!("docs={c}")),
+                Err(e) => (false, format!("count_error={e}")),
+            }
+        },
+    )
     .await;
 
     let docs: Vec<Document> = coll

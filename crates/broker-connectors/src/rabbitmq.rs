@@ -78,26 +78,48 @@ impl RabbitMqSinkConfig {
     }
 }
 
+/// Render one template string via `render_event_template` (supporting
+/// `${topic}`, `${payload}`, `${clientid}`, `${payload.<field>}`, and
+/// top-level rule-projected fields like `${temp}` / `${note}`). Returns an
+/// error on non-UTF-8 payloads when `${payload}` is used, or on unresolved
+/// placeholders.
+pub fn render_template_checked(template: &str, topic: &str, payload: &[u8]) -> Result<String> {
+    if std::str::from_utf8(payload).is_err() && template.contains("${payload}") {
+        return Err(ConnectorError::Dispatch(
+            "rabbitmq payload template needs UTF-8 bytes".to_string(),
+        ));
+    }
+    let vars = [("topic", topic.to_string())];
+    let raw = super::current_raw_payload();
+    super::render_event_template(template, &vars, payload, raw.as_deref())
+        .map_err(|err| ConnectorError::Dispatch(format!("rabbitmq template error: {err}")))
+}
+
 /// Render `${topic}` then translate MQTT slashes to AMQP dots:
 /// `sensor.${topic}` with `a/b` becomes `sensor.a.b`.
 pub fn render_routing_key(template: &str, topic: &str) -> String {
     template.replace("${topic}", topic).replace('/', ".")
 }
 
-/// Render one body or header value template: `${topic}` takes the
-/// event topic, `${payload}` takes the raw event bytes as text.
+/// Render one body or header value template via `render_event_template`
+/// (supporting `${topic}`, `${payload}`, `${clientid}`, `${payload.<field>}`,
+/// and top-level rule-projected fields like `${temp}` / `${note}`). Falls back
+/// to literal `${topic}` / `${payload}` replacement if a template contains an
+/// unresolved placeholder.
 pub fn render_body_template_string(template: &str, topic: &str, payload: &[u8]) -> String {
-    template
-        .replace("${topic}", topic)
-        .replace("${payload}", &String::from_utf8_lossy(payload))
+    let vars = [("topic", topic.to_string())];
+    let raw = super::current_raw_payload();
+    super::render_event_template(template, &vars, payload, raw.as_deref()).unwrap_or_else(|_| {
+        template
+            .replace("${topic}", topic)
+            .replace("${payload}", &String::from_utf8_lossy(payload))
+    })
 }
 
-/// Render one body template, failing closed on non-UTF-8 bytes.
+/// Render one body template, returning `None` on non-UTF-8 `${payload}` or
+/// unresolved placeholders.
 pub fn render_body_template(template: &str, topic: &str, payload: &[u8]) -> Option<String> {
-    if std::str::from_utf8(payload).is_err() && template.contains("${payload}") {
-        return None;
-    }
-    Some(render_body_template_string(template, topic, payload))
+    render_template_checked(template, topic, payload).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -302,8 +324,43 @@ pub(crate) fn endpoint_without_credentials(endpoint: &str) -> String {
     }
 }
 
+/// Percent-encode a URL userinfo or path component so special characters
+/// (`/`, `#`, `%`, `@`, `:`, `?`, spaces) round-trip safely in AMQP URLs.
+pub fn percent_encode_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Percent-decode a URL userinfo or path component. Invalid escapes pass through.
+fn percent_decode_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Parse `amqp://[user[:pass]@]host[:port][/vhost]` (defaults guest /
-/// guest, 5672, `/`; `%2f` decodes to `/` in the vhost) into
+/// guest, 5672, `/`; percent-encoded userinfo and vhost are decoded) into
 /// `(host, port, username, password, vhost)`.
 pub(crate) fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String, String, String)> {
     let rest = endpoint.strip_prefix("amqp://").ok_or_else(|| {
@@ -316,7 +373,7 @@ pub(crate) fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String, Str
         Some((authority, vhost)) => (authority, vhost),
         None => (rest, ""),
     };
-    let vhost = vhost_raw.replace("%2f", "/").replace("%2F", "/");
+    let vhost = percent_decode_component(vhost_raw);
     let vhost = if vhost.is_empty() {
         "/".to_string()
     } else {
@@ -326,26 +383,55 @@ pub(crate) fn parse_endpoint(endpoint: &str) -> Result<(String, u16, String, Str
         Some((credentials, hostport)) => (credentials, hostport),
         None => ("guest:guest", authority),
     };
-    let (username, password) = match credentials.split_once(':') {
-        Some((user, pass)) => (user.to_string(), pass.to_string()),
-        None => (credentials.to_string(), String::new()),
+    let (raw_user, raw_pass) = match credentials.split_once(':') {
+        Some((user, pass)) => (user, pass),
+        None => (credentials, ""),
     };
+    let username = percent_decode_component(raw_user);
+    let password = percent_decode_component(raw_pass);
     if username.is_empty() {
         return Err(ConnectorError::Dispatch(
             "rabbitmq endpoint needs a username".to_string(),
         ));
     }
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((host, port)) => (
-            host.to_string(),
-            port.parse::<u16>().map_err(|_| {
+    let (host, port) = if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return Err(ConnectorError::Dispatch(format!(
+                "rabbitmq unclosed IPv6 literal in {:?}",
+                endpoint_without_credentials(endpoint)
+            )));
+        };
+        let port = if after.is_empty() {
+            5672
+        } else if let Some(port_str) = after.strip_prefix(':') {
+            port_str.parse::<u16>().map_err(|_| {
                 ConnectorError::Dispatch(format!(
                     "rabbitmq bad port in {:?}",
                     endpoint_without_credentials(endpoint)
                 ))
-            })?,
-        ),
-        None => (hostport.to_string(), 5672),
+            })?
+        } else {
+            return Err(ConnectorError::Dispatch(format!(
+                "rabbitmq bad hostport in {:?}",
+                endpoint_without_credentials(endpoint)
+            )));
+        };
+        (ipv6.to_string(), port)
+    } else if hostport.matches(':').count() > 1 {
+        (hostport.to_string(), 5672)
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((host, port)) => (
+                host.to_string(),
+                port.parse::<u16>().map_err(|_| {
+                    ConnectorError::Dispatch(format!(
+                        "rabbitmq bad port in {:?}",
+                        endpoint_without_credentials(endpoint)
+                    ))
+                })?,
+            ),
+            None => (hostport.to_string(), 5672),
+        }
     };
     if host.is_empty() {
         return Err(ConnectorError::Dispatch(format!(
@@ -389,6 +475,61 @@ impl RabbitMqTransport for LapinRabbitTransport {
     }
 }
 
+/// Extract `(host, port)` from an `amqp://` endpoint URL.
+pub fn parse_endpoint_host_port(endpoint: &str) -> Result<(String, u16)> {
+    let (host, port, _, _, _) = parse_endpoint(endpoint)?;
+    Ok((host, port))
+}
+
+/// Replace the host in an `amqp://` endpoint URL with a pre-resolved literal
+/// IP address so `lapin` connects to the exact SSRF-validated socket address.
+pub fn rewrite_endpoint_ip(endpoint: &str, ip: std::net::IpAddr) -> Result<String> {
+    let (_, port, username, password, vhost) = parse_endpoint(endpoint)?;
+    let enc_user = percent_encode_component(&username);
+    let enc_pass = percent_encode_component(&password);
+    let enc_vhost = if vhost == "/" {
+        "%2f".to_string()
+    } else {
+        percent_encode_component(&vhost)
+    };
+    let host_literal = match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    Ok(format!(
+        "amqp://{enc_user}:{enc_pass}@{host_literal}:{port}/{enc_vhost}"
+    ))
+}
+
+/// Probe an AMQP 0-9-1 endpoint by opening a real authenticated connection
+/// (verifying username, password, and virtual host) within `timeout`, then
+/// sending a bounded best-effort `Connection.Close`. Error messages redact
+/// credentials.
+pub async fn probe_amqp_endpoint(endpoint: &str, timeout: std::time::Duration) -> Result<()> {
+    parse_endpoint(endpoint)?;
+    let safe = endpoint_without_credentials(endpoint);
+    let deadline = tokio::time::Instant::now() + timeout;
+    let conn = tokio::time::timeout_at(
+        deadline,
+        lapin::Connection::connect(endpoint, lapin::ConnectionProperties::default()),
+    )
+    .await
+    .map_err(|_| {
+        ConnectorError::Connection(format!(
+            "rabbitmq probe to {safe} timed out after {}ms",
+            timeout.as_millis()
+        ))
+    })?
+    .map_err(|err| ConnectorError::Connection(format!("rabbitmq probe to {safe} failed: {err}")))?;
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let close_timeout = remaining.min(std::time::Duration::from_millis(250));
+    if !close_timeout.is_zero() {
+        let _ = tokio::time::timeout(close_timeout, conn.close(200, "probe".into())).await;
+    }
+    drop(conn);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Sink.
 // ---------------------------------------------------------------------------
@@ -424,13 +565,9 @@ impl RabbitMqSink {
 impl Sink for RabbitMqSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> super::Result<()> {
         let body = match &self.config.payload_template {
-            Some(template) => Bytes::from(
-                render_body_template(template, topic.as_str(), payload).ok_or_else(|| {
-                    ConnectorError::Dispatch(
-                        "rabbitmq payload template needs UTF-8 bytes".to_string(),
-                    )
-                })?,
-            ),
+            Some(template) => {
+                Bytes::from(render_template_checked(template, topic.as_str(), payload)?)
+            }
             None => payload.clone(),
         };
         let mut headers = vec![
@@ -450,27 +587,22 @@ impl Sink for RabbitMqSink {
         for (name, template) in &self.config.extra_headers {
             headers.push((
                 name.clone(),
-                FieldValue::Str(render_body_template_string(
-                    template,
-                    topic.as_str(),
-                    payload,
-                )),
+                FieldValue::Str(render_template_checked(template, topic.as_str(), payload)?),
             ));
         }
-        let properties = self
-            .config
-            .properties_template
-            .iter()
-            .map(|(k, tmpl)| {
-                (
-                    k.clone(),
-                    render_body_template_string(tmpl, topic.as_str(), payload),
-                )
-            })
-            .collect();
+        let mut properties = Vec::with_capacity(self.config.properties_template.len());
+        for (k, tmpl) in &self.config.properties_template {
+            properties.push((
+                k.clone(),
+                render_template_checked(tmpl, topic.as_str(), payload)?,
+            ));
+        }
+        let routing_key =
+            render_template_checked(&self.config.routing_key_template, topic.as_str(), payload)?
+                .replace('/', ".");
         let publish = AmqpPublish {
             exchange: self.config.exchange.clone(),
-            routing_key: render_routing_key(&self.config.routing_key_template, topic.as_str()),
+            routing_key,
             delivery_mode: self.config.delivery_mode,
             timestamp_secs: now_secs(),
             headers,
@@ -553,6 +685,27 @@ mod tests {
         assert!(parse_endpoint("http://x").is_err());
         assert!(parse_endpoint("amqp://:nopass@h").is_err());
         assert!(parse_endpoint("amqp://h:notaport").is_err());
+
+        let enc_user = percent_encode_component("u/a#b%c@d");
+        let enc_pass = percent_encode_component("p/a#b%c@d");
+        let enc_vhost = percent_encode_component("v/a#b%c");
+        let special = format!("amqp://{enc_user}:{enc_pass}@127.0.0.1:5672/{enc_vhost}");
+        let (host, port, user, pass, vhost) = parse_endpoint(&special).expect("special chars");
+        assert_eq!(host, "127.0.0.1");
+        assert_eq!(port, 5672);
+        assert_eq!(user, "u/a#b%c@d");
+        assert_eq!(pass, "p/a#b%c@d");
+        assert_eq!(vhost, "v/a#b%c");
+
+        let (h, p, _, _, _) =
+            parse_endpoint("amqp://guest:guest@[2001:db8::1]:5673/%2f").expect("ipv6 with port");
+        assert_eq!((h.as_str(), p), ("2001:db8::1", 5673));
+        let (h, p, _, _, _) =
+            parse_endpoint("amqp://guest:guest@[2001:db8::1]/%2f").expect("bracketed ipv6");
+        assert_eq!((h.as_str(), p), ("2001:db8::1", 5672));
+        let (h, p, _, _, _) =
+            parse_endpoint("amqp://guest:guest@2001:db8::1/%2f").expect("unbracketed ipv6");
+        assert_eq!((h.as_str(), p), ("2001:db8::1", 5672));
     }
 
     #[test]
@@ -563,6 +716,17 @@ mod tests {
         );
         assert_eq!(render_routing_key("${topic}", "a/b"), "a.b");
         assert_eq!(render_routing_key("plain", "a/b"), "plain");
+
+        let rendered = render_body_template(
+            r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#,
+            "e2e/cn10/0",
+            br#"{"clientid":"cn10-pub","temp":20.5,"note":"O'Reilly"}"#,
+        )
+        .expect("renders rule-projected template");
+        assert_eq!(
+            rendered,
+            r#"{"clientid":"cn10-pub","temp":20.5,"note":"O'Reilly"}"#
+        );
     }
 
     #[test]
@@ -641,11 +805,160 @@ mod tests {
         assert_eq!(publishes[0].delivery_mode, 2);
     }
 
+    #[tokio::test]
+    async fn test_sink_renders_rule_fields_across_body_headers_properties_and_routing_key() {
+        let transport = Arc::new(MemoryAmqpTransport::new());
+        let mut cfg = test_config();
+        cfg.routing_key_template = "sensor.${clientid}.${topic}".to_string();
+        cfg.payload_template =
+            Some(r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#.to_string());
+        cfg.extra_headers = vec![("x-client".to_string(), "${clientid}".to_string())];
+        cfg.properties_template = vec![("correlation_id".to_string(), "${note}".to_string())];
+        let sink = RabbitMqSink::new(cfg, transport.clone()).expect("valid sink");
+        let payload =
+            Bytes::from_static(br#"{"clientid":"cn10-pub","temp":20.5,"note":"O'Reilly"}"#);
+        sink.send(
+            &Topic::new("e2e/cn10/0").unwrap(),
+            &payload,
+            QoS::AtLeastOnce,
+        )
+        .await
+        .expect("delivers");
+        let publishes = transport.publishes();
+        assert_eq!(publishes.len(), 1);
+        assert_eq!(publishes[0].routing_key, "sensor.cn10-pub.e2e.cn10.0");
+        assert_eq!(
+            std::str::from_utf8(&publishes[0].body).unwrap(),
+            r#"{"clientid":"cn10-pub","temp":20.5,"note":"O'Reilly"}"#
+        );
+        assert!(publishes[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "x-client" && *v == FieldValue::Str("cn10-pub".to_string())));
+        assert!(publishes[0]
+            .properties
+            .iter()
+            .any(|(k, v)| k == "correlation_id" && v == "O'Reilly"));
+    }
+
+    #[tokio::test]
+    async fn test_sink_rejects_unknown_placeholder_in_any_template() {
+        let payload = Bytes::from_static(br#"{"clientid":"cn10-pub"}"#);
+        for (name, cfg) in [
+            ("body", {
+                let mut c = test_config();
+                c.payload_template = Some("${missing_field}".to_string());
+                c
+            }),
+            ("header", {
+                let mut c = test_config();
+                c.extra_headers = vec![("x-bad".to_string(), "${missing_field}".to_string())];
+                c
+            }),
+            ("property", {
+                let mut c = test_config();
+                c.properties_template =
+                    vec![("correlation_id".to_string(), "${missing_field}".to_string())];
+                c
+            }),
+            ("routing_key", {
+                let mut c = test_config();
+                c.routing_key_template = "sensor.${missing_field}".to_string();
+                c
+            }),
+        ] {
+            let transport = Arc::new(MemoryAmqpTransport::new());
+            let sink = RabbitMqSink::new(cfg, transport.clone()).expect("valid sink");
+            let err = sink
+                .send(&Topic::new("a/b").unwrap(), &payload, QoS::AtLeastOnce)
+                .await
+                .expect_err(&format!("{name} should reject unknown placeholder"));
+            assert!(matches!(err, ConnectorError::Dispatch(_)));
+            assert!(transport.publishes().is_empty());
+        }
+    }
+
     #[test]
     fn test_driver_transport_rejects_bad_endpoint() {
         assert!(LapinRabbitTransport::new("http://x").is_err());
         assert!(LapinRabbitTransport::new("").is_err());
         assert!(LapinRabbitTransport::new("amqp://guest:guest@127.0.0.1:5672/%2f").is_ok());
+    }
+
+    #[tokio::test]
+    async fn probe_amqp_endpoint_bounds_shutdown_when_close_ok_withheld() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn method_frame(class_id: u16, method_id: u16, args: &[u8]) -> Vec<u8> {
+            let mut payload = Vec::with_capacity(4 + args.len());
+            payload.extend_from_slice(&class_id.to_be_bytes());
+            payload.extend_from_slice(&method_id.to_be_bytes());
+            payload.extend_from_slice(args);
+            let mut out = Vec::with_capacity(8 + payload.len());
+            out.push(FRAME_METHOD);
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(&payload);
+            out.push(FRAME_END);
+            out
+        }
+
+        async fn read_frame(stream: &mut tokio::net::TcpStream) {
+            let mut hdr = [0u8; 7];
+            stream.read_exact(&mut hdr).await.expect("read frame hdr");
+            let size = u32::from_be_bytes([hdr[3], hdr[4], hdr[5], hdr[6]]) as usize;
+            let mut body = vec![0u8; size + 1];
+            stream.read_exact(&mut body).await.expect("read frame body");
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fake amqp");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut proto = [0u8; 8];
+            stream.read_exact(&mut proto).await.expect("proto header");
+            let mut start = vec![0, 9];
+            start.extend_from_slice(&0u32.to_be_bytes());
+            start.extend_from_slice(&(5u32).to_be_bytes());
+            start.extend_from_slice(b"PLAIN");
+            start.extend_from_slice(&(5u32).to_be_bytes());
+            start.extend_from_slice(b"en_US");
+            stream
+                .write_all(&method_frame(10, 10, &start))
+                .await
+                .expect("send start");
+            read_frame(&mut stream).await; // StartOk
+            let mut tune = Vec::new();
+            tune.extend_from_slice(&0u16.to_be_bytes());
+            tune.extend_from_slice(&131072u32.to_be_bytes());
+            tune.extend_from_slice(&0u16.to_be_bytes());
+            stream
+                .write_all(&method_frame(10, 30, &tune))
+                .await
+                .expect("send tune");
+            read_frame(&mut stream).await; // TuneOk
+            read_frame(&mut stream).await; // Open
+            stream
+                .write_all(&method_frame(10, 41, &[0u8]))
+                .await
+                .expect("send open-ok");
+            read_frame(&mut stream).await; // Close — withhold CloseOk and hold socket open
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+
+        let endpoint = format!("amqp://guest:guest@127.0.0.1:{}/%2f", addr.port());
+        let started = std::time::Instant::now();
+        let res = probe_amqp_endpoint(&endpoint, std::time::Duration::from_millis(1500)).await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        assert!(res.is_ok(), "probe should succeed on OpenOk: {res:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1200),
+            "probe must bound CloseOk wait, took {elapsed:?}"
+        );
     }
 
     #[test]

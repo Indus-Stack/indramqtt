@@ -762,6 +762,9 @@ pub fn rdkafka_client_config(config: &ConfluentKafkaConfig) -> rdkafka::config::
             config.timeout().as_millis().to_string(),
         )
         .set("compression.type", config.compression.as_rdkafka_str());
+    if config.random_partition {
+        client.set("partitioner", "random");
+    }
     client
 }
 

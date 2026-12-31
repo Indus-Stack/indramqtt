@@ -115,6 +115,10 @@ pub struct AzureBlobSinkConfig {
     /// Buffer capacity (`None` = unbounded).
     #[serde(default)]
     pub buffer_capacity: Option<usize>,
+    /// Optional per-row content template rendered via `render_event_template`
+    /// when non-default (not empty, `${.}`, or `${payload}`).
+    #[serde(default)]
+    pub content_template: Option<String>,
     /// Request timeout in ms (default 5000).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
@@ -982,7 +986,29 @@ impl AzureBlobSink {
                 "azure_blob buffer limit reached".to_string(),
             ));
         }
-        let row = render_row(topic, payload, qos, now_millis())?;
+        let row = match self
+            .config
+            .content_template
+            .as_deref()
+            .filter(|s| !s.is_empty() && *s != "${.}" && *s != "${payload}")
+        {
+            Some(tmpl) => {
+                let vars = [("topic", topic.as_str().to_string())];
+                let raw = broker_connectors::current_raw_payload();
+                let line =
+                    broker_connectors::render_event_template(tmpl, &vars, payload, raw.as_deref())
+                        .map_err(|err| {
+                            ConnectorError::Dispatch(format!(
+                                "azure_blob content template error: {err}"
+                            ))
+                        })?;
+                AzureBlobRow {
+                    topic: topic.as_str().to_string(),
+                    line,
+                }
+            }
+            None => render_row(topic, payload, qos, now_millis())?,
+        };
         let added = row.line.len() + 1; // line plus its newline
         let mut buffer = self.buffer.lock();
         let full = buffer.queue.push(row);
@@ -1046,6 +1072,7 @@ mod tests {
             max_bytes_per_blob: Some(10_485_760),
             flush_interval_secs: 60,
             buffer_capacity: None,
+            content_template: None,
             timeout_ms: None,
         }
     }
@@ -1068,6 +1095,36 @@ mod tests {
                 .contains("azure_blob buffer_capacity must be >= 1"),
             "got: {err}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_azure_blob_content_template_renders_rule_fields_and_rejects_unknown() {
+        let transport = Arc::new(MockAzureBlobTransport::new());
+        let mut cfg = test_config();
+        cfg.max_records_per_blob = Some(1);
+        cfg.content_template =
+            Some(r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#.to_string());
+        let sink = AzureBlobSink::new(cfg, transport.clone()).expect("valid sink");
+        let payload = Bytes::from_static(br#"{"clientid":"az-pub","temp":20.5,"note":"O'Reilly"}"#);
+        sink.send(&Topic::new("e2e/az/0").unwrap(), &payload, QoS::AtLeastOnce)
+            .await
+            .expect("sends templated row");
+        let puts = transport.puts();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(
+            std::str::from_utf8(&puts[0].body).unwrap(),
+            "{\"clientid\":\"az-pub\",\"temp\":20.5,\"note\":\"O'Reilly\"}\n"
+        );
+
+        let mut bad_cfg = test_config();
+        bad_cfg.content_template = Some("${missing_field}".to_string());
+        let bad_sink = AzureBlobSink::new(bad_cfg, Arc::new(MockAzureBlobTransport::new()))
+            .expect("valid sink");
+        let err = bad_sink
+            .send(&Topic::new("e2e/az/0").unwrap(), &payload, QoS::AtLeastOnce)
+            .await
+            .expect_err("unknown placeholder must error");
+        assert!(matches!(err, ConnectorError::Dispatch(_)));
     }
 
     #[test]
@@ -1903,6 +1960,7 @@ mod tests {
             max_bytes_per_blob: Some(10_485_760),
             flush_interval_secs: 60,
             buffer_capacity: None,
+            content_template: None,
             timeout_ms: Some(15_000),
         };
         config.validate().expect("qual config validates");

@@ -216,13 +216,16 @@ fn split_action_body(
     let Some(obj) = body.as_object() else {
         return Err("request body must be a JSON object".to_string());
     };
-    let raw_id = obj
-        .get("id")
-        .or_else(|| obj.get("name"))
+    let raw_name = obj
+        .get("name")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+        .map(str::trim)
+        .unwrap_or("");
+    let raw_id_field = obj
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
     // A console body carries the `{type}:{name}` key in `id`. The
     // store keys rows by the bare name. Reads accept both forms.
     let kind = obj
@@ -244,6 +247,19 @@ fn split_action_body(
     if let Some(message) = super::rules::kind_refusal(&kind) {
         return Err(message);
     }
+    // Some flat action bodies (for example `elasticsearch`) use `id` as a
+    // connector setting (document id template) alongside envelope `name`.
+    // When both are present and disagree, keep `name` as the action id and
+    // preserve `id` as an action setting instead of letting it overwrite the
+    // action id.
+    let id_is_setting = !raw_name.is_empty()
+        && !raw_id_field.is_empty()
+        && super::typed::bare_name(raw_id_field, &kind) != super::typed::bare_name(raw_name, &kind);
+    let raw_id = if id_is_setting || raw_id_field.is_empty() {
+        raw_name.to_string()
+    } else {
+        raw_id_field.to_string()
+    };
     // The path id is authoritative. The caller resolves it to the
     // stored bare id first. A body id that names another action is
     // rejected. A type change through replace stays allowed.
@@ -275,7 +291,7 @@ fn split_action_body(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let parameters = match obj.get("parameters") {
+    let mut parameters = match obj.get("parameters") {
         None => serde_json::json!({}),
         Some(value) if value.is_object() => value.clone(),
         Some(_) => return Err("field `parameters` must be an object".to_string()),
@@ -289,6 +305,16 @@ fn split_action_body(
     for (key, value) in obj {
         if !ACTION_ENVELOPE_KEYS.contains(&key.as_str()) {
             extras.insert(key.clone(), value.clone());
+        }
+    }
+    if id_is_setting {
+        if let Some(id_val) = obj.get("id") {
+            if let Some(params_obj) = parameters.as_object_mut() {
+                params_obj
+                    .entry("id".to_string())
+                    .or_insert_with(|| id_val.clone());
+            }
+            extras.insert("id".to_string(), id_val.clone());
         }
     }
     Ok(ActionRecord {
@@ -2187,5 +2213,50 @@ mod tests {
             !reason.contains("broken"),
             "the kind refusal wins over the build reason: {reason}"
         );
+    }
+
+    #[test]
+    fn flat_elasticsearch_document_id_does_not_replace_action_id() {
+        let body = serde_json::json!({
+            "name": "es_act",
+            "type": "elasticsearch",
+            "connector": "es_conn",
+            "index": "telemetry",
+            "id": "${seq}",
+            "doc": "{\"clientid\":\"${clientid}\",\"temp\":${temp}}"
+        });
+        let rec = split_action_body(&body, None).expect("POST split succeeds");
+        assert_eq!(rec.id, "es_act");
+        assert_eq!(rec.name, "es_act");
+        assert_eq!(rec.parameters["id"], "${seq}");
+        assert_eq!(rec.params["id"], "${seq}");
+
+        // Second action with the same document id template uses its own name.
+        let mut body2 = body.clone();
+        body2["name"] = serde_json::json!("es_act_2");
+        let rec2 = split_action_body(&body2, None).expect("second POST split succeeds");
+        assert_eq!(rec2.id, "es_act_2");
+        assert_eq!(rec2.parameters["id"], "${seq}");
+
+        // PUT with matching path id preserves action id and document id setting.
+        let put_ok = split_action_body(&body, Some("es_act")).expect("PUT split succeeds");
+        assert_eq!(put_ok.id, "es_act");
+        assert_eq!(put_ok.parameters["id"], "${seq}");
+
+        // PUT with mismatched name is still rejected.
+        let err = split_action_body(&body, Some("other_act"))
+            .expect_err("PUT with mismatched name must fail");
+        assert!(err.contains("does not match path id"), "{err}");
+
+        // PUT without name and with mismatched id is still rejected.
+        let no_name = serde_json::json!({
+            "id": "wrong_id",
+            "type": "elasticsearch",
+            "connector": "es_conn",
+            "index": "telemetry"
+        });
+        let err = split_action_body(&no_name, Some("es_act"))
+            .expect_err("PUT without name and mismatched id must fail");
+        assert!(err.contains("does not match path id"), "{err}");
     }
 }

@@ -682,6 +682,112 @@ async fn mv02b_stage_builds_the_sink_live_through_the_connector_store() {
     assert_eq!(sink.kind(), "influxdb");
 }
 
+#[tokio::test]
+async fn influxdb_connector_omits_measurement_and_action_supplies_or_inherits_it() {
+    let (server, _state) = crate::tests::support::TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (st, body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            serde_json::json!({"ssrf": {"enable": false}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "disable ssrf: {body}");
+
+    let (st, body) = server
+        .post_auth(
+            "/api/v1/connectors",
+            serde_json::json!({
+                "type": "influxdb",
+                "name": "i147-ifx-no-meas",
+                "server": "127.0.0.1:8086",
+                "bucket": "b",
+                "org": "o",
+                "token": "t",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        st, 201,
+        "influxdb connector without measurement must succeed: {body}"
+    );
+
+    let (st, body) = server
+        .post_auth(
+            "/api/v1/actions",
+            serde_json::json!({
+                "type": "influxdb",
+                "name": "i147-ifx-act-ok",
+                "connector": "i147-ifx-no-meas",
+                "measurement": "telemetry",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        st, 201,
+        "influxdb action with measurement must succeed: {body}"
+    );
+
+    let (st, body) = server
+        .post_auth(
+            "/api/v1/actions",
+            serde_json::json!({
+                "type": "influxdb",
+                "name": "i147-ifx-act-missing",
+                "connector": "i147-ifx-no-meas",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        st, 400,
+        "influxdb action without measurement on connector without default must 400: {body}"
+    );
+    assert!(
+        body.to_string().contains("measurement"),
+        "error must name measurement: {body}"
+    );
+
+    // Connector supplying a default measurement satisfies an action that omits it.
+    let (st, body) = server
+        .post_auth(
+            "/api/v1/connectors",
+            serde_json::json!({
+                "type": "influxdb",
+                "name": "i147-ifx-with-meas",
+                "server": "127.0.0.1:8086",
+                "bucket": "b",
+                "org": "o",
+                "token": "t",
+                "measurement": "default_m",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        st, 201,
+        "influxdb connector with default measurement: {body}"
+    );
+    let (st, body) = server
+        .post_auth(
+            "/api/v1/actions",
+            serde_json::json!({
+                "type": "influxdb",
+                "name": "i147-ifx-act-inherit",
+                "connector": "i147-ifx-with-meas",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        st, 201,
+        "influxdb action inheriting connector measurement must succeed: {body}"
+    );
+}
+
 #[test]
 fn cx03_doris_scheme_port_and_ssl_resolution() {
     use crate::v5::doris_greptime_endpoint::resolve_doris_endpoint;

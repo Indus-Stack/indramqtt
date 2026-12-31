@@ -1121,6 +1121,9 @@ async fn cx10_rabbitmq_concurrent_publishes_across_channels() {
     )
     .await;
     assert_eq!(res.status(), StatusCode::CREATED);
+    // Creating the connector runs one authenticated AMQP probe connection.
+    let probe_connections = amqp_state.connections.load(Ordering::SeqCst);
+    assert_eq!(probe_connections, 1);
 
     let res = post_json(
         &client,
@@ -1159,7 +1162,11 @@ async fn cx10_rabbitmq_concurrent_publishes_across_channels() {
         amqp_state.opened_channels.lock().expect("channels").len(),
         4
     );
-    assert_eq!(amqp_state.connections.load(Ordering::SeqCst), 1);
+    // Still exactly 1 pooled publish connection after the 1 initial probe connection.
+    assert_eq!(
+        amqp_state.connections.load(Ordering::SeqCst),
+        probe_connections + 1
+    );
 
     // Round 2: 8 concurrent publishes against the ack delay prove the pool_size 4 cap.
     // Default pool_size 8 raises peak_in_flight above 4 and fails this check.
@@ -1179,7 +1186,10 @@ async fn cx10_rabbitmq_concurrent_publishes_across_channels() {
         amqp_state.opened_channels.lock().expect("channels").len(),
         4
     );
-    assert_eq!(amqp_state.connections.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        amqp_state.connections.load(Ordering::SeqCst),
+        probe_connections + 1
+    );
     assert_eq!(amqp_state.protocol_violations.load(Ordering::SeqCst), 0);
 }
 

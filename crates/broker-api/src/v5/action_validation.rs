@@ -452,6 +452,167 @@ pub(crate) async fn maybe_probe_clickhouse_response(
     }
 }
 
+/// Resolve S3/MinIO `(endpoint, region, access_key_id, secret_access_key)`
+/// from a connector or action document, honoring `access_key`/`secret_key`
+/// aliases and combining `host` with a separate `port` when present.
+pub(crate) fn s3_connection_from_doc(
+    doc: &serde_json::Value,
+) -> Result<(String, String, String, String), String> {
+    let field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            doc.get(*k)
+                .or_else(|| doc.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let port_opt = doc
+        .get("port")
+        .or_else(|| doc.get("parameters").and_then(|p| p.get("port")))
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .filter(|&p| p > 0 && p <= u16::MAX as u64);
+    let Some(raw_url) = field(&["endpoint", "url", "server", "host"]) else {
+        return Err("missing required field: endpoint for connector type s3".to_string());
+    };
+    let ssl_disabled = doc
+        .get("ssl")
+        .or_else(|| doc.get("parameters").and_then(|p| p.get("ssl")))
+        .and_then(|ssl| ssl.get("enable"))
+        .and_then(|v| v.as_bool())
+        == Some(false);
+    let scheme = if ssl_disabled { "http" } else { "https" };
+    let base = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+        raw_url
+    } else if let Some(port) = port_opt {
+        let has_port = if raw_url.starts_with('[') {
+            raw_url.contains("]:")
+        } else {
+            raw_url.matches(':').count() == 1
+        };
+        if has_port {
+            format!("{scheme}://{raw_url}")
+        } else {
+            format!("{scheme}://{raw_url}:{port}")
+        }
+    } else {
+        format!("{scheme}://{raw_url}")
+    };
+    let region = field(&["region"]).unwrap_or_else(|| "us-east-1".to_string());
+    let access_key_id = field(&["access_key_id", "access_key"]).unwrap_or_default();
+    let secret_access_key = field(&["secret_access_key", "secret_key"])
+        .map(|raw| broker_connectors::resolve_field_secret(&raw))
+        .unwrap_or_default();
+    Ok((base, region, access_key_id, secret_access_key))
+}
+
+/// Bounded SigV4-authenticated `GET /` HTTP probe for S3/MinIO connectors.
+/// Streams at most 16 KiB on HTTP 403 when signed to accept `AccessDenied`
+/// without `InvalidAccessKeyId`/`SignatureDoesNotMatch`; rejects all other
+/// non-2xx statuses immediately without consuming the body.
+pub(crate) async fn probe_s3_doc_bounded(
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: Duration,
+) -> Result<(), String> {
+    const MAX_S3_PROBE_ERR_BYTES: usize = 16 * 1024;
+    let (base, region, access_key_id, secret_access_key) = s3_connection_from_doc(body)?;
+    let probe_url = format!("{}/", base.trim_end_matches('/'));
+    broker_connectors::http_ssrf::validate_http_url(&probe_url, ssrf)
+        .map_err(|reason| format!("s3 probe refused: {reason}"))?;
+    let parsed =
+        reqwest::Url::parse(&probe_url).map_err(|err| format!("s3 probe invalid url: {err}"))?;
+    let host_str = parsed
+        .host_str()
+        .ok_or_else(|| "s3 probe url missing host".to_string())?;
+    let host_header = match parsed.port() {
+        Some(port) => format!("{host_str}:{port}"),
+        None => host_str.to_string(),
+    };
+    let client = broker_connectors::http_ssrf::client_builder(ssrf, Some(timeout), 0)
+        .build()
+        .map_err(|err| format!("s3 probe client error: {err}"))?;
+    let signed = !access_key_id.is_empty() && !secret_access_key.is_empty();
+    let mut req = client.get(&probe_url);
+    if signed {
+        const EMPTY_SHA256: &str =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let millis = broker_connectors::now_millis();
+        let amz_date = broker_connectors::amz_date(millis);
+        let auth = broker_connectors::sigv4_authorization(&broker_connectors::SigV4Signing {
+            method: "GET",
+            canonical_uri: "/".to_string(),
+            canonical_query: String::new(),
+            headers: vec![
+                ("host".to_string(), host_header.clone()),
+                ("x-amz-content-sha256".to_string(), EMPTY_SHA256.to_string()),
+                ("x-amz-date".to_string(), amz_date.clone()),
+            ],
+            payload_hash: EMPTY_SHA256.to_string(),
+            access_key_id: &access_key_id,
+            secret_access_key: &secret_access_key,
+            region: &region,
+            service: "s3",
+            millis,
+        });
+        req = req
+            .header("host", host_header)
+            .header("x-amz-content-sha256", EMPTY_SHA256)
+            .header("x-amz-date", amz_date)
+            .header("authorization", auth);
+    }
+    let mut resp = req
+        .send()
+        .await
+        .map_err(|err| format!("s3 probe request failed: {err}"))?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    if status == reqwest::StatusCode::FORBIDDEN && signed {
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|err| format!("s3 probe read failed: {err}"))?
+        {
+            if buf.len() + chunk.len() > MAX_S3_PROBE_ERR_BYTES {
+                return Err("s3 probe 403 body exceeded 16 KiB limit".to_string());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&buf);
+        if text.contains("<Code>AccessDenied</Code>")
+            && !text.contains("InvalidAccessKeyId")
+            && !text.contains("SignatureDoesNotMatch")
+        {
+            return Ok(());
+        }
+    }
+    Err(format!("s3 probe failed with HTTP {status}"))
+}
+
+/// Run a bounded SigV4-authenticated `GET /` HTTP probe for S3/MinIO connectors.
+pub(crate) async fn maybe_probe_s3_response(
+    kind: &str,
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: Duration,
+) -> Option<Response> {
+    let canonical = crate::v5::action_sinks::canonical_action_kind(kind);
+    if canonical != "s3" && canonical != "minio" {
+        return None;
+    }
+    match probe_s3_doc_bounded(body, ssrf, timeout).await {
+        Ok(()) => Some(StatusCode::NO_CONTENT.into_response()),
+        Err(reason) => Some(influxdb_probe_failed(reason)),
+    }
+}
+
 fn influxdb_probe_failed(message: impl ToString) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -486,6 +647,21 @@ pub(crate) async fn probe_connector_reachable_with_ssrf(
         )
         .await
         .is_ok();
+    }
+    if crate::v5::action_sinks::canonical_action_kind(kind) == "rabbitmq" {
+        return super::rules::probe_rabbitmq_endpoint_ssrf(
+            body,
+            ssrf,
+            probe_health_check_timeout(body),
+        )
+        .await
+        .is_ok();
+    }
+    let canonical = crate::v5::action_sinks::canonical_action_kind(kind);
+    if canonical == "s3" || canonical == "minio" {
+        return probe_s3_doc_bounded(body, ssrf, probe_health_check_timeout(body))
+            .await
+            .is_ok();
     }
     match extract_target_host_port(body) {
         Some(target) => {
@@ -1121,5 +1297,40 @@ KEY
             "file:/run/secrets/old_blob_key"
         );
         assert_eq!(file_ordinary_edit["container"], "data-2");
+    }
+
+    #[test]
+    fn s3_connection_from_doc_defaults_to_https_unless_http_or_ssl_false() {
+        let (ep, _, _, _) =
+            s3_connection_from_doc(&serde_json::json!({"host": "example.com", "port": 443}))
+                .expect("port 443");
+        assert_eq!(ep, "https://example.com:443");
+
+        let (ep, _, _, _) =
+            s3_connection_from_doc(&serde_json::json!({"host": "example.com", "port": 9000}))
+                .expect("port 9000 default");
+        assert_eq!(ep, "https://example.com:9000");
+
+        let (ep, _, _, _) = s3_connection_from_doc(&serde_json::json!({
+            "host": "example.com",
+            "port": 9000,
+            "ssl": {"enable": true}
+        }))
+        .expect("ssl enable true");
+        assert_eq!(ep, "https://example.com:9000");
+
+        let (ep, _, _, _) = s3_connection_from_doc(&serde_json::json!({
+            "host": "example.com",
+            "port": 9000,
+            "ssl": {"enable": false}
+        }))
+        .expect("ssl enable false");
+        assert_eq!(ep, "http://example.com:9000");
+
+        let (ep, _, _, _) = s3_connection_from_doc(&serde_json::json!({
+            "endpoint": "http://127.0.0.1:9000"
+        }))
+        .expect("explicit http scheme");
+        assert_eq!(ep, "http://127.0.0.1:9000");
     }
 }

@@ -152,6 +152,7 @@ async fn test_into_fans_out_to_storage_messaging_sinks() {
                 max_bytes_per_blob: None,
                 flush_interval_secs: 60,
                 buffer_capacity: None,
+                content_template: None,
                 timeout_ms: None,
             },
             blob_transport.clone(),
@@ -422,6 +423,7 @@ async fn test_azure_blob_rest_write_via_dispatch_against_loopback() {
         max_bytes_per_blob: None,
         flush_interval_secs: 60,
         buffer_capacity: None,
+        content_template: None,
         timeout_ms: Some(5_000),
     };
     let transport = Arc::new(

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::support::{
     closed_port, create_action, create_connector, create_rule, mqtt_publish_qos1_batch,
     probe_connector, start_broker, target_host, target_port, telemetry_messages, wait_for_tcp,
-    wait_until, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
+    wait_until, wait_until_action, DockerGuard, DELIVERY_TIMEOUT, MESSAGE_COUNT, READY_TIMEOUT,
 };
 
 const IMAGE: &str = "docker.elastic.co/elasticsearch/elasticsearch:8.15.0";
@@ -118,25 +118,34 @@ async fn cn09_elasticsearch_docker_e2e() {
     let messages = telemetry_messages("e2e/cn09");
     mqtt_publish_qos1_batch(broker.mqtt_port(), "cn09-pub", &messages).await;
 
-    wait_until("20 elasticsearch docs", DELIVERY_TIMEOUT, || async {
-        let _ = http
-            .post(format!("{base_url}/cn09_telemetry/_refresh"))
-            .send()
-            .await;
-        let Ok(resp) = http
-            .get(format!("{base_url}/cn09_telemetry/_count"))
-            .send()
-            .await
-        else {
-            return false;
-        };
-        let Ok(val) = resp.json::<Value>().await else {
-            return false;
-        };
-        val["count"]
-            .as_u64()
-            .is_some_and(|c| c >= MESSAGE_COUNT as u64)
-    })
+    wait_until_action(
+        "20 elasticsearch docs",
+        DELIVERY_TIMEOUT,
+        &api,
+        broker.api_port(),
+        &action_id,
+        || async {
+            let _ = http
+                .post(format!("{base_url}/cn09_telemetry/_refresh"))
+                .send()
+                .await;
+            let Ok(resp) = http
+                .get(format!("{base_url}/cn09_telemetry/_count"))
+                .send()
+                .await
+            else {
+                return (false, "count_request_error".to_string());
+            };
+            let Ok(val) = resp.json::<Value>().await else {
+                return (false, "count_json_error".to_string());
+            };
+            let count = val["count"].as_u64();
+            (
+                count.is_some_and(|c| c >= MESSAGE_COUNT as u64),
+                format!("docs={count:?}"),
+            )
+        },
+    )
     .await;
 
     let search: Value = http

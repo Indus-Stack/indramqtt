@@ -73,7 +73,7 @@ async fn default_partitions_none_omits_future_record_partition() {
         true,
     );
     assert_eq!(rand_wire.partition, None);
-    assert_eq!(rand_wire.key, None);
+    assert_eq!(rand_wire.key, Some(b"dev-1".as_slice()));
 
     let explicit_wire =
         build_future_record("events", 2, b"p", Some(b"k"), OwnedHeaders::new(), false);

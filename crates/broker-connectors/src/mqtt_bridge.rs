@@ -172,7 +172,8 @@ pub struct MqttBridgeSinkConfig {
 /// topic, `${payload}` takes the raw event bytes as text.
 pub fn render_bridge_body(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>> {
     let vars = [("topic", topic.to_string())];
-    super::render_event_template(template, &vars, payload, None).map(String::into_bytes)
+    let raw = super::current_raw_payload();
+    super::render_event_template(template, &vars, payload, raw.as_deref()).map(String::into_bytes)
 }
 
 impl MqttBridgeSinkConfig {

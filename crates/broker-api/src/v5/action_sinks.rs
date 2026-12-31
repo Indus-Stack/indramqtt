@@ -2507,14 +2507,6 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
 /// driver content type, so a non-default value is refused instead of
 /// accepted and ignored.
 fn refuse_object_upload_overrides(record: &ActionRecord) -> Result<(), String> {
-    if let Some(content) = param_string(record, "content") {
-        if content != "${.}" && content != "${payload}" {
-            return Err(format!(
-                "action {:?} field `parameters.content` value {content:?} is not supported: the driver writes the projected event body",
-                record.id
-            ));
-        }
-    }
     if let Some(headers) = param_value(record, "headers") {
         if !headers.as_object().is_some_and(|map| map.is_empty()) {
             return Err(format!(
@@ -5382,17 +5374,6 @@ pub(crate) fn build_s3_object_sink(
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::s3::{S3Compression, S3Sink, S3SinkConfig, SdkS3Transport};
     let connector = record.connector.trim().to_string();
-    let endpoint = if first_string(connector_doc, &["endpoint", "url", "server", "host"]).is_some()
-    {
-        object_endpoint(
-            connector_doc,
-            &connector,
-            &record.id,
-            &["endpoint", "url", "server", "host"],
-        )?
-    } else {
-        "https://s3.amazonaws.com".to_string()
-    };
     let bucket = param_string(record, "bucket")
         .ok_or_else(|| format!("action {:?} is missing required field: bucket", record.id))?;
     let key = param_string(record, "key")
@@ -5416,23 +5397,36 @@ pub(crate) fn build_s3_object_sink(
         &["bucket", "key_template", "session_token"],
     )?;
     let s3_batch = super::object_storage_batch::s3_batch_params(opts);
+    let (conn_endpoint, conn_region, conn_access_key, conn_secret_key) =
+        if first_string(connector_doc, &["endpoint", "url", "server", "host"]).is_some() {
+            crate::v5::action_validation::s3_connection_from_doc(connector_doc)?
+        } else {
+            (
+                "https://s3.amazonaws.com".to_string(),
+                first_string(connector_doc, &["region"])
+                    .map(|value| value.into_owned())
+                    .unwrap_or_else(|| "us-east-1".to_string()),
+                first_string(connector_doc, &["access_key_id", "access_key"])
+                    .map(|value| value.into_owned())
+                    .unwrap_or_default(),
+                first_string(connector_doc, &["secret_access_key", "secret_key"])
+                    .map(|value| value.into_owned())
+                    .unwrap_or_default(),
+            )
+        };
     let config = S3SinkConfig {
-        endpoint,
+        endpoint: conn_endpoint,
         bucket,
-        region: first_string(connector_doc, &["region"])
-            .map(|value| value.into_owned())
-            .unwrap_or_else(|| "us-east-1".to_string()),
-        access_key_id: first_string(connector_doc, &["access_key_id", "access_key"])
-            .map(|value| value.into_owned())
-            .unwrap_or_default(),
-        secret_access_key: first_string(connector_doc, &["secret_access_key", "secret_key"])
-            .map(|value| value.into_owned())
-            .unwrap_or_default(),
+        region: conn_region,
+        access_key_id: conn_access_key,
+        secret_access_key: conn_secret_key,
         key_template: key,
         compression,
         batch_size: s3_batch.batch_size,
         batch_bytes: 5 * 1024 * 1024,
         batch_timeout_ms: s3_batch.batch_timeout_ms,
+        content_template: param_string(record, "content")
+            .filter(|c| c != "${.}" && c != "${payload}"),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
     let transport = SdkS3Transport::new(&config).map_err(|error| {
@@ -5598,6 +5592,8 @@ pub(crate) fn build_azure_blob_sink(
         max_bytes_per_blob: Some(10_485_760),
         flush_interval_secs: az_batch.flush_interval_secs,
         buffer_capacity: az_batch.buffer_capacity,
+        content_template: param_string(record, "content")
+            .filter(|c| c != "${.}" && c != "${payload}"),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
     let client = reqwest::Client::builder()
@@ -6749,6 +6745,100 @@ pub(crate) use super::kafka_builder::kafka_sink_config;
 /// - Batching belongs to the action runtime, not this driver. The
 pub(crate) use super::kafka_builder::{build_confluent_sink, build_kafka_sink};
 
+/// Build an AMQP 0-9-1 endpoint URL from a RabbitMQ connector document.
+/// Reused by both sink creation and credentialed AMQP probes.
+#[cfg(feature = "rabbitmq")]
+pub(crate) fn rabbitmq_endpoint_from_doc(
+    connector_doc: &serde_json::Value,
+    connector: &str,
+    context: &str,
+) -> Result<String, String> {
+    let explicit_port = match connector_doc.get("port").or_else(|| {
+        connector_doc
+            .get("parameters")
+            .and_then(|params| params.get("port"))
+    }) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let parsed = value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+            match parsed
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0)
+            {
+                Some(port) => Some(port),
+                None => {
+                    return Err(format!(
+                        "connector {connector:?} field `port` must be an integer between 1 and 65535 ({context})"
+                    ));
+                }
+            }
+        }
+    };
+    let servers = required_nested_field(
+        connector_doc,
+        connector,
+        context,
+        &["servers", "server"],
+        "servers",
+    )?;
+    let username = required_nested_field(
+        connector_doc,
+        connector,
+        context,
+        &["username", "user"],
+        "username",
+    )?;
+    let password = required_nested_field(
+        connector_doc,
+        connector,
+        context,
+        &["password", "pass"],
+        "password",
+    )?;
+    let virtual_host = nested_field(connector_doc, &["virtual_host", "vhost"])
+        .map(|value| value.into_owned())
+        .unwrap_or_else(|| "/".to_string());
+    let use_tls = connector_doc
+        .get("ssl")
+        .or_else(|| {
+            connector_doc
+                .get("parameters")
+                .and_then(|params| params.get("ssl"))
+        })
+        .and_then(|ssl| ssl.get("enable"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || servers.trim().starts_with("amqps://");
+    if use_tls {
+        return Err(format!(
+            "connector {connector:?}: rabbitmq connector does not support TLS (amqps://) yet ({context})"
+        ));
+    }
+    let raw_host = servers
+        .trim()
+        .trim_start_matches("amqp://")
+        .trim_end_matches('/');
+    let has_port = if let Some((_, rest)) = raw_host.rsplit_once(']') {
+        rest.starts_with(':')
+    } else {
+        raw_host.contains(':')
+    };
+    let host = match (has_port, explicit_port) {
+        (false, Some(port)) => format!("{raw_host}:{port}"),
+        _ => raw_host.to_string(),
+    };
+    let enc_user = broker_connectors::rabbitmq::percent_encode_component(&username);
+    let enc_pass = broker_connectors::rabbitmq::percent_encode_component(&password);
+    let enc_vhost = if virtual_host.trim().is_empty() || virtual_host.trim() == "/" {
+        "%2f".to_string()
+    } else {
+        broker_connectors::rabbitmq::percent_encode_component(virtual_host.trim())
+    };
+    Ok(format!("amqp://{enc_user}:{enc_pass}@{host}/{enc_vhost}"))
+}
+
 /// Build the action's `rabbitmq` sink: the connection comes from the
 /// connector; the exchange, routing key, headers and body come from
 /// the action.
@@ -6801,72 +6891,11 @@ pub(crate) fn rabbitmq_sink_config(
             ));
         }
     }
-    let explicit_port = match connector_doc.get("port").or_else(|| {
-        connector_doc
-            .get("parameters")
-            .and_then(|params| params.get("port"))
-    }) {
-        None | Some(serde_json::Value::Null) => None,
-        Some(value) => {
-            let parsed = value
-                .as_u64()
-                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
-            match parsed
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|&p| p > 0)
-            {
-                Some(port) => Some(port),
-                None => {
-                    return Err(format!(
-                        "connector {connector:?} field `port` must be an integer between 1 and 65535 (action {:?})",
-                        record.id
-                    ));
-                }
-            }
-        }
-    };
-    let servers = required_nested_field(
+    let endpoint = rabbitmq_endpoint_from_doc(
         connector_doc,
         &connector,
-        &record.id,
-        &["servers", "server"],
-        "servers",
+        &format!("action {:?}", record.id),
     )?;
-    let username = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["username", "user"],
-        "username",
-    )?;
-    let password = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["password", "pass"],
-        "password",
-    )?;
-    let virtual_host = nested_field(connector_doc, &["virtual_host", "vhost"])
-        .map(|value| value.into_owned())
-        .unwrap_or_else(|| "/".to_string());
-    let raw_host = servers
-        .trim()
-        .trim_start_matches("amqp://")
-        .trim_start_matches("amqps://")
-        .trim_end_matches('/');
-    let has_port = if let Some((_, rest)) = raw_host.rsplit_once(']') {
-        rest.starts_with(':')
-    } else {
-        raw_host.contains(':')
-    };
-    let host = match (has_port, explicit_port) {
-        (false, Some(port)) => format!("{raw_host}:{port}"),
-        _ => raw_host.to_string(),
-    };
-    let endpoint = format!(
-        "amqp://{username}:{password}@{host}{vhost}",
-        vhost = virtual_host_for_url(&virtual_host)
-    );
     let routing_key = param_string(record, "routing_key").ok_or_else(|| {
         format!(
             "action {:?} is missing required field: routing_key (field `parameters.routing_key`)",
@@ -6932,20 +6961,6 @@ pub(crate) fn rabbitmq_sink_config(
         pool_size,
         properties_template,
     })
-}
-
-/// Render one virtual host for an AMQP URL: `/` becomes the default
-/// `%2f` segment, any other value is used as the path.
-#[cfg(feature = "rabbitmq")]
-fn virtual_host_for_url(virtual_host: &str) -> String {
-    let trimmed = virtual_host.trim();
-    if trimmed.is_empty() || trimmed == "/" {
-        "/%2f".to_string()
-    } else if trimmed.starts_with('/') {
-        trimmed.to_string()
-    } else {
-        format!("/{trimmed}")
-    }
 }
 
 /// Build the action's `rabbitmq` sink from its config. The config
@@ -8219,33 +8234,6 @@ pub(crate) fn build_azure_iot_sink(
         "action {:?} needs cargo feature `azure_iot` (disabled in this build)",
         record.id
     ))
-}
-
-/// Endpoint for one object-store connector: an explicit
-/// `endpoint`/`url`/`server`, else `https://host[:port]`.
-#[cfg(feature = "s3")]
-fn object_endpoint(
-    connector_doc: &serde_json::Value,
-    connector: &str,
-    action_id: &str,
-    keys: &[&str],
-) -> Result<String, String> {
-    if let Some(raw) = first_string(connector_doc, keys) {
-        let raw = raw.into_owned();
-        if raw.starts_with("http://") || raw.starts_with("https://") {
-            return Ok(raw.trim_end_matches('/').to_string());
-        }
-        if raw.contains(':') {
-            return Ok(format!("http://{}", raw.trim_end_matches('/')));
-        }
-        return Ok(format!("https://{}", raw.trim_end_matches('/')));
-    }
-    let host = connector_field(connector_doc, connector, action_id, &["host"], "host")?;
-    let port = connector_doc
-        .get("port")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(443);
-    Ok(format!("https://{host}:{port}"))
 }
 
 /// Bring every stored action's owned runtime sink in step with the

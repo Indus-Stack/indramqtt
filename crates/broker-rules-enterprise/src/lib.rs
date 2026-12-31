@@ -994,6 +994,7 @@ mod tests {
                     batch_size: 1,
                     batch_bytes: 5 * 1024 * 1024,
                     batch_timeout_ms: 60_000,
+                    content_template: None,
                     timeout_ms: None,
                 },
                 s3_transport.clone(),

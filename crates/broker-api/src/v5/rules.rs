@@ -2582,9 +2582,6 @@ fn missing_mv02b_connector_field(
             if !present(body, &["token"]) {
                 return Some("token");
             }
-            if !present(body, &["measurement", "measurement_template"]) {
-                return Some("measurement");
-            }
             None
         }
         "timestream" | "aws_timestream" => {
@@ -4502,7 +4499,9 @@ pub async fn register_live_sink_with_tenant(
                 return Err("influxdb connector is missing required field: token".to_string());
             };
             let Some(measurement) = field(&["measurement", "measurement_template"]) else {
-                return Err("influxdb connector is missing required field: measurement".to_string());
+                // `measurement` is optional on the connector; actions supply
+                // it unless the connector provides a default.
+                return Ok(());
             };
             // The sink validates the value; an unknown precision fails
             // the build with the sink text.
@@ -6095,25 +6094,8 @@ pub async fn register_live_sink_with_tenant(
         }
         #[cfg(feature = "s3")]
         "s3" | "minio" => {
-            let Some(endpoint) = body
-                .get("endpoint")
-                .or_else(|| body.get("url"))
-                .or_else(|| body.get("server"))
-                .or_else(|| body.get("host"))
-                .and_then(|v| v.as_str())
-                .map(|value| {
-                    if value.starts_with("http://") || value.starts_with("https://") {
-                        value.to_string()
-                    } else if value.contains(':') {
-                        format!("http://{value}")
-                    } else {
-                        let port = body
-                            .get("port")
-                            .and_then(|port| port.as_u64())
-                            .unwrap_or(443);
-                        format!("https://{value}:{port}")
-                    }
-                })
+            let Ok((endpoint, region, access_key_id, secret_access_key)) =
+                crate::v5::action_validation::s3_connection_from_doc(body)
             else {
                 return Ok(());
             };
@@ -6125,18 +6107,6 @@ pub async fn register_live_sink_with_tenant(
             let Some(key_template) = body.get("key_template").and_then(|v| v.as_str()) else {
                 return Ok(());
             };
-            let region = body
-                .get("region")
-                .and_then(|v| v.as_str())
-                .unwrap_or("us-east-1");
-            let access_key_id = body
-                .get("access_key_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let secret_access_key = body
-                .get("secret_access_key")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
             let timeout_ms = body
                 .get("timeout_ms")
                 .or_else(|| body.get("timeout"))
@@ -6154,6 +6124,7 @@ pub async fn register_live_sink_with_tenant(
                 batch_size: 1,
                 batch_bytes: 5 * 1024 * 1024,
                 batch_timeout_ms: 10,
+                content_template: None,
                 timeout_ms,
             };
             if let Some(transport) =
@@ -6838,6 +6809,7 @@ pub async fn register_live_sink_with_tenant(
                 max_bytes_per_blob: Some(1_048_576),
                 flush_interval_secs: 1,
                 buffer_capacity: None,
+                content_template: None,
                 timeout_ms,
             };
             if let Some(transport) = record_sink_error!(
@@ -10346,6 +10318,61 @@ async fn probe_couchbase_handshake(body: &serde_json::Value, target: &str) -> Re
     }
 }
 
+/// RabbitMQ probe: build the endpoint once (matching sink precedence:
+/// `servers` then `server`), resolve and SSRF-check that exact host/port
+/// once, then connect `lapin` directly to the validated literal IP address
+/// within `timeout`.
+pub(crate) async fn probe_rabbitmq_endpoint_ssrf(
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    #[cfg(feature = "rabbitmq")]
+    {
+        let endpoint =
+            crate::v5::action_sinks::rabbitmq_endpoint_from_doc(body, "probe", "rabbitmq probe")?;
+        let (host, port) = broker_connectors::rabbitmq::parse_endpoint_host_port(&endpoint)
+            .map_err(|error| format!("rabbitmq probe failed: {error}"))?;
+        let host_port = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&host_port, ssrf)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let resolved: Vec<std::net::SocketAddr> =
+            tokio::time::timeout_at(deadline, tokio::net::lookup_host((host.as_str(), port)))
+                .await
+                .map_err(|_| format!("rabbitmq probe dns lookup for {host_port} timed out"))?
+                .map_err(|err| format!("rabbitmq probe dns lookup for {host_port} failed: {err}"))?
+                .collect();
+        let addr = resolved
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("rabbitmq probe host {host_port} did not resolve"))?;
+        let ip_target = match addr.ip() {
+            std::net::IpAddr::V4(v4) => format!("{v4}:{port}"),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&ip_target, ssrf)?;
+        let pinned_endpoint =
+            broker_connectors::rabbitmq::rewrite_endpoint_ip(&endpoint, addr.ip())
+                .map_err(|error| format!("rabbitmq probe failed: {error}"))?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("rabbitmq probe to {host_port} timed out"));
+        }
+        broker_connectors::rabbitmq::probe_amqp_endpoint(&pinned_endpoint, remaining)
+            .await
+            .map_err(|error| format!("rabbitmq handshake to {host_port} failed: {error}"))
+    }
+    #[cfg(not(feature = "rabbitmq"))]
+    {
+        let _ = (body, ssrf, timeout);
+        Err("rabbitmq feature is disabled in this build".to_string())
+    }
+}
+
 async fn probe_document_handshake(
     kind: &str,
     body: &serde_json::Value,
@@ -10647,6 +10674,16 @@ pub async fn probe_connector(
     {
         return resp;
     }
+    if let Some(resp) = crate::v5::action_validation::maybe_probe_s3_response(
+        &kind,
+        &body,
+        &state.rule_engine_config.get().ssrf,
+        CONNECTOR_PROBE_TIMEOUT,
+    )
+    .await
+    {
+        return resp;
+    }
     // Runtime probe hook (the W3-17 dial path reused from the connector
     // create path): kinds that expose a network target get one bounded
     // dial plus a protocol handshake where the driver allows one; a
@@ -10654,6 +10691,13 @@ pub async fn probe_connector(
     // reachable. Kinds without a network target count as reachable once
     // the kind itself validated. No store write, no runtime registration,
     // no background task survives the return.
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "rabbitmq" {
+        let ssrf = state.rule_engine_config.get().ssrf;
+        return match probe_rabbitmq_endpoint_ssrf(&body, &ssrf, CONNECTOR_PROBE_TIMEOUT).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(error) => probe_failed(error),
+        };
+    }
     let target = extract_target_host_port(&body).or_else(|| {
         if probe_kind_needs_target(&kind) {
             probe_string(
@@ -10851,18 +10895,23 @@ pub async fn probe_action(
     }
     // Fail closed: the probe tests the action's delivery path. A named
     // connector that resolves to nothing has no path to test.
-    if let Some(reference) = body
+    let resolved_connector = if let Some(reference) = body
         .get("connector")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|reference| !reference.is_empty())
     {
-        if resolve_action_connector_in_tenant(&state.connectors, reference, probe_tenant).is_none()
-        {
-            return ApiError::BadRequest(format!("connector '{reference}' not found"))
-                .into_response();
+        match resolve_action_connector_in_tenant(&state.connectors, reference, probe_tenant) {
+            Some((_, doc)) => Some(doc),
+            None => {
+                return ApiError::BadRequest(format!("connector '{reference}' not found"))
+                    .into_response();
+            }
         }
-    }
+    } else {
+        None
+    };
+    let probe_doc = resolved_connector.as_ref().unwrap_or(&body);
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
     if let Some(field) = probe_document_missing_field(&kind, &body) {
@@ -10875,6 +10924,23 @@ pub async fn probe_action(
     // reachable. Kinds without one count as reachable once the kind
     // itself validated. No store write, no runtime registration, no
     // background task survives the return.
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "rabbitmq" {
+        let ssrf = state.rule_engine_config.get().ssrf;
+        return match probe_rabbitmq_endpoint_ssrf(probe_doc, &ssrf, CONNECTOR_PROBE_TIMEOUT).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(error) => probe_failed(error),
+        };
+    }
+    if let Some(resp) = crate::v5::action_validation::maybe_probe_s3_response(
+        &kind,
+        probe_doc,
+        &state.rule_engine_config.get().ssrf,
+        CONNECTOR_PROBE_TIMEOUT,
+    )
+    .await
+    {
+        return resp;
+    }
     let target = extract_target_host_port(&body).or_else(|| {
         if probe_kind_needs_target(&kind) {
             probe_string(
