@@ -27,7 +27,16 @@ All generated starters use strict TLS verification and never disable certificate
 
 ## Verify a connection
 
-```bash
+```mermaid
+flowchart LR
+  Open["Open Connect a device"] --> Copy["Pick target and copy TLS snippet"]
+  Copy --> Creds["Set username and password"]
+  Creds --> Pub["Publish QoS 1 message"]
+  Pub --> View["Verify in Live view"]
+```
+
+```bash no-test
+# Connects to the hosted IndraMQTT Cloud broker using deployment credentials.
 mosquitto_pub \
   -h mqtt.indramqtt.com \
   -p 8883 \

@@ -13,14 +13,15 @@ A temporary workspace gives a device, script, or AI agent an isolated MQTT names
 
 - An isolated namespace (`ws-...`) with separate `agent` and `live` logins.
 - Strict daily caps for clients, messages, message rate, and data transfer.
-- A live view link (`/w#token=...`) to watch messages in the browser.
+- A live view link (`/w#token=...`) to read and publish messages in the browser. Keep this link secret.
 - A claim link (`/claim#token=...`) to move the workspace into your organization later.
 
 ## Create a workspace with HTTP
 
 Send a `POST` request to `/v1/workspaces`.
 
-```bash
+```bash no-test
+# Calls the hosted IndraMQTT Cloud API to create a temporary workspace.
 curl -sS -X POST https://console.indramqtt.com/v1/workspaces \
   -H "Content-Type: application/json" \
   -d '{"label":"sensor-bench"}'
@@ -28,12 +29,44 @@ curl -sS -X POST https://console.indramqtt.com/v1/workspaces \
 
 The response includes:
 
-- `workspace_id` and `namespace`
-- `api_key` (`wk_...`) for workspace endpoints
+- `id` and `namespace`
+- `workspace_key` (`wk_...`) for workspace endpoints
+- `mqtt` (`host`, `port`, `tls`, `username`, `password`)
+- `websocket` (`url`)
+- `mcp` (`url`)
 - `live_url` and `claim_url`
+- `limits` (`clients`, `messages_per_day`, `bytes_per_day`, `messages_per_second`)
 - `expires_at` (UTC timestamp)
 
-Store `api_key` safely. The service keeps only a hash of the key.
+Example response:
+
+```json
+{
+  "id": "ws_01abc...",
+  "namespace": "ws-01abc",
+  "expires_at": "2027-01-01T00:00:00Z",
+  "mqtt": {
+    "host": "mqtt.indramqtt.com",
+    "port": 8883,
+    "tls": true,
+    "username": "ws-01abc/agent",
+    "password": "<generated>"
+  },
+  "websocket": { "url": "wss://mqtt.indramqtt.com:443/mqtt" },
+  "workspace_key": "wk_...",
+  "mcp": { "url": "https://console.indramqtt.com/v1/mcp" },
+  "live_url": "https://console.indramqtt.com/w#token=...",
+  "claim_url": "https://console.indramqtt.com/claim#token=...",
+  "limits": {
+    "clients": 10,
+    "messages_per_day": 10000,
+    "bytes_per_day": 524288000,
+    "messages_per_second": 5
+  }
+}
+```
+
+Store `workspace_key` safely. The service keeps only a hash of the key.
 
 ## Use the MCP endpoint
 

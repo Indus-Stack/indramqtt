@@ -9,6 +9,13 @@ The **Import from Mosquitto** tool helps you move users and ACL rules from an ex
 
 ## How it works
 
+```mermaid
+flowchart LR
+  Select["Select files (<= 1 MiB)"] --> Parse["Parse locally in browser"]
+  Parse --> Preview["Preview users and ACL rules"]
+  Preview --> Confirm["Confirm idempotent import"]
+```
+
 1. Open your deployment in the Console and navigate to **Import**.
 2. Select your `mosquitto.conf`, password file, and ACL file (up to 1 MiB total).
 3. Your browser parses the files locally. Your old password file never leaves your browser.

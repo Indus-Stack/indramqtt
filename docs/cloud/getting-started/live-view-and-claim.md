@@ -5,7 +5,18 @@ description: "Watch temporary workspace traffic in your browser and claim it int
 
 # Live view and claim flow
 
-Every temporary workspace includes a read-only live link and a two-step claim link.
+Every temporary workspace includes a live link and a two-step claim link.
+
+> **Security:** Anyone with the live link can **read and publish** messages in that workspace. Keep the link secret and share it only with people you trust.
+
+```mermaid
+flowchart LR
+  Live["/w#token=..."] --> Session["POST /v1/live/session"]
+  Session --> WSS["Connect wss:// (read and publish)"]
+  Claim["/claim#token=..."] --> Invite["Invite email and extend expiry"]
+  Invite --> Admin["Admin confirms claim"]
+  Admin --> Deploy["Permanent deployment"]
+```
 
 ## Watch traffic in Live view (`/w`)
 
