@@ -1007,3 +1007,114 @@ async fn probe_rabbitmq_rejects_tcp_listener_without_valid_amqp_auth() {
     denied_task.abort();
     fake_server.abort();
 }
+
+#[tokio::test]
+async fn probe_rabbitmq_bounds_shutdown_when_close_ok_withheld() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn method_frame(class_id: u16, method_id: u16, args: &[u8]) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(4 + args.len());
+        payload.extend_from_slice(&class_id.to_be_bytes());
+        payload.extend_from_slice(&method_id.to_be_bytes());
+        payload.extend_from_slice(args);
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.push(1); // FRAME_METHOD
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(&payload);
+        out.push(0xCE); // FRAME_END
+        out
+    }
+
+    async fn read_frame(stream: &mut tokio::net::TcpStream) {
+        let mut hdr = [0u8; 7];
+        stream.read_exact(&mut hdr).await.expect("read frame hdr");
+        let size = u32::from_be_bytes([hdr[3], hdr[4], hdr[5], hdr[6]]) as usize;
+        let mut body = vec![0u8; size + 1];
+        stream.read_exact(&mut body).await.expect("read frame body");
+    }
+
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake amqp");
+    let port = listener.local_addr().expect("local addr").port();
+    let server_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut proto = [0u8; 8];
+                if stream.read_exact(&mut proto).await.is_err() {
+                    return;
+                }
+                let mut start = vec![0, 9];
+                start.extend_from_slice(&0u32.to_be_bytes());
+                start.extend_from_slice(&(5u32).to_be_bytes());
+                start.extend_from_slice(b"PLAIN");
+                start.extend_from_slice(&(5u32).to_be_bytes());
+                start.extend_from_slice(b"en_US");
+                let _ = stream.write_all(&method_frame(10, 10, &start)).await;
+                read_frame(&mut stream).await; // StartOk
+                let mut tune = Vec::new();
+                tune.extend_from_slice(&0u16.to_be_bytes());
+                tune.extend_from_slice(&131072u32.to_be_bytes());
+                tune.extend_from_slice(&0u16.to_be_bytes());
+                let _ = stream.write_all(&method_frame(10, 30, &tune)).await;
+                read_frame(&mut stream).await; // TuneOk
+                read_frame(&mut stream).await; // Open
+                let _ = stream.write_all(&method_frame(10, 41, &[0u8])).await;
+                read_frame(&mut stream).await; // Close — withhold CloseOk
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            });
+        }
+    });
+
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (st, cfg_body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"], "deny_cidrs": []}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "allow loopback: {cfg_body}");
+
+    let payload = json!({
+        "type": "rabbitmq",
+        "server": format!("127.0.0.1:{port}"),
+        "username": "guest",
+        "password": "guest"
+    });
+    let started = std::time::Instant::now();
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", payload.clone(), &token)
+        .await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, 204, "connector probe should succeed: {body:?}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1200),
+        "connector probe must bound CloseOk wait, took {elapsed:?}"
+    );
+
+    let ssrf = broker_config::SsrfConf {
+        enable: true,
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        deny_cidrs: Vec::new(),
+        deny_hosts: Vec::new(),
+    };
+    let started = std::time::Instant::now();
+    let res = crate::v5::rules::probe_rabbitmq_endpoint_ssrf(
+        &payload,
+        &ssrf,
+        std::time::Duration::from_millis(1500),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert!(res.is_ok(), "direct helper should succeed: {res:?}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1200),
+        "direct helper must bound CloseOk wait, took {elapsed:?}"
+    );
+
+    server_task.abort();
+}

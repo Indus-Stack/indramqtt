@@ -41,18 +41,21 @@ async fn cn11_mqtt_bridge_docker_e2e() {
     let (suback_tx, suback_rx) = tokio::sync::oneshot::channel();
     let sub_task = tokio::spawn(async move {
         let mut suback_tx = Some(suback_tx);
-        while let Ok(event) = eventloop.poll().await {
-            match event {
-                Event::Incoming(Packet::SubAck(_)) => {
+        loop {
+            match eventloop.poll().await {
+                Ok(Event::Incoming(Packet::SubAck(_))) => {
                     if let Some(tx) = suback_tx.take() {
                         let _ = tx.send(());
                     }
                 }
-                Event::Incoming(Packet::Publish(p)) => {
+                Ok(Event::Incoming(Packet::Publish(p))) => {
                     let text = String::from_utf8_lossy(&p.payload).into_owned();
                     rx_copy.lock().expect("lock").push(text);
                 }
-                _ => {}
+                Ok(_) => {}
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
             }
         }
     });

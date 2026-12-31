@@ -452,6 +452,112 @@ pub(crate) async fn maybe_probe_clickhouse_response(
     }
 }
 
+/// Run a bounded SigV4-authenticated `GET /` HTTP probe for S3/MinIO connectors.
+pub(crate) async fn maybe_probe_s3_response(
+    kind: &str,
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: Duration,
+) -> Option<Response> {
+    let canonical = crate::v5::action_sinks::canonical_action_kind(kind);
+    if canonical != "s3" && canonical != "minio" {
+        return None;
+    }
+    let field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            body.get(*k)
+                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let Some(raw_url) = field(&["endpoint", "url", "server", "host"]) else {
+        return Some(influxdb_probe_failed(
+            "missing required field: endpoint for connector type s3",
+        ));
+    };
+    let base = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+        raw_url
+    } else if raw_url.contains(':') {
+        format!("http://{raw_url}")
+    } else {
+        format!("https://{raw_url}")
+    };
+    let probe_url = format!("{}/", base.trim_end_matches('/'));
+    if let Err(reason) = broker_connectors::http_ssrf::validate_http_url(&probe_url, ssrf) {
+        return Some(influxdb_probe_failed(format!("s3 probe refused: {reason}")));
+    }
+    let parsed = match reqwest::Url::parse(&probe_url) {
+        Ok(u) => u,
+        Err(err) => {
+            return Some(influxdb_probe_failed(format!(
+                "s3 probe invalid url: {err}"
+            )))
+        }
+    };
+    let Some(host_str) = parsed.host_str() else {
+        return Some(influxdb_probe_failed("s3 probe url missing host"));
+    };
+    let host_header = match parsed.port() {
+        Some(port) => format!("{host_str}:{port}"),
+        None => host_str.to_string(),
+    };
+    let region = field(&["region"]).unwrap_or_else(|| "us-east-1".to_string());
+    let access_key_id = field(&["access_key_id"]).unwrap_or_default();
+    let secret_access_key = field(&["secret_access_key"])
+        .map(|raw| broker_connectors::resolve_field_secret(&raw))
+        .unwrap_or_default();
+    let client = match broker_connectors::http_ssrf::client_builder(ssrf, Some(timeout), 0).build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return Some(influxdb_probe_failed(format!(
+                "s3 probe client error: {err}"
+            )))
+        }
+    };
+    let mut req = client.get(&probe_url);
+    if !access_key_id.is_empty() && !secret_access_key.is_empty() {
+        const EMPTY_SHA256: &str =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let millis = broker_connectors::now_millis();
+        let amz_date = broker_connectors::amz_date(millis);
+        let auth = broker_connectors::sigv4_authorization(&broker_connectors::SigV4Signing {
+            method: "GET",
+            canonical_uri: "/".to_string(),
+            canonical_query: String::new(),
+            headers: vec![
+                ("host".to_string(), host_header.clone()),
+                ("x-amz-content-sha256".to_string(), EMPTY_SHA256.to_string()),
+                ("x-amz-date".to_string(), amz_date.clone()),
+            ],
+            payload_hash: EMPTY_SHA256.to_string(),
+            access_key_id: &access_key_id,
+            secret_access_key: &secret_access_key,
+            region: &region,
+            service: "s3",
+            millis,
+        });
+        req = req
+            .header("host", host_header)
+            .header("x-amz-content-sha256", EMPTY_SHA256)
+            .header("x-amz-date", amz_date)
+            .header("authorization", auth);
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => Some(StatusCode::NO_CONTENT.into_response()),
+        Ok(resp) => Some(influxdb_probe_failed(format!(
+            "s3 probe failed with HTTP {}",
+            resp.status()
+        ))),
+        Err(err) => Some(influxdb_probe_failed(format!(
+            "s3 probe request failed: {err}"
+        ))),
+    }
+}
+
 fn influxdb_probe_failed(message: impl ToString) -> Response {
     (
         StatusCode::BAD_REQUEST,

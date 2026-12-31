@@ -476,12 +476,14 @@ pub fn rewrite_endpoint_ip(endpoint: &str, ip: std::net::IpAddr) -> Result<Strin
 
 /// Probe an AMQP 0-9-1 endpoint by opening a real authenticated connection
 /// (verifying username, password, and virtual host) within `timeout`, then
-/// closing it cleanly. Error messages redact credentials.
+/// sending a bounded best-effort `Connection.Close`. Error messages redact
+/// credentials.
 pub async fn probe_amqp_endpoint(endpoint: &str, timeout: std::time::Duration) -> Result<()> {
     parse_endpoint(endpoint)?;
     let safe = endpoint_without_credentials(endpoint);
-    let conn = tokio::time::timeout(
-        timeout,
+    let deadline = tokio::time::Instant::now() + timeout;
+    let conn = tokio::time::timeout_at(
+        deadline,
         lapin::Connection::connect(endpoint, lapin::ConnectionProperties::default()),
     )
     .await
@@ -492,7 +494,12 @@ pub async fn probe_amqp_endpoint(endpoint: &str, timeout: std::time::Duration) -
         ))
     })?
     .map_err(|err| ConnectorError::Connection(format!("rabbitmq probe to {safe} failed: {err}")))?;
-    let _ = conn.close(200, "probe".into()).await;
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let close_timeout = remaining.min(std::time::Duration::from_millis(250));
+    if !close_timeout.is_zero() {
+        let _ = tokio::time::timeout(close_timeout, conn.close(200, "probe".into())).await;
+    }
+    drop(conn);
     Ok(())
 }
 
@@ -839,6 +846,82 @@ mod tests {
         assert!(LapinRabbitTransport::new("http://x").is_err());
         assert!(LapinRabbitTransport::new("").is_err());
         assert!(LapinRabbitTransport::new("amqp://guest:guest@127.0.0.1:5672/%2f").is_ok());
+    }
+
+    #[tokio::test]
+    async fn probe_amqp_endpoint_bounds_shutdown_when_close_ok_withheld() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn method_frame(class_id: u16, method_id: u16, args: &[u8]) -> Vec<u8> {
+            let mut payload = Vec::with_capacity(4 + args.len());
+            payload.extend_from_slice(&class_id.to_be_bytes());
+            payload.extend_from_slice(&method_id.to_be_bytes());
+            payload.extend_from_slice(args);
+            let mut out = Vec::with_capacity(8 + payload.len());
+            out.push(FRAME_METHOD);
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(&payload);
+            out.push(FRAME_END);
+            out
+        }
+
+        async fn read_frame(stream: &mut tokio::net::TcpStream) {
+            let mut hdr = [0u8; 7];
+            stream.read_exact(&mut hdr).await.expect("read frame hdr");
+            let size = u32::from_be_bytes([hdr[3], hdr[4], hdr[5], hdr[6]]) as usize;
+            let mut body = vec![0u8; size + 1];
+            stream.read_exact(&mut body).await.expect("read frame body");
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fake amqp");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut proto = [0u8; 8];
+            stream.read_exact(&mut proto).await.expect("proto header");
+            let mut start = vec![0, 9];
+            start.extend_from_slice(&0u32.to_be_bytes());
+            start.extend_from_slice(&(5u32).to_be_bytes());
+            start.extend_from_slice(b"PLAIN");
+            start.extend_from_slice(&(5u32).to_be_bytes());
+            start.extend_from_slice(b"en_US");
+            stream
+                .write_all(&method_frame(10, 10, &start))
+                .await
+                .expect("send start");
+            read_frame(&mut stream).await; // StartOk
+            let mut tune = Vec::new();
+            tune.extend_from_slice(&0u16.to_be_bytes());
+            tune.extend_from_slice(&131072u32.to_be_bytes());
+            tune.extend_from_slice(&0u16.to_be_bytes());
+            stream
+                .write_all(&method_frame(10, 30, &tune))
+                .await
+                .expect("send tune");
+            read_frame(&mut stream).await; // TuneOk
+            read_frame(&mut stream).await; // Open
+            stream
+                .write_all(&method_frame(10, 41, &[0u8]))
+                .await
+                .expect("send open-ok");
+            read_frame(&mut stream).await; // Close — withhold CloseOk and hold socket open
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+
+        let endpoint = format!("amqp://guest:guest@127.0.0.1:{}/%2f", addr.port());
+        let started = std::time::Instant::now();
+        let res = probe_amqp_endpoint(&endpoint, std::time::Duration::from_millis(1500)).await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        assert!(res.is_ok(), "probe should succeed on OpenOk: {res:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(1200),
+            "probe must bound CloseOk wait, took {elapsed:?}"
+        );
     }
 
     #[test]

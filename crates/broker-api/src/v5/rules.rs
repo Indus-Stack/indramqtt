@@ -10366,8 +10366,9 @@ pub(crate) async fn probe_rabbitmq_endpoint_ssrf(
             format!("{host}:{port}")
         };
         broker_rules::ssrf_guard::validate_probe_target(&host_port, ssrf)?;
+        let deadline = tokio::time::Instant::now() + timeout;
         let resolved: Vec<std::net::SocketAddr> =
-            tokio::time::timeout(timeout, tokio::net::lookup_host((host.as_str(), port)))
+            tokio::time::timeout_at(deadline, tokio::net::lookup_host((host.as_str(), port)))
                 .await
                 .map_err(|_| format!("rabbitmq probe dns lookup for {host_port} timed out"))?
                 .map_err(|err| format!("rabbitmq probe dns lookup for {host_port} failed: {err}"))?
@@ -10384,7 +10385,11 @@ pub(crate) async fn probe_rabbitmq_endpoint_ssrf(
         let pinned_endpoint =
             broker_connectors::rabbitmq::rewrite_endpoint_ip(&endpoint, addr.ip())
                 .map_err(|error| format!("rabbitmq probe failed: {error}"))?;
-        broker_connectors::rabbitmq::probe_amqp_endpoint(&pinned_endpoint, timeout)
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("rabbitmq probe to {host_port} timed out"));
+        }
+        broker_connectors::rabbitmq::probe_amqp_endpoint(&pinned_endpoint, remaining)
             .await
             .map_err(|error| format!("rabbitmq handshake to {host_port} failed: {error}"))
     }
@@ -10687,6 +10692,16 @@ pub async fn probe_connector(
         return resp;
     }
     if let Some(resp) = crate::v5::action_validation::maybe_probe_clickhouse_response(
+        &kind,
+        &body,
+        &state.rule_engine_config.get().ssrf,
+        CONNECTOR_PROBE_TIMEOUT,
+    )
+    .await
+    {
+        return resp;
+    }
+    if let Some(resp) = crate::v5::action_validation::maybe_probe_s3_response(
         &kind,
         &body,
         &state.rule_engine_config.get().ssrf,
