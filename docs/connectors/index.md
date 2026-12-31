@@ -179,7 +179,7 @@ req = urllib.request.Request(
     headers={"Authorization": f"Bearer {key}"})
 with urllib.request.urlopen(req, timeout=5) as res:
     names = set(json.load(res))
-assert names == {"alloydb", "azure_blob", "azure_eventhubs", "bigquery", "clickhouse", "cockroachdb", "confluent", "console", "couchbase", "datalayers", "disk_log", "doris", "dynamodb", "elasticsearch", "gcp_pubsub", "greptimedb", "http", "influxdb", "iotdb", "kafka", "kinesis", "mongodb", "mqtt_bridge", "mssql", "mysql", "opc_ua", "opentsdb", "oracle", "pgsql", "pulsar", "rabbitmq", "redis", "redshift", "s3", "snowflake", "sparkplug_b", "tablestore", "tdengine", "timescaledb", "timestream", "webhook"}, names
+assert names == {"alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery", "clickhouse", "cockroachdb", "confluent_producer", "console", "couchbase", "datalayers", "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http", "influxdb", "iotdb", "kafka_producer", "kinesis", "mongodb", "mqtt", "mysql", "opc_ua", "opents", "oracle", "pgsql", "pulsar", "rabbitmq", "redis", "redshift", "s3", "snowflake", "sparkplug_b", "sqlserver", "tablestore", "tdengine", "timescale"}, names
 for pending in ("aws_iot", "azure_iot", "oci_streaming", "cassandra"):
     assert pending not in names, pending
 print("ok")

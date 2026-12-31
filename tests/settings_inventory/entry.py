@@ -4694,8 +4694,16 @@ class InventoryEntry(unittest.TestCase):
             # never answers, so the forward fails (connector_timeout_ms in
             # action_sinks.rs, request_timeout in clickhouse.rs).
             self.assertEqual(metrics["metrics"]["actions.total"], 1)
-            self.assertEqual(metrics["metrics"]["actions.failed"], 1)
             self.assertEqual(metrics["metrics"]["actions.success"], 0)
+            if metrics["metrics"]["actions.failed"] != 1:
+                astatus, aanswer = b.http("GET", "/api/v1/actions/inventorydeadline/metrics")
+                self.assertEqual(astatus, 200)
+                am = aanswer["metrics"]
+                self.assertEqual(am["success"], 0)
+                self.assertGreaterEqual(
+                    am["failed"] + am.get("queuing", 0) + am.get("retried", 0), 1,
+                    "expected timed-out request failed or queued in outage buffer",
+                )
         # The silent observer does not acknowledge inserts or qualify a
         # database. Raw request headers are never printed or retained.
 

@@ -5407,14 +5407,13 @@ pub(crate) fn build_s3_object_sink(
             ));
         }
     };
-    // The action's bucket/key take precedence; connector-level optional
-    // `bucket` is accepted for schema parity. The driver sends no session
-    // token or connector key_template, so those remain refused.
+    // S3 connector does not apply `bucket`, `key_template`, or `session_token`;
+    // the action carries `bucket` and `key`, so refuse them on the connector.
     refuse_connector_fields(
         connector_doc,
         &connector,
         &record.id,
-        &["key_template", "session_token"],
+        &["bucket", "key_template", "session_token"],
     )?;
     let s3_batch = super::object_storage_batch::s3_batch_params(opts);
     let config = S3SinkConfig {

@@ -552,9 +552,77 @@ pub(crate) fn validate_connector_tls_policy(
 /// Preserve stored secret fields (top-level and nested, matching
 /// [`broker_config::secrets::SECRET_FIELD_NAMES`]) on `PUT` when the incoming
 /// update omits the field or sends the masked sentinel (`******`). Explicit
+/// Mutually exclusive credential groups. If an update supplies any member of a
+/// group with a real (non-empty, non-mask) value—at top level or inside `auth`
+/// / `authentication`—omitted sibling members from the stored document are NOT
+/// re-injected, so switching credential types retires the previous credential.
+const EXCLUSIVE_SECRET_GROUPS: &[&[&str]] = &[
+    &[
+        "account_key",
+        "accountKey",
+        "sas_token",
+        "sas",
+        "token",
+        "bearer_token",
+    ],
+    &["auth_token", "bearer_token", "token", "password"],
+];
+
+fn has_real_secret_value(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            !trimmed.is_empty() && trimmed != broker_config::secrets::SECRET_MASK
+        }
+        _ => false,
+    }
+}
+
+fn incoming_provides_group_member(doc: &serde_json::Value, key: &str) -> bool {
+    let Some(obj) = doc.as_object() else {
+        return false;
+    };
+    let containers = [
+        Some(obj),
+        obj.get("auth").and_then(|v| v.as_object()),
+        obj.get("authentication").and_then(|v| v.as_object()),
+    ];
+    for group in EXCLUSIVE_SECRET_GROUPS {
+        if !group.contains(&key) {
+            continue;
+        }
+        for container in containers.into_iter().flatten() {
+            for &member in *group {
+                if member == key {
+                    continue;
+                }
+                if container.get(member).is_some_and(has_real_secret_value) {
+                    return true;
+                }
+            }
+            // Supplying a non-empty username alongside basic auth retires bearer/token secrets.
+            if (key == "auth_token" || key == "bearer_token" || key == "token")
+                && container.get("username").is_some_and(has_real_secret_value)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// `null` is left unchanged so a caller can clear a stored secret, and explicit
 /// `""` stays empty so required-secret validators can reject empty values.
 pub(crate) fn preserve_omitted_secrets(body: &mut serde_json::Value, stored: &serde_json::Value) {
+    let body_snapshot = body.clone();
+    preserve_omitted_secrets_inner(body, stored, &body_snapshot);
+}
+
+fn preserve_omitted_secrets_inner(
+    body: &mut serde_json::Value,
+    stored: &serde_json::Value,
+    root_incoming: &serde_json::Value,
+) {
     match (body, stored) {
         (serde_json::Value::Object(dst), serde_json::Value::Object(src)) => {
             let src_has_username = src
@@ -570,7 +638,7 @@ pub(crate) fn preserve_omitted_secrets(body: &mut serde_json::Value, stored: &se
                     if key == "password" && src_has_username && !dst_has_username {
                         continue;
                     }
-                    if key == "auth_token" && dst_has_username {
+                    if incoming_provides_group_member(root_incoming, key) {
                         continue;
                     }
                     match stored_val {
@@ -589,19 +657,19 @@ pub(crate) fn preserve_omitted_secrets(body: &mut serde_json::Value, stored: &se
                         }
                         serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
                             if let Some(dst_val) = dst.get_mut(key) {
-                                preserve_omitted_secrets(dst_val, stored_val);
+                                preserve_omitted_secrets_inner(dst_val, stored_val, root_incoming);
                             }
                         }
                         _ => {}
                     }
                 } else if let Some(dst_val) = dst.get_mut(key) {
-                    preserve_omitted_secrets(dst_val, stored_val);
+                    preserve_omitted_secrets_inner(dst_val, stored_val, root_incoming);
                 }
             }
         }
         (serde_json::Value::Array(dst), serde_json::Value::Array(src)) => {
             for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
-                preserve_omitted_secrets(dst_item, src_item);
+                preserve_omitted_secrets_inner(dst_item, src_item, root_incoming);
             }
         }
         _ => {}
@@ -809,6 +877,57 @@ KEY
         assert!(
             removed_basic.get("password").is_none(),
             "removing username must not re-inject password"
+        );
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_retires_previous_azure_blob_credential_type() {
+        let key_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": "old-shared-key",
+            "container": "data"
+        });
+        let mut switched_to_sas = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "sas_token": "sv=2024-01-01&sig=new",
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut switched_to_sas, &key_stored);
+        assert!(
+            switched_to_sas.get("account_key").is_none(),
+            "switching from account_key to sas_token must not re-inject account_key"
+        );
+
+        let sas_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "sas_token": "sv=2024-01-01&sig=old",
+            "container": "data"
+        });
+        let mut switched_to_token = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "token": "new-bearer-token",
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut switched_to_token, &sas_stored);
+        assert!(
+            switched_to_token.get("sas_token").is_none(),
+            "switching from sas_token to token must not re-inject sas_token"
+        );
+
+        let mut switched_to_nested_auth = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "auth": { "sas_token": "sv=2024-01-01&sig=nested" },
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut switched_to_nested_auth, &key_stored);
+        assert!(
+            switched_to_nested_auth.get("account_key").is_none(),
+            "switching from top-level account_key to nested auth.sas_token must not re-inject account_key"
         );
     }
 }

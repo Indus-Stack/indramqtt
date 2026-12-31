@@ -206,18 +206,28 @@ pub async fn list_connectors(
     };
     let ct = caller_tenant(caller.as_ref());
     let ns_param = query.get("ns").map(String::as_str);
-    let mut rows: Vec<serde_json::Value> = state
-        .connectors
-        .snapshot()
+    let snapshot = state.connectors.snapshot();
+    let health_map = super::rules::build_connector_action_health_map(
+        &snapshot,
+        &state.connectors,
+        &state.actions,
+        &state.engine,
+    );
+    let mut rows: Vec<serde_json::Value> = snapshot
         .iter()
         .filter(|body| {
             let tenant = state.connectors.tenant_of(connector_id_of(body));
             tenant_visible(&tenant, ct, ns_param) && (!only_global || tenant == "default")
         })
         .map(|body| {
-            let tenant = state.connectors.tenant_of(connector_id_of(body));
-            let view =
-                render_connector_for_api(body, &state.engine, &state.connectors, &state.actions);
+            let id = connector_id_of(body);
+            let tenant = state.connectors.tenant_of(id);
+            let canonical = broker_config::canonical_rule_tenant(&tenant).to_string();
+            let bare = super::rules::connector_bare_name(body);
+            let inherited = health_map.get(&(canonical, bare)).cloned();
+            let view = super::rules::redact_connector_doc(
+                &super::rules::connector_live_view_from_health(body, &state.engine, inherited),
+            );
             attach_namespace(view, &tenant)
         })
         .collect();

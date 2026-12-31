@@ -1657,12 +1657,12 @@ async fn action_types_lists_documented_names() {
         "type list holds the documented ready kind pgsql"
     );
     for ready in [
-        "mqtt_bridge",
-        "kafka",
+        "mqtt",
+        "kafka_producer",
         "redis",
         "rabbitmq",
         "pulsar",
-        "confluent",
+        "confluent_producer",
     ] {
         assert!(
             kinds.contains(ready),
@@ -1672,7 +1672,8 @@ async fn action_types_lists_documented_names() {
     for ready in [
         "mysql",
         "oracle",
-        "mssql",
+        "sqlserver",
+        "timescale",
         "redshift",
         "alloydb",
         "cockroachdb",
@@ -1683,12 +1684,16 @@ async fn action_types_lists_documented_names() {
             "type list holds the documented ready kind {ready}"
         );
     }
-    for ready in ["opc_ua", "sparkplug_b"] {
+    for ready in ["opc_ua", "sparkplug_b", "console"] {
         assert!(
             kinds.contains(ready),
-            "type list holds the canonical ready kind {ready}"
+            "type list holds the ready kind {ready}"
         );
     }
+    assert!(
+        !kinds.contains("webhook"),
+        "webhook alias must not be listed alongside http"
+    );
     for name in &kinds {
         assert!(
             broker_config::is_kind_ready(name),

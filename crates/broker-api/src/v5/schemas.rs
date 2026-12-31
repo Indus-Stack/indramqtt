@@ -385,7 +385,6 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             "s3",
             json!({
                 "endpoint": str_prop("https://s3.amazonaws.com"),
-                "bucket": str_prop("my-bucket"),
                 "region": str_prop("us-east-1"),
                 "access_key_id": str_prop(""),
                 "secret_access_key": pwd_prop(),

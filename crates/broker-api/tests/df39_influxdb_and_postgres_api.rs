@@ -703,3 +703,242 @@ async fn enabled_connector_unreachable_target_does_not_block_five_seconds() {
     accept_task.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn stopped_connector_reads_disconnected_with_reason_and_recovers_on_start() {
+    let dir = unique_dir("stop-start-status");
+    let (base, state, _registry) = start_api_with_dir(&dir).await;
+    let token = issue_admin_token(&state);
+    let client = reqwest::Client::new();
+
+    let res = client
+        .put(format!("{base}/api/v1/rule_engine"))
+        .bearer_auth(&token)
+        .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
+        .send()
+        .await
+        .expect("allow loopback ssrf");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let (influx_port, _status, influx_handle) = start_influx_mock(204).await;
+    let res = client
+        .post(format!("{base}/api/v1/connectors"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "influxdb",
+            "name": "stop_start_conn",
+            "server": format!("127.0.0.1:{influx_port}"),
+            "org": "o",
+            "bucket": "b",
+            "token": "good",
+            "measurement": "m"
+        }))
+        .send()
+        .await
+        .expect("create connector");
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = client
+        .post(format!("{base}/api/v1/actions"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "type": "influxdb",
+            "name": "stop_start_act",
+            "connector": "stop_start_conn",
+            "parameters": {},
+            "resource_opts": {"health_check_interval": "50ms"}
+        }))
+        .send()
+        .await
+        .expect("create action");
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let res = client
+        .get(format!("{base}/api/v1/connectors/influxdb:stop_start_conn"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("get connected");
+    let doc: serde_json::Value = res.json().await.expect("json");
+    assert_eq!(doc["status"], json!("connected"), "initial: {doc}");
+
+    // Stop the connector: even while the action health worker continues probing
+    // the healthy target, the disabled connector must read `disconnected`.
+    let res = client
+        .post(format!(
+            "{base}/api/v1/connectors/influxdb:stop_start_conn/stop"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("stop connector");
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let res = client
+        .get(format!("{base}/api/v1/connectors/influxdb:stop_start_conn"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("get stopped");
+    let doc: serde_json::Value = res.json().await.expect("json");
+    assert_eq!(doc["status"], json!("disconnected"), "stopped: {doc}");
+    assert_eq!(
+        doc["status_reason"],
+        json!("connector is disabled"),
+        "stopped reason: {doc}"
+    );
+
+    // Start the connector again: it returns to `connected` after the next probe.
+    let res = client
+        .post(format!(
+            "{base}/api/v1/connectors/influxdb:stop_start_conn/start"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("start connector");
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let mut recovered = false;
+    for _ in 0..40 {
+        let res = client
+            .get(format!("{base}/api/v1/connectors/influxdb:stop_start_conn"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .expect("poll restarted");
+        let doc: serde_json::Value = res.json().await.expect("json");
+        if doc["status"] == json!("connected") {
+            recovered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(recovered, "restarted connector must return to connected");
+
+    influx_handle.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn connector_list_health_is_tenant_scoped() {
+    let dir = unique_dir("list-tenant-health");
+    let (base, state, _registry) = start_api_with_dir(&dir).await;
+    let token = issue_admin_token(&state);
+    let client = reqwest::Client::new();
+
+    let res = client
+        .put(format!("{base}/api/v1/rule_engine"))
+        .bearer_auth(&token)
+        .json(&json!({ "ssrf": { "allow_cidrs": ["127.0.0.1/32"] } }))
+        .send()
+        .await
+        .expect("allow loopback ssrf");
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let (ok_port, _ok_s, ok_h) = start_influx_mock(204).await;
+    let (bad_port, _bad_s, bad_h) = start_influx_mock(401).await;
+
+    let res = client
+        .post(format!("{base}/api/v1/mt/ns/ns_list_b"))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("create ns_list_b");
+    assert!(res.status().is_success());
+
+    // Create 12 healthy connectors + actions in default tenant.
+    for i in 0..12 {
+        let name = format!("list_ok_{i}");
+        let res = client
+            .post(format!("{base}/api/v1/connectors"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "type": "influxdb",
+                "name": name,
+                "server": format!("127.0.0.1:{ok_port}"),
+                "org": "o",
+                "bucket": "b",
+                "token": "good",
+                "measurement": "m"
+            }))
+            .send()
+            .await
+            .expect("create ok connector");
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let res = client
+            .post(format!("{base}/api/v1/actions"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "type": "influxdb",
+                "name": format!("act_ok_{i}"),
+                "connector": name,
+                "parameters": {},
+                "resource_opts": {"health_check_interval": "50ms"}
+            }))
+            .send()
+            .await
+            .expect("create ok action");
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+
+    // Create 12 failing connectors + actions in ns_list_b.
+    for i in 0..12 {
+        let name = format!("list_bad_{i}");
+        let res = client
+            .post(format!("{base}/api/v1/connectors?ns=ns_list_b"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "type": "influxdb",
+                "name": name,
+                "server": format!("127.0.0.1:{bad_port}"),
+                "org": "o",
+                "bucket": "b",
+                "token": "bad",
+                "measurement": "m"
+            }))
+            .send()
+            .await
+            .expect("create bad connector");
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let res = client
+            .post(format!("{base}/api/v1/actions?ns=ns_list_b"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "type": "influxdb",
+                "name": format!("act_bad_{i}"),
+                "connector": name,
+                "parameters": {},
+                "resource_opts": {"health_check_interval": "50ms"}
+            }))
+            .send()
+            .await
+            .expect("create bad action");
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+
+    let res = client
+        .get(format!("{base}/api/v1/connectors"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("list connectors");
+    assert_eq!(res.status(), StatusCode::OK);
+    let rows: Vec<serde_json::Value> = res.json().await.expect("list json");
+    assert_eq!(rows.len(), 24);
+    for row in &rows {
+        let name = row["name"].as_str().unwrap_or("");
+        if name.starts_with("list_ok_") {
+            assert_eq!(row["status"], json!("connected"), "row: {row}");
+        } else if name.starts_with("list_bad_") {
+            assert_eq!(row["status"], json!("disconnected"), "row: {row}");
+        } else {
+            panic!("unexpected connector row: {row}");
+        }
+    }
+
+    ok_h.abort();
+    bad_h.abort();
+    std::fs::remove_dir_all(&dir).ok();
+}

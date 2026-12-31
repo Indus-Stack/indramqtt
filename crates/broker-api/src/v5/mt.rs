@@ -1450,9 +1450,14 @@ pub async fn bulk_export_ns_configs(State(state): State<ApiState>, body: bytes::
                     serde_json::Value::Object(map) => map,
                     _ => serde_json::Map::new(),
                 };
-                let connectors: Vec<serde_json::Value> = state
-                    .connectors
-                    .snapshot()
+                let all_connectors = state.connectors.snapshot();
+                let conn_health_map = super::rules::build_connector_action_health_map(
+                    &all_connectors,
+                    &state.connectors,
+                    &state.actions,
+                    &state.engine,
+                );
+                let connectors: Vec<serde_json::Value> = all_connectors
                     .iter()
                     .filter(|c| {
                         state
@@ -1461,11 +1466,16 @@ pub async fn bulk_export_ns_configs(State(state): State<ApiState>, body: bytes::
                             == *ns
                     })
                     .map(|c| {
-                        super::connectors::render_connector_for_api(
-                            c,
-                            &state.engine,
-                            &state.connectors,
-                            &state.actions,
+                        let canonical =
+                            broker_config::canonical_rule_tenant(ns.as_str()).to_string();
+                        let bare = super::rules::connector_bare_name(c);
+                        let inherited = conn_health_map.get(&(canonical, bare)).cloned();
+                        super::rules::redact_connector_doc(
+                            &super::rules::connector_live_view_from_health(
+                                c,
+                                &state.engine,
+                                inherited,
+                            ),
                         )
                     })
                     .collect();

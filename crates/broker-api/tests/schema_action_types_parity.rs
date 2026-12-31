@@ -21,7 +21,7 @@ async fn response_json(response: axum::response::Response) -> (StatusCode, Value
     (status, value)
 }
 
-fn openapi_canonical_41() -> BTreeSet<String> {
+fn openapi_published_40() -> BTreeSet<String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let openapi_path = manifest_dir.join("../../docs/_inventory/openapi.json");
     let raw = std::fs::read_to_string(&openapi_path)
@@ -37,10 +37,31 @@ fn openapi_canonical_41() -> BTreeSet<String> {
         .collect();
     assert_eq!(
         set.len(),
-        41,
-        "openapi.json must list exactly 41 canonical types"
+        40,
+        "openapi.json must list exactly 40 published action types"
+    );
+    assert!(
+        !set.contains("webhook"),
+        "webhook alias must not appear alongside http in /api/v1/action_types"
     );
     set
+}
+
+fn schema_kind_for_published(name: &str) -> &str {
+    match name {
+        "mqtt" => "mqtt_bridge",
+        "kafka_producer" => "kafka",
+        "confluent_producer" => "confluent",
+        "sqlserver" => "mssql",
+        "timescale" => "timescaledb",
+        "opents" => "opentsdb",
+        "aws_timestream" => "timestream",
+        "azure_blob_storage" => "azure_blob",
+        "azure_event_hub_producer" => "azure_eventhubs",
+        "gcp_pubsub_producer" => "gcp_pubsub",
+        "dynamo" => "dynamodb",
+        other => other,
+    }
 }
 
 fn schema_types_map(schema_str_json: &Value) -> BTreeMap<String, Value> {
@@ -64,17 +85,17 @@ fn schema_types_map(schema_str_json: &Value) -> BTreeMap<String, Value> {
 }
 
 #[tokio::test]
-async fn all_41_canonical_types_match_across_openapi_action_types_and_schemas() {
-    let canonical = openapi_canonical_41();
+async fn all_40_published_action_types_match_across_openapi_action_types_and_schemas() {
+    let published = openapi_published_40();
 
-    // 1. SPEC_ACTION_TYPES matches all 41 canonical OpenAPI types exactly.
+    // 1. SPEC_ACTION_TYPES matches all 40 published OpenAPI types exactly.
     let spec_set: BTreeSet<String> = SPEC_ACTION_TYPES.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
-        spec_set, canonical,
-        "SPEC_ACTION_TYPES must match all 41 canonical OpenAPI types"
+        spec_set, published,
+        "SPEC_ACTION_TYPES must match all 40 published OpenAPI types"
     );
 
-    // 2. GET /api/v1/action_types returns all 41 canonical types.
+    // 2. GET /api/v1/action_types returns all 40 published types.
     let (status, action_types_body) =
         response_json(get_action_types(Query(std::collections::HashMap::new())).await).await;
     assert_eq!(status, StatusCode::OK);
@@ -85,45 +106,47 @@ async fn all_41_canonical_types_match_across_openapi_action_types_and_schemas() 
         .map(|v| v.as_str().expect("string").to_string())
         .collect();
     assert_eq!(
-        api_action_types, canonical,
-        "GET /api/v1/action_types must return all 41 canonical OpenAPI types"
+        api_action_types, published,
+        "GET /api/v1/action_types must return all 40 published OpenAPI types"
     );
 
-    // 3. GET /api/v1/schemas/connectors covers all 41 canonical types with canonical names.
+    // 3. GET /api/v1/schemas/connectors covers every published type mapped to its runtime schema key.
     let (status, conn_schema_body) =
         response_json(get_schema(Path("connectors".to_string())).await).await;
     assert_eq!(status, StatusCode::OK);
     let conn_by_type = schema_types_map(&conn_schema_body);
-    for t in &canonical {
+    for t in &published {
+        let mapped = schema_kind_for_published(t);
         assert!(
-            conn_by_type.contains_key(t),
-            "GET /api/v1/schemas/connectors is missing canonical type {t:?}"
+            conn_by_type.contains_key(mapped),
+            "GET /api/v1/schemas/connectors is missing schema type {mapped:?} (published {t:?})"
         );
     }
     assert!(
         !conn_by_type.contains_key("azure_blob_storage"),
-        "legacy connector type azure_blob_storage must be renamed to azure_blob"
+        "legacy connector schema azure_blob_storage must stay mapped to azure_blob"
     );
     assert!(
         !conn_by_type.contains_key("mqtt"),
-        "legacy connector type mqtt must be renamed to mqtt_bridge"
+        "legacy connector schema mqtt must stay mapped to mqtt_bridge"
     );
 
-    // 4. GET /api/v1/schemas/actions covers all 41 canonical types with canonical names.
+    // 4. GET /api/v1/schemas/actions covers every published type mapped to its runtime schema key.
     let (status, act_schema_body) =
         response_json(get_schema(Path("actions".to_string())).await).await;
     assert_eq!(status, StatusCode::OK);
     let act_by_type = schema_types_map(&act_schema_body);
-    for t in &canonical {
+    for t in &published {
+        let mapped = schema_kind_for_published(t);
         assert!(
-            act_by_type.contains_key(t),
-            "GET /api/v1/schemas/actions is missing canonical type {t:?}"
+            act_by_type.contains_key(mapped),
+            "GET /api/v1/schemas/actions is missing schema type {mapped:?} (published {t:?})"
         );
     }
     for legacy in ["mqtt", "opents", "aws_timestream"] {
         assert!(
             !act_by_type.contains_key(legacy),
-            "legacy action type {legacy:?} must be renamed to its canonical type"
+            "legacy action schema {legacy:?} must stay mapped to its canonical schema key"
         );
     }
 
@@ -152,4 +175,14 @@ async fn all_41_canonical_types_match_across_openapi_action_types_and_schemas() 
     check_required("webhook", &["name", "connector"]);
     check_required("console", &["name", "connector"]);
     check_required("disk_log", &["name", "connector"]);
+}
+
+#[test]
+fn every_listed_action_type_is_ready_and_recognized() {
+    for name in SPEC_ACTION_TYPES {
+        assert!(
+            broker_config::is_kind_ready(name),
+            "listed action type {name:?} must be recognized as ready"
+        );
+    }
 }

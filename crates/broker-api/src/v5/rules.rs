@@ -2757,7 +2757,7 @@ const MAX_CONNECTOR_ID_LEN: usize = 256;
 
 /// Bare name of a stored connector document. The console sends the
 /// `{type}:{name}` key in `id`. The store keys rows by the bare name.
-fn connector_bare_name(doc: &serde_json::Value) -> String {
+pub(crate) fn connector_bare_name(doc: &serde_json::Value) -> String {
     let kind = doc.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let raw = doc
         .get("id")
@@ -2798,7 +2798,7 @@ pub(crate) fn connector_live_view(
     body: &serde_json::Value,
     engine: &broker_rules::RuleEngine,
 ) -> serde_json::Value {
-    connector_live_view_with_actions(body, engine, None, None)
+    connector_live_view_from_health(body, engine, None)
 }
 
 pub(crate) fn connector_live_view_with_actions(
@@ -2807,47 +2807,167 @@ pub(crate) fn connector_live_view_with_actions(
     connectors: Option<&ConnectorStore>,
     actions: Option<&crate::v5::actions::ActionStore>,
 ) -> serde_json::Value {
+    if body.get("enable").and_then(|v| v.as_bool()) == Some(false) {
+        return connector_live_view_from_health(body, engine, None);
+    }
+    let inherited = match (connectors, actions) {
+        (Some(conn_store), Some(act_store)) => {
+            let id = body
+                .get("id")
+                .and_then(|v| v.as_str())
+                .or_else(|| body.get("name").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            let conn_tenant = broker_config::canonical_rule_tenant(&conn_store.tenant_of(id));
+            single_connector_action_health(body, &conn_tenant, act_store, engine)
+        }
+        _ => None,
+    };
+    connector_live_view_from_health(body, engine, inherited)
+}
+
+/// One-pass action health lookup for a single connector, strictly scoped to
+/// `conn_tenant`. Never snapshots the connector store.
+pub(crate) fn single_connector_action_health(
+    body: &serde_json::Value,
+    conn_tenant: &str,
+    actions: &crate::v5::actions::ActionStore,
+    engine: &broker_rules::RuleEngine,
+) -> Option<broker_connectors::SinkHealth> {
+    let bare = connector_bare_name(body);
+    if bare.is_empty() {
+        return None;
+    }
+    let conn_type = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let typed = if conn_type.is_empty() {
+        None
+    } else {
+        Some(format!("{conn_type}:{bare}"))
+    };
+    let mut saw_healthy = false;
+    let mut first_unhealthy: Option<broker_connectors::SinkHealth> = None;
+    for record in actions.snapshot() {
+        if !record.enable {
+            continue;
+        }
+        if broker_config::canonical_rule_tenant(&record.tenant) != conn_tenant {
+            continue;
+        }
+        let matches =
+            record.connector == bare || typed.as_deref().is_some_and(|t| record.connector == t);
+        if !matches {
+            continue;
+        }
+        let key = broker_config::v5_action_sink_key(&record.id);
+        if let Some(result) = engine.connectors().get(&key).and_then(|s| s.health()) {
+            if result.healthy {
+                saw_healthy = true;
+            } else if first_unhealthy.is_none() {
+                first_unhealthy = Some(result);
+            }
+        }
+    }
+    first_unhealthy.or(if saw_healthy {
+        Some(broker_connectors::SinkHealth {
+            healthy: true,
+            reason: None,
+        })
+    } else {
+        None
+    })
+}
+
+/// Build an O(C + A) map from `(canonical_tenant, bare_connector_id)` to the
+/// aggregated health of that connector's enabled same-tenant actions.
+/// Snapshots the connector list once and the action list once per list request.
+pub(crate) fn build_connector_action_health_map(
+    connectors: &[serde_json::Value],
+    conn_store: &ConnectorStore,
+    actions: &crate::v5::actions::ActionStore,
+    engine: &broker_rules::RuleEngine,
+) -> HashMap<(String, String), broker_connectors::SinkHealth> {
+    let mut ref_to_target: HashMap<(String, String), (String, String)> =
+        HashMap::with_capacity(connectors.len() * 2);
+    for doc in connectors {
+        let id = super::connectors::connector_id_of(doc);
+        let bare = connector_bare_name(doc);
+        if bare.is_empty() {
+            continue;
+        }
+        let tenant = broker_config::canonical_rule_tenant(&conn_store.tenant_of(id)).to_string();
+        let canonical_target = (tenant.clone(), bare.clone());
+        ref_to_target.insert((tenant.clone(), bare.clone()), canonical_target.clone());
+        if let Some(conn_type) = doc.get("type").and_then(|v| v.as_str()) {
+            if !conn_type.is_empty() {
+                ref_to_target.insert(
+                    (tenant.clone(), format!("{conn_type}:{bare}")),
+                    canonical_target.clone(),
+                );
+            }
+        }
+        if !id.is_empty() && id != bare {
+            ref_to_target.insert((tenant, id.to_string()), canonical_target);
+        }
+    }
+    let mut aggregated: HashMap<(String, String), broker_connectors::SinkHealth> = HashMap::new();
+    for record in actions.snapshot() {
+        if !record.enable {
+            continue;
+        }
+        let tenant = broker_config::canonical_rule_tenant(&record.tenant).to_string();
+        let Some(target) = ref_to_target.get(&(tenant, record.connector.clone())) else {
+            continue;
+        };
+        let key = broker_config::v5_action_sink_key(&record.id);
+        let Some(result) = engine.connectors().get(&key).and_then(|s| s.health()) else {
+            continue;
+        };
+        match aggregated.get(target) {
+            Some(existing) if !existing.healthy => {}
+            _ => {
+                if !result.healthy || !aggregated.contains_key(target) {
+                    aggregated.insert(target.clone(), result);
+                }
+            }
+        }
+    }
+    aggregated
+}
+
+pub(crate) fn connector_live_view_from_health(
+    body: &serde_json::Value,
+    engine: &broker_rules::RuleEngine,
+    inherited_health: Option<broker_connectors::SinkHealth>,
+) -> serde_json::Value {
     let mut out = body.clone();
+    // Disabled connectors always report `disconnected` regardless of any live
+    // action health workers still probing the target.
+    if body.get("enable").and_then(|v| v.as_bool()) == Some(false) {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "status".to_string(),
+                serde_json::Value::String("disconnected".to_string()),
+            );
+            obj.insert(
+                "node_status".to_string(),
+                connector_node_status("disconnected"),
+            );
+            obj.insert(
+                "status_reason".to_string(),
+                serde_json::Value::String("connector is disabled".to_string()),
+            );
+        }
+        return out;
+    }
     let id = body
         .get("id")
         .and_then(|v| v.as_str())
         .or_else(|| body.get("name").and_then(|v| v.as_str()))
         .unwrap_or("");
     let registered = engine.connectors().get(id);
-    let mut health = registered.as_ref().and_then(|sink| sink.health());
-    // Connectors without a live sink of their own inherit the latest health
-    // probe result from enabled actions attached to them so an outage is not
-    // masked by a stale write-time `connected` status.
-    if health.is_none() {
-        if let (Some(conn_store), Some(act_store)) = (connectors, actions) {
-            let mut saw_healthy = false;
-            let mut first_unhealthy: Option<broker_connectors::SinkHealth> = None;
-            for record in act_store.snapshot() {
-                if !record.enable {
-                    continue;
-                }
-                if !crate::v5::action_sinks::action_targets_connector(conn_store, &record, id) {
-                    continue;
-                }
-                let key = broker_config::v5_action_sink_key(&record.id);
-                if let Some(result) = engine.connectors().get(&key).and_then(|s| s.health()) {
-                    if result.healthy {
-                        saw_healthy = true;
-                    } else if first_unhealthy.is_none() {
-                        first_unhealthy = Some(result);
-                    }
-                }
-            }
-            if let Some(unhealthy) = first_unhealthy {
-                health = Some(unhealthy);
-            } else if saw_healthy {
-                health = Some(broker_connectors::SinkHealth {
-                    healthy: true,
-                    reason: None,
-                });
-            }
-        }
-    }
+    let health = registered
+        .as_ref()
+        .and_then(|sink| sink.health())
+        .or(inherited_health);
     // A sink that reports its own probe result decides the state. A sink
     // without a probe falls back to registration presence unless the
     // stored boot/write-time status is `"disconnected"`. Never assume
@@ -2950,16 +3070,25 @@ pub async fn list_connectors(
     State(state): State<ApiState>,
     Query(_ignored): Query<HashMap<String, String>>,
 ) -> Response {
-    let mut rows: Vec<serde_json::Value> = state
-        .connectors
-        .snapshot()
+    let snapshot = state.connectors.snapshot();
+    let health_map = build_connector_action_health_map(
+        &snapshot,
+        &state.connectors,
+        &state.actions,
+        &state.engine,
+    );
+    let mut rows: Vec<serde_json::Value> = snapshot
         .iter()
         .map(|body| {
-            redact_connector_doc(&connector_live_view_with_actions(
+            let id = super::connectors::connector_id_of(body);
+            let bare = connector_bare_name(body);
+            let tenant =
+                broker_config::canonical_rule_tenant(&state.connectors.tenant_of(id)).to_string();
+            let inherited = health_map.get(&(tenant, bare)).cloned();
+            redact_connector_doc(&connector_live_view_from_health(
                 body,
                 &state.engine,
-                Some(&state.connectors),
-                Some(&state.actions),
+                inherited,
             ))
         })
         .collect();
