@@ -1022,9 +1022,14 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let fake = Mv03aRabbitFake::start_on(down_port).await;
     mv02b_publish(&server, &token, "mv03a/rabbit", "{\"v\":5}").await;
-    let got = fake.wait_for(1).await;
-    assert_eq!(got[0].body, b"mv03a/rabbit={\"v\":5}".to_vec());
-    mv02b_wait_success(&server, &token, "mv03a-rb-act", 4).await;
+    mv03a_wait_recovered(&server, &token, "mv03a-rb-act", 5).await;
+    let got = fake.wait_for(2).await;
+    let bodies: Vec<&[u8]> = got.iter().map(|r| r.body.as_slice()).collect();
+    assert!(
+        bodies.contains(&b"mv03a/rabbit={\"v\":4}".as_slice())
+            && bodies.contains(&b"mv03a/rabbit={\"v\":5}".as_slice()),
+        "expected both queued v=4 and new v=5 rabbitmq deliveries after recovery: {bodies:?}"
+    );
 
     // A broker nack counts one failed forward: the confirm logic
     // reports it instead of reading success it never earned.
