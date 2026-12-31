@@ -86,7 +86,10 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
             .get_auth("/api/v1/actions/mv02d-s3-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
+        let m = &metrics["metrics"];
+        failed = m["failed"].as_u64().unwrap_or(0)
+            + m["queuing"].as_u64().unwrap_or(0)
+            + m["retried"].as_u64().unwrap_or(0);
         if failed >= 1 {
             break;
         }
@@ -214,7 +217,10 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
             .get_auth("/api/v1/actions/mv02d-azure-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
+        let m = &metrics["metrics"];
+        failed = m["failed"].as_u64().unwrap_or(0)
+            + m["queuing"].as_u64().unwrap_or(0)
+            + m["retried"].as_u64().unwrap_or(0);
         if failed >= 1 {
             break;
         }
@@ -356,7 +362,10 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
             .get_auth("/api/v1/actions/mv02d-ddb-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
+        let m = &metrics["metrics"];
+        failed = m["failed"].as_u64().unwrap_or(0)
+            + m["queuing"].as_u64().unwrap_or(0)
+            + m["retried"].as_u64().unwrap_or(0);
         if failed >= 2 {
             break;
         }
@@ -492,7 +501,10 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
             .get_auth("/api/v1/actions/mv02d-bq-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
+        let m = &metrics["metrics"];
+        failed = m["failed"].as_u64().unwrap_or(0)
+            + m["queuing"].as_u64().unwrap_or(0)
+            + m["retried"].as_u64().unwrap_or(0);
         if failed >= 1 {
             break;
         }

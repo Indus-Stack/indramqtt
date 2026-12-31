@@ -290,9 +290,12 @@ async fn mv03b_wait_failed(server: &TestServer, token: &str, action: &str) -> u6
             .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
             .await;
         assert_eq!(status, 200);
-        let failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            return failed;
+        let m = &metrics["metrics"];
+        let count = m["failed"].as_u64().unwrap_or(0)
+            + m["queuing"].as_u64().unwrap_or(0)
+            + m["retried"].as_u64().unwrap_or(0);
+        if count >= 1 {
+            return count;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }

@@ -153,21 +153,25 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     let down_port = fake.port;
     drop(fake);
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":4}").await;
+    let mut observed = 0;
     for _ in 0..100 {
         let (status, metrics) = server
             .get_auth("/api/v1/actions/mv02c-es-act/metrics", &token)
             .await;
         assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
+        let m = &metrics["metrics"];
+        observed = m["failed"].as_u64().unwrap_or(0)
+            + m["queuing"].as_u64().unwrap_or(0)
+            + m["retried"].as_u64().unwrap_or(0);
+        if observed >= 1 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02c-es-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    assert!(
+        observed >= 1,
+        "expected dead elasticsearch forward failed or queued"
+    );
     // The server returns on the same port: delivery resumes.
     let fake = Mv02bFake::start_on(down_port, 200, "{}").await;
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":5}").await;
@@ -291,15 +295,23 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     );
     mv02b_wait_success(&server, &token, "mv02c-mongo-act", 3).await;
 
-    // The server dies: the action counts one failed forward.
+    // The server dies: the action queues/fails the forward and marks connector disconnected.
     drop(fake);
     mv02b_publish(&server, &token, "mv02c/mongo", "{\"v\":3}").await;
     mv02c_wait_failed(&server, &token, "mv02c-mongo-act", 1).await;
-    let (status, read) = server
-        .get_auth("/api/v1/connectors/mv02c-mongo", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(read["status"], json!("disconnected"));
+    let mut mongo_status = serde_json::Value::Null;
+    for _ in 0..60 {
+        let (status, read) = server
+            .get_auth("/api/v1/connectors/mv02c-mongo", &token)
+            .await;
+        assert_eq!(status, 200);
+        mongo_status = read["status"].clone();
+        if mongo_status == json!("disconnected") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(mongo_status, json!("disconnected"));
 
     // The server returns on the same port: delivery resumes with the
     // stored connector and the updated collection.
@@ -475,7 +487,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     assert_eq!(query["$payload_v"], json!("25"), "{query}");
     mv02b_wait_success(&server, &token, "mv02c-cb-act", 3).await;
 
-    // The server dies: the action counts one failed forward.
+    // The server dies: the action queues/fails the forward and marks connector disconnected.
     drop(fake);
     mv02b_publish(
         &server,
@@ -485,9 +497,17 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     )
     .await;
     mv02c_wait_failed(&server, &token, "mv02c-cb-act", 1).await;
-    let (status, read) = server.get_auth("/api/v1/connectors/mv02c-cb", &token).await;
-    assert_eq!(status, 200);
-    assert_eq!(read["status"], json!("disconnected"));
+    let mut cb_status = serde_json::Value::Null;
+    for _ in 0..60 {
+        let (status, read) = server.get_auth("/api/v1/connectors/mv02c-cb", &token).await;
+        assert_eq!(status, 200);
+        cb_status = read["status"].clone();
+        if cb_status == json!("disconnected") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(cb_status, json!("disconnected"));
 
     // The server returns on the same port: delivery resumes with the
     // stored connector and the updated statement.

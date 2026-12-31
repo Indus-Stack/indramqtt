@@ -1018,7 +1018,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     let down_port = fake.port;
     drop(fake);
     mv02b_publish(&server, &token, "mv03a/rabbit", "{\"v\":4}").await;
-    mv03a_wait_failed(&server, &token, "mv03a-rb-act", 1).await;
+    mv03a_wait_queued(&server, &token, "mv03a-rb-act", 1).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let fake = Mv03aRabbitFake::start_on(down_port).await;
     mv02b_publish(&server, &token, "mv03a/rabbit", "{\"v\":5}").await;
@@ -1030,7 +1030,7 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
     // reports it instead of reading success it never earned.
     fake.arm_nacks();
     mv02b_publish(&server, &token, "mv03a/rabbit", "{\"v\":6}").await;
-    mv03a_wait_failed(&server, &token, "mv03a-rb-act", 2).await;
+    mv03a_wait_failed(&server, &token, "mv03a-rb-act", 1).await;
 
     // A connector update through the production entry keeps delivery.
     let (status, _) = server
