@@ -231,9 +231,10 @@ async fn cn12_s3_minio_docker_e2e() {
             &host,
             port,
             &format!("/{BUCKET}"),
-            "list-type=2&prefix=cn12/",
+            "list-type=2&prefix=cn12%2F",
         )
         .await;
+        let status = resp.status();
         let xml = resp.text().await.unwrap_or_default();
         let found = extract_xml_keys(&xml);
         if found.len() >= MESSAGE_COUNT {
@@ -241,8 +242,9 @@ async fn cn12_s3_minio_docker_e2e() {
         }
         if tokio::time::Instant::now() >= deadline {
             let diag = action_diagnostics(&api, broker.api_port(), &action_id).await;
+            let preview: String = xml.chars().take(300).collect();
             panic!(
-                "timed out waiting for 20 s3 objects in minio (got {}); {diag}",
+                "timed out waiting for 20 s3 objects in minio (got {}, list_status={status}, list_body={preview:?}); {diag}",
                 found.len()
             );
         }

@@ -5374,17 +5374,6 @@ pub(crate) fn build_s3_object_sink(
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::s3::{S3Compression, S3Sink, S3SinkConfig, SdkS3Transport};
     let connector = record.connector.trim().to_string();
-    let endpoint = if first_string(connector_doc, &["endpoint", "url", "server", "host"]).is_some()
-    {
-        object_endpoint(
-            connector_doc,
-            &connector,
-            &record.id,
-            &["endpoint", "url", "server", "host"],
-        )?
-    } else {
-        "https://s3.amazonaws.com".to_string()
-    };
     let bucket = param_string(record, "bucket")
         .ok_or_else(|| format!("action {:?} is missing required field: bucket", record.id))?;
     let key = param_string(record, "key")
@@ -5408,18 +5397,29 @@ pub(crate) fn build_s3_object_sink(
         &["bucket", "key_template", "session_token"],
     )?;
     let s3_batch = super::object_storage_batch::s3_batch_params(opts);
+    let (conn_endpoint, conn_region, conn_access_key, conn_secret_key) =
+        if first_string(connector_doc, &["endpoint", "url", "server", "host"]).is_some() {
+            crate::v5::action_validation::s3_connection_from_doc(connector_doc)?
+        } else {
+            (
+                "https://s3.amazonaws.com".to_string(),
+                first_string(connector_doc, &["region"])
+                    .map(|value| value.into_owned())
+                    .unwrap_or_else(|| "us-east-1".to_string()),
+                first_string(connector_doc, &["access_key_id", "access_key"])
+                    .map(|value| value.into_owned())
+                    .unwrap_or_default(),
+                first_string(connector_doc, &["secret_access_key", "secret_key"])
+                    .map(|value| value.into_owned())
+                    .unwrap_or_default(),
+            )
+        };
     let config = S3SinkConfig {
-        endpoint,
+        endpoint: conn_endpoint,
         bucket,
-        region: first_string(connector_doc, &["region"])
-            .map(|value| value.into_owned())
-            .unwrap_or_else(|| "us-east-1".to_string()),
-        access_key_id: first_string(connector_doc, &["access_key_id", "access_key"])
-            .map(|value| value.into_owned())
-            .unwrap_or_default(),
-        secret_access_key: first_string(connector_doc, &["secret_access_key", "secret_key"])
-            .map(|value| value.into_owned())
-            .unwrap_or_default(),
+        region: conn_region,
+        access_key_id: conn_access_key,
+        secret_access_key: conn_secret_key,
         key_template: key,
         compression,
         batch_size: s3_batch.batch_size,
@@ -8234,33 +8234,6 @@ pub(crate) fn build_azure_iot_sink(
         "action {:?} needs cargo feature `azure_iot` (disabled in this build)",
         record.id
     ))
-}
-
-/// Endpoint for one object-store connector: an explicit
-/// `endpoint`/`url`/`server`, else `https://host[:port]`.
-#[cfg(feature = "s3")]
-fn object_endpoint(
-    connector_doc: &serde_json::Value,
-    connector: &str,
-    action_id: &str,
-    keys: &[&str],
-) -> Result<String, String> {
-    if let Some(raw) = first_string(connector_doc, keys) {
-        let raw = raw.into_owned();
-        if raw.starts_with("http://") || raw.starts_with("https://") {
-            return Ok(raw.trim_end_matches('/').to_string());
-        }
-        if raw.contains(':') {
-            return Ok(format!("http://{}", raw.trim_end_matches('/')));
-        }
-        return Ok(format!("https://{}", raw.trim_end_matches('/')));
-    }
-    let host = connector_field(connector_doc, connector, action_id, &["host"], "host")?;
-    let port = connector_doc
-        .get("port")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(443);
-    Ok(format!("https://{host}:{port}"))
 }
 
 /// Bring every stored action's owned runtime sink in step with the

@@ -896,6 +896,7 @@ async fn probe_pgsql_missing_fields_and_ipv6_ssrf_denial() {
     );
 }
 
+#[cfg(feature = "rabbitmq")]
 #[tokio::test]
 async fn probe_rabbitmq_rejects_tcp_listener_without_valid_amqp_auth() {
     let _guard = CONNECTOR_TEST_SERIAL.lock().await;
@@ -1008,6 +1009,7 @@ async fn probe_rabbitmq_rejects_tcp_listener_without_valid_amqp_auth() {
     fake_server.abort();
 }
 
+#[cfg(feature = "rabbitmq")]
 #[tokio::test]
 async fn probe_rabbitmq_bounds_shutdown_when_close_ok_withheld() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1117,4 +1119,185 @@ async fn probe_rabbitmq_bounds_shutdown_when_close_ok_withheld() {
     );
 
     server_task.abort();
+}
+
+#[cfg(not(feature = "rabbitmq"))]
+#[tokio::test]
+async fn probe_rabbitmq_reports_disabled_without_feature() {
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (status, body) = server
+        .post_auth(
+            "/api/v1/connectors_probe",
+            json!({
+                "type": "rabbitmq",
+                "server": "127.0.0.1:5672",
+                "username": "guest",
+                "password": "guest"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(status, 400, "disabled rabbitmq must return 400: {body:?}");
+    assert!(
+        body.to_string().contains("rabbitmq feature is disabled"),
+        "must report feature disabled: {body:?}"
+    );
+}
+
+#[tokio::test]
+async fn probe_s3_auth_aliases_access_denied_host_port_and_body_cap() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let saw_sigv4 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mode_bg = std::sync::Arc::clone(&mode);
+    let sig_bg = std::sync::Arc::clone(&saw_sigv4);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake s3");
+    let port = listener.local_addr().expect("local addr").port();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mode = std::sync::Arc::clone(&mode_bg);
+            let saw_sigv4 = std::sync::Arc::clone(&sig_bg);
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                if req.to_ascii_lowercase().contains("aws4-hmac-sha256") {
+                    saw_sigv4.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                match mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    0 => {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    }
+                    1 => {
+                        let body = b"<Error><Code>AccessDenied</Code></Error>";
+                        let resp = format!(
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                    }
+                    2 => {
+                        let body = b"<Error><Code>SignatureDoesNotMatch</Code></Error>";
+                        let resp = format!(
+                            "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                    }
+                    _ => {
+                        // Oversized chunked 403 body (> 64 KiB).
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n",
+                            )
+                            .await;
+                        let chunk = vec![b'A'; 4096];
+                        for _ in 0..20 {
+                            if stream
+                                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                                .await
+                                .is_err()
+                                || stream.write_all(&chunk).await.is_err()
+                                || stream.write_all(b"\r\n").await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        let _ = stream.write_all(b"0\r\n\r\n").await;
+                    }
+                }
+            });
+        }
+    });
+
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    let (st, cfg_body) = server
+        .put_auth(
+            "/api/v1/rule_engine",
+            json!({"ssrf": {"enable": true, "allow_cidrs": ["127.0.0.1/32"], "deny_cidrs": []}}),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 200, "allow loopback: {cfg_body}");
+
+    // 1. access_key/secret_key aliases + host + separate port -> signed 204.
+    mode.store(0, std::sync::atomic::Ordering::SeqCst);
+    let aliased = json!({
+        "type": "s3",
+        "host": "127.0.0.1",
+        "port": port,
+        "region": "us-east-1",
+        "access_key": "AKIAEXAMPLE",
+        "secret_key": "SECRETEXAMPLE"
+    });
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased.clone(), &token)
+        .await;
+    assert_eq!(st, 204, "aliased host+port probe must pass: {body:?}");
+    assert!(
+        saw_sigv4.load(std::sync::atomic::Ordering::SeqCst),
+        "probe must send SigV4 Authorization header for access_key/secret_key"
+    );
+
+    // 2. Signed 403 AccessDenied -> 204.
+    mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased.clone(), &token)
+        .await;
+    assert_eq!(st, 204, "signed AccessDenied must pass: {body:?}");
+
+    // 3. Unsigned 403 AccessDenied -> 400 TEST_FAILED.
+    let unsigned = json!({"type": "s3", "host": "127.0.0.1", "port": port});
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", unsigned, &token)
+        .await;
+    assert_eq!(st, 400, "unsigned AccessDenied must fail: {body:?}");
+
+    // 4. Signed 403 SignatureDoesNotMatch -> 400 TEST_FAILED.
+    mode.store(2, std::sync::atomic::Ordering::SeqCst);
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased.clone(), &token)
+        .await;
+    assert_eq!(st, 400, "SignatureDoesNotMatch must fail: {body:?}");
+
+    let ssrf = broker_config::SsrfConf {
+        enable: true,
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        deny_cidrs: Vec::new(),
+        deny_hosts: Vec::new(),
+    };
+    assert!(
+        !crate::v5::action_validation::probe_connector_reachable_with_ssrf(&aliased, &ssrf).await,
+        "live status probe must fail on SignatureDoesNotMatch"
+    );
+    mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        crate::v5::action_validation::probe_connector_reachable_with_ssrf(&aliased, &ssrf).await,
+        "live status probe must pass on signed AccessDenied"
+    );
+
+    // 5. Oversized chunked 403 body -> 400 TEST_FAILED (capped at 16 KiB).
+    mode.store(3, std::sync::atomic::Ordering::SeqCst);
+    let (st, body) = server
+        .post_auth("/api/v1/connectors_probe", aliased, &token)
+        .await;
+    assert_eq!(st, 400, "oversized chunked 403 must fail closed: {body:?}");
+    assert!(
+        body.to_string().contains("16 KiB"),
+        "must report capped body overflow: {body:?}"
+    );
+
+    srv.abort();
 }

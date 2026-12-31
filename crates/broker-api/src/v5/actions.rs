@@ -937,7 +937,7 @@ pub async fn create_action(
     }
     let staged = match crate::v5::action_sinks::stage_action_sink(&state.connectors, &entry) {
         Ok(staged) => staged,
-        Err(message) => return ApiError::BadRequest(message).into_response(),
+        Err(message) => return ApiError::AlreadyExists(message).into_response(),
     };
     let insert_result = {
         let _quota_tx = state

@@ -10955,6 +10955,16 @@ pub async fn probe_action(
             Err(error) => probe_failed(error),
         };
     }
+    if let Some(resp) = crate::v5::action_validation::maybe_probe_s3_response(
+        &kind,
+        &body,
+        &state.rule_engine_config.get().ssrf,
+        CONNECTOR_PROBE_TIMEOUT,
+    )
+    .await
+    {
+        return resp;
+    }
     let target = extract_target_host_port(&body).or_else(|| {
         if probe_kind_needs_target(&kind) {
             probe_string(
