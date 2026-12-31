@@ -24,15 +24,15 @@ Webhook URLs and signing secrets are encrypted at rest and masked in the Console
 
 ## Supported alert types
 
-- **Device offline (`device_offline`)** — Fires after a matching client ID (or prefix pattern with `*`) stays offline for the configured `offline_minutes` duration (2 to 1,440 minutes), and again when it comes back online.
-- **Connection limit (`connection_limit`)** — Fires at 80% and 100% of your deployment's connection limit, with hysteresis before re-arming.
+- **Device offline (`device_offline`)** — Watches a client ID or prefix pattern (`*`). It fires after the device stays offline for `offline_minutes` (2 to 1,440 minutes). It fires again when the device comes back online.
+- **Connection threshold (80% & 100%) (`connection_threshold`)** — Fires at 80% and 100% of your deployment's connection limit, with hysteresis before re-arming.
 
 ## Create an alert rule
 
 1. Open your deployment in the Console.
 2. Select **Alerts** (or click **Add an alert** on the **Clients** page).
 3. Add a destination and click **Test** (limited to 5 tests per hour per destination).
-4. Choose an alert type (`device_offline` with client ID or prefix `*` and `offline_minutes`, or `connection_limit`).
+4. Choose **Device offline** (`device_offline`) or **Connection threshold (80% & 100%)** (`connection_threshold`).
 
 ## How alert noise is prevented
 
