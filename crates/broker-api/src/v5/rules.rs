@@ -8641,8 +8641,8 @@ pub(crate) async fn update_connector_scoped(
     // Fail closed (S1-01): same required-field gate as create; an update
     // that drops a credential or identity is rejected with the field named.
     apply_cloud_reference_fields(&conn_type, &mut body);
-    broker_config::secrets::restore_masked_secrets(&mut body, &stored);
     crate::v5::action_validation::preserve_omitted_secrets(&mut body, &stored);
+    broker_config::secrets::restore_masked_secrets(&mut body, &stored);
     let tls_policy =
         crate::v5::action_validation::tls_source_policy_for_tenant(caller_tenant, &stored_tenant);
     if let Err(msg) = crate::v5::action_validation::validate_connector_tls_policy(&body, tls_policy)

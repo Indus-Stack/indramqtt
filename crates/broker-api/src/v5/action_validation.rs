@@ -657,6 +657,15 @@ fn preserve_omitted_secrets_inner(
                         continue;
                     }
                     if incoming_provides_group_member(root_incoming, key, current_container) {
+                        // Drop a masked echo of the retired credential so a
+                        // subsequent `restore_masked_secrets` cannot put OLD back.
+                        if dst
+                            .get(key)
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| s == broker_config::secrets::SECRET_MASK)
+                        {
+                            dst.remove(key);
+                        }
                         continue;
                     }
                     match stored_val {
@@ -995,5 +1004,23 @@ KEY
             "switching from shared_access_key to key must not re-inject old shared_access_key"
         );
         assert_eq!(eventhub_switched["key"], "new-eh-key");
+
+        let mut masked_old_with_new_sas = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": broker_config::secrets::SECRET_MASK,
+            "sas_token": "sv=2024-01-01&sig=new-sas",
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut masked_old_with_new_sas, &key_stored);
+        broker_config::secrets::restore_masked_secrets(&mut masked_old_with_new_sas, &key_stored);
+        assert!(
+            masked_old_with_new_sas.get("account_key").is_none(),
+            "masked echo of old account_key alongside new sas_token must be retired"
+        );
+        assert_eq!(
+            masked_old_with_new_sas["sas_token"],
+            "sv=2024-01-01&sig=new-sas"
+        );
     }
 }
