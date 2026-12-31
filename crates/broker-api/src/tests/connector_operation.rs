@@ -743,7 +743,8 @@ async fn sb15_connector_restart_keeps_settings_and_gates_delivery() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(body["enable"], json!(false));
-    assert_eq!(body["status"], json!("connected"));
+    assert_eq!(body["status"], json!("disconnected"));
+    assert_eq!(body["status_reason"], json!("connector is disabled"));
     let (status, _) = server
         .send(
             "POST",

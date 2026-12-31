@@ -549,9 +549,6 @@ pub(crate) fn validate_connector_tls_policy(
     Ok(())
 }
 
-/// Preserve stored secret fields (top-level and nested, matching
-/// [`broker_config::secrets::SECRET_FIELD_NAMES`]) on `PUT` when the incoming
-/// update omits the field or sends the masked sentinel (`******`). Explicit
 /// Mutually exclusive credential groups. If an update supplies any member of a
 /// group with a real (non-empty, non-mask) value—at top level or inside `auth`
 /// / `authentication`—omitted sibling members from the stored document are NOT
@@ -566,6 +563,7 @@ const EXCLUSIVE_SECRET_GROUPS: &[&[&str]] = &[
         "bearer_token",
     ],
     &["auth_token", "bearer_token", "token", "password"],
+    &["shared_access_key", "key"],
 ];
 
 fn has_real_secret_value(val: &serde_json::Value) -> bool {
@@ -578,22 +576,33 @@ fn has_real_secret_value(val: &serde_json::Value) -> bool {
     }
 }
 
-fn incoming_provides_group_member(doc: &serde_json::Value, key: &str) -> bool {
+fn incoming_provides_group_member(
+    doc: &serde_json::Value,
+    key: &str,
+    current_container: Option<&str>,
+) -> bool {
     let Some(obj) = doc.as_object() else {
         return false;
     };
     let containers = [
-        Some(obj),
-        obj.get("auth").and_then(|v| v.as_object()),
-        obj.get("authentication").and_then(|v| v.as_object()),
+        (None, Some(obj)),
+        (Some("auth"), obj.get("auth").and_then(|v| v.as_object())),
+        (
+            Some("authentication"),
+            obj.get("authentication").and_then(|v| v.as_object()),
+        ),
     ];
     for group in EXCLUSIVE_SECRET_GROUPS {
         if !group.contains(&key) {
             continue;
         }
-        for container in containers.into_iter().flatten() {
+        for (container_name, container_opt) in containers {
+            let Some(container) = container_opt else {
+                continue;
+            };
+            let same_container = container_name == current_container;
             for &member in *group {
-                if member == key {
+                if same_container && member == key {
                     continue;
                 }
                 if container.get(member).is_some_and(has_real_secret_value) {
@@ -611,17 +620,21 @@ fn incoming_provides_group_member(doc: &serde_json::Value, key: &str) -> bool {
     false
 }
 
+/// Preserve stored secret fields (top-level and nested, matching
+/// [`broker_config::secrets::SECRET_FIELD_NAMES`]) on `PUT` when the incoming
+/// update omits the field or sends the masked sentinel (`******`). Explicit
 /// `null` is left unchanged so a caller can clear a stored secret, and explicit
 /// `""` stays empty so required-secret validators can reject empty values.
 pub(crate) fn preserve_omitted_secrets(body: &mut serde_json::Value, stored: &serde_json::Value) {
     let body_snapshot = body.clone();
-    preserve_omitted_secrets_inner(body, stored, &body_snapshot);
+    preserve_omitted_secrets_inner(body, stored, &body_snapshot, None);
 }
 
 fn preserve_omitted_secrets_inner(
     body: &mut serde_json::Value,
     stored: &serde_json::Value,
     root_incoming: &serde_json::Value,
+    current_container: Option<&str>,
 ) {
     match (body, stored) {
         (serde_json::Value::Object(dst), serde_json::Value::Object(src)) => {
@@ -634,11 +647,16 @@ fn preserve_omitted_secrets_inner(
                 .and_then(|v| v.as_str())
                 .is_some_and(|s| !s.trim().is_empty());
             for (key, stored_val) in src {
+                let child_container = match (current_container, key.as_str()) {
+                    (None, "auth") => Some("auth"),
+                    (None, "authentication") => Some("authentication"),
+                    _ => current_container,
+                };
                 if broker_config::secrets::is_secret_key(key) {
                     if key == "password" && src_has_username && !dst_has_username {
                         continue;
                     }
-                    if incoming_provides_group_member(root_incoming, key) {
+                    if incoming_provides_group_member(root_incoming, key, current_container) {
                         continue;
                     }
                     match stored_val {
@@ -657,19 +675,34 @@ fn preserve_omitted_secrets_inner(
                         }
                         serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
                             if let Some(dst_val) = dst.get_mut(key) {
-                                preserve_omitted_secrets_inner(dst_val, stored_val, root_incoming);
+                                preserve_omitted_secrets_inner(
+                                    dst_val,
+                                    stored_val,
+                                    root_incoming,
+                                    child_container,
+                                );
                             }
                         }
                         _ => {}
                     }
                 } else if let Some(dst_val) = dst.get_mut(key) {
-                    preserve_omitted_secrets_inner(dst_val, stored_val, root_incoming);
+                    preserve_omitted_secrets_inner(
+                        dst_val,
+                        stored_val,
+                        root_incoming,
+                        child_container,
+                    );
                 }
             }
         }
         (serde_json::Value::Array(dst), serde_json::Value::Array(src)) => {
             for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
-                preserve_omitted_secrets_inner(dst_item, src_item, root_incoming);
+                preserve_omitted_secrets_inner(
+                    dst_item,
+                    src_item,
+                    root_incoming,
+                    current_container,
+                );
             }
         }
         _ => {}
@@ -929,5 +962,38 @@ KEY
             switched_to_nested_auth.get("account_key").is_none(),
             "switching from top-level account_key to nested auth.sas_token must not re-inject account_key"
         );
+
+        let mut moved_same_key_to_auth = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "auth": { "account_key": "new-shared-key" },
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut moved_same_key_to_auth, &key_stored);
+        assert!(
+            moved_same_key_to_auth.get("account_key").is_none(),
+            "moving account_key into auth.account_key must not re-inject old top-level account_key"
+        );
+        assert_eq!(
+            moved_same_key_to_auth["auth"]["account_key"],
+            "new-shared-key"
+        );
+
+        let eventhub_stored = json!({
+            "type": "azure_eventhubs",
+            "namespace": "ns-1",
+            "shared_access_key": "old-eh-key"
+        });
+        let mut eventhub_switched = json!({
+            "type": "azure_eventhubs",
+            "namespace": "ns-1",
+            "key": "new-eh-key"
+        });
+        preserve_omitted_secrets(&mut eventhub_switched, &eventhub_stored);
+        assert!(
+            eventhub_switched.get("shared_access_key").is_none(),
+            "switching from shared_access_key to key must not re-inject old shared_access_key"
+        );
+        assert_eq!(eventhub_switched["key"], "new-eh-key");
     }
 }
