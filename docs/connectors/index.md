@@ -137,7 +137,7 @@ Direction `out` means the broker writes to the system. State `implemented` means
 
 ## Lifecycle
 
-Each connector reports `status` from its live sink state. The webhook kind reports its last connection test. `connected` means the last test reached the target. `disconnected` means the last test failed. Kinds without a probe report registration presence. A registered sink reads `connected`. A missing sink reads `disconnected`. A pending or refused kind reads `disconnected` with a reason. Each action reports its own status. A connector never sets the status of its actions.
+Each connector reports `status` from its live sink health check when one is registered. Connectors without a live sink of their own inherit the latest health check result of their enabled actions (reporting `disconnected` with a reason if an enabled action fails its probe), and otherwise fall back to the status stored by the last create, update, restart, or broker startup probe. `connected` means the latest probe reached the target. `disconnected` means the latest probe failed or the connector is disabled. A pending or refused kind reads `disconnected` with a reason. Each action reports its own status. A connector never sets the status of its actions.
 
 `start` enables a connector. `stop` disables it and stops its actions. `restart` runs a fresh connection test and enables it. All three keep the stored settings. All three answer 204.
 

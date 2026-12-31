@@ -425,6 +425,10 @@ impl Mv03aRabbitFake {
         *self.nack_all.lock().expect("fake arms") = true;
     }
 
+    fn disarm_nacks(&self) {
+        *self.nack_all.lock().expect("fake disarms") = false;
+    }
+
     #[cfg(test)]
     async fn wait_for(&self, count: usize) -> Vec<Mv03aRabbitPublished> {
         for _ in 0..300 {
@@ -1031,11 +1035,19 @@ async fn mv03a_rabbitmq_delivers_confirmed_publishes_and_counts_a_nack() {
         "expected both queued v=4 and new v=5 rabbitmq deliveries after recovery: {bodies:?}"
     );
 
-    // A broker nack counts one failed forward: the confirm logic
-    // reports it instead of reading success it never earned.
+    // A broker nack is treated as a retryable fault and queued in the outage
+    // buffer until the broker stops nacking and accepts the message.
     fake.arm_nacks();
     mv02b_publish(&server, &token, "mv03a/rabbit", "{\"v\":6}").await;
-    mv03a_wait_failed(&server, &token, "mv03a-rb-act", 1).await;
+    mv03a_wait_queued(&server, &token, "mv03a-rb-act", 1).await;
+    fake.disarm_nacks();
+    mv03a_wait_recovered(&server, &token, "mv03a-rb-act", 6).await;
+    let got = fake.wait_for(3).await;
+    let bodies: Vec<&[u8]> = got.iter().map(|r| r.body.as_slice()).collect();
+    assert!(
+        bodies.contains(&b"mv03a/rabbit={\"v\":6}".as_slice()),
+        "expected retried v=6 rabbitmq delivery after disarming nacks: {bodies:?}"
+    );
 
     // A connector update through the production entry keeps delivery.
     let (status, _) = server

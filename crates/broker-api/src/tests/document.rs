@@ -136,7 +136,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
                        "connector": "mv02c-es",
                        "parameters": {"action": "create", "index": "events2",
                                       "id": "id-${seq}",
-                                      "doc": "{\"topic\":\"${topic}\"}",
+                                      "doc": "{\"topic\":\"${topic}\",\"payload\":${payload}}",
                                       "overwrite": false}}),
             &token,
         )
@@ -157,7 +157,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     // The server returns on the same port: delivery resumes.
     let fake = Mv02bFake::start_on(down_port, 200, "{}").await;
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":5}").await;
-    mv03a_wait_recovered(&server, &token, "mv02c-es-act", 5).await;
+    mv03a_wait_recovered(&server, &token, "mv02c-es-act", 6).await;
     let got = fake.wait_for(2).await;
     let combined = got
         .iter()
@@ -208,7 +208,8 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
             json!({"type": "mongodb", "name": "mv02c-mongo-act",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events",
-                                      "payload_template": "{\"v\":${payload.v}}"}}),
+                                      "payload_template": "{\"v\":${payload.v}}"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
             &token,
         )
         .await;
@@ -245,7 +246,8 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
             json!({"type": "mongodb", "name": "mv02c-mongo-act",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events2",
-                                      "payload_template": "{\"v\":${payload.v}}"}}),
+                                      "payload_template": "{\"v\":${payload.v}}"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
             &token,
         )
         .await;
@@ -307,16 +309,20 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     // stored connector and the updated collection.
     let fake = Mv02cMongoFake::start_on(port).await;
     mv02b_publish(&server, &token, "mv02c/mongo", "{\"v\":4}").await;
-    let calls = fake.wait_for(1).await;
-    assert_eq!(calls[0].db, "db");
-    assert_eq!(calls[0].collection, "events2");
-    assert_eq!(
-        calls[0].documents[0].get("v"),
-        Some(&broker_connectors_enterprise::BsonValue::Int32(4)),
-        "{:?}",
-        calls[0].documents[0]
+    mv03a_wait_recovered(&server, &token, "mv02c-mongo-act", 5).await;
+    let calls = fake.wait_for(2).await;
+    assert!(calls
+        .iter()
+        .all(|c| c.db == "db" && c.collection == "events2"));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.documents[0].get("v")
+                == Some(&broker_connectors_enterprise::BsonValue::Int32(3)))
+            && calls.iter().any(|c| c.documents[0].get("v")
+                == Some(&broker_connectors_enterprise::BsonValue::Int32(4))),
+        "expected both queued v=3 and new v=4 mongodb calls: {calls:?}"
     );
-    mv02b_wait_success(&server, &token, "mv02c-mongo-act", 4).await;
 
     // Two actions on one connector with different collections both
     // deliver through the same stored connection.
@@ -342,14 +348,14 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
         .await;
     assert_eq!(status, 200, "the rule keeps both actions: {body}");
     mv02b_publish(&server, &token, "mv02c/mongo", "{\"v\":6}").await;
-    let calls = fake.wait_for(3).await;
-    let mut collections = vec![calls[1].collection.clone(), calls[2].collection.clone()];
+    let calls = fake.wait_for(4).await;
+    let mut collections = vec![calls[2].collection.clone(), calls[3].collection.clone()];
     collections.sort();
     assert_eq!(
         collections,
         vec!["events-b".to_string(), "events2".to_string()]
     );
-    mv02b_wait_success(&server, &token, "mv02c-mongo-act", 5).await;
+    mv02b_wait_success(&server, &token, "mv02c-mongo-act", 6).await;
     mv02b_wait_success(&server, &token, "mv02c-mongo-act-b", 1).await;
 
     drop(server);
@@ -385,7 +391,8 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
                 "/api/v1/actions",
                 json!({"type": "couchbase", "name": "mv02c-cb-act",
                        "connector": "mv02c-cb",
-                       "parameters": {"sql": "UPSERT INTO `b` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"}}),
+                       "parameters": {"sql": "UPSERT INTO `b` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
                 &token,
             )
             .await;
@@ -426,7 +433,8 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
                 "/api/v1/actions/mv02c-cb-act",
                 json!({"type": "couchbase", "name": "mv02c-cb-act",
                        "connector": "mv02c-cb",
-                       "parameters": {"sql": "UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"}}),
+                       "parameters": {"sql": "UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
                 &token,
             )
             .await;
@@ -509,16 +517,25 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
         "{\"client_id\":\"edge-10\",\"v\":24}",
     )
     .await;
-    let queries = fake.wait_for(1).await;
-    let query: serde_json::Value =
-        serde_json::from_str(&queries[0]).expect("couch query body is JSON");
-    assert_eq!(
-        query["statement"],
-        json!("UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})")
+    mv03a_wait_recovered(&server, &token, "mv02c-cb-act", 5).await;
+    let queries = fake.wait_for(2).await;
+    let parsed: Vec<serde_json::Value> = queries
+        .iter()
+        .map(|raw| serde_json::from_str(raw).expect("couch query body is JSON"))
+        .collect();
+    assert!(parsed.iter().all(|q| {
+        q["statement"]
+            == json!("UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})")
+    }));
+    assert!(
+        parsed
+            .iter()
+            .any(|q| q["$client_id"] == json!("edge-9") && q["$payload_v"] == json!("23"))
+            && parsed
+                .iter()
+                .any(|q| q["$client_id"] == json!("edge-10") && q["$payload_v"] == json!("24")),
+        "expected both queued edge-9 and new edge-10 couchbase queries: {parsed:?}"
     );
-    assert_eq!(query["$client_id"], json!("edge-10"), "{query}");
-    assert_eq!(query["$payload_v"], json!("24"), "{query}");
-    mv02b_wait_success(&server, &token, "mv02c-cb-act", 4).await;
 
     // Two actions on one connector with different statements both
     // deliver through the same stored connection.
@@ -549,9 +566,9 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
         "{\"client_id\":\"edge-12\",\"v\":26}",
     )
     .await;
-    let queries = fake.wait_for(3).await;
+    let queries = fake.wait_for(4).await;
     let mut statements = Vec::new();
-    for raw in queries.iter().skip(1).take(2) {
+    for raw in queries.iter().skip(2).take(2) {
         let query: serde_json::Value = serde_json::from_str(raw).expect("couch query body is JSON");
         assert_eq!(query["$client_id"], json!("edge-12"), "{query}");
         assert_eq!(query["$payload_v"], json!("26"), "{query}");
@@ -564,7 +581,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     ];
     expected.sort();
     assert_eq!(statements, expected);
-    mv02b_wait_success(&server, &token, "mv02c-cb-act", 5).await;
+    mv02b_wait_success(&server, &token, "mv02c-cb-act", 6).await;
     mv02b_wait_success(&server, &token, "mv02c-cb-act-b", 1).await;
 
     drop(server);

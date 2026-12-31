@@ -2793,9 +2793,19 @@ fn connector_doc_matches(doc: &serde_json::Value, requested: &str) -> bool {
 /// [`ConnectorStore::export_conf`]); display values are derived here per
 /// request. Management-plane only: one short store lock plus lock-free
 /// manager lookups, and publish and deliver never call this.
+#[cfg(test)]
 pub(crate) fn connector_live_view(
     body: &serde_json::Value,
     engine: &broker_rules::RuleEngine,
+) -> serde_json::Value {
+    connector_live_view_with_actions(body, engine, None, None)
+}
+
+pub(crate) fn connector_live_view_with_actions(
+    body: &serde_json::Value,
+    engine: &broker_rules::RuleEngine,
+    connectors: Option<&ConnectorStore>,
+    actions: Option<&crate::v5::actions::ActionStore>,
 ) -> serde_json::Value {
     let mut out = body.clone();
     let id = body
@@ -2804,7 +2814,40 @@ pub(crate) fn connector_live_view(
         .or_else(|| body.get("name").and_then(|v| v.as_str()))
         .unwrap_or("");
     let registered = engine.connectors().get(id);
-    let health = registered.as_ref().and_then(|sink| sink.health());
+    let mut health = registered.as_ref().and_then(|sink| sink.health());
+    // Connectors without a live sink of their own inherit the latest health
+    // probe result from enabled actions attached to them so an outage is not
+    // masked by a stale write-time `connected` status.
+    if health.is_none() {
+        if let (Some(conn_store), Some(act_store)) = (connectors, actions) {
+            let mut saw_healthy = false;
+            let mut first_unhealthy: Option<broker_connectors::SinkHealth> = None;
+            for record in act_store.snapshot() {
+                if !record.enable {
+                    continue;
+                }
+                if !crate::v5::action_sinks::action_targets_connector(conn_store, &record, id) {
+                    continue;
+                }
+                let key = broker_config::v5_action_sink_key(&record.id);
+                if let Some(result) = engine.connectors().get(&key).and_then(|s| s.health()) {
+                    if result.healthy {
+                        saw_healthy = true;
+                    } else if first_unhealthy.is_none() {
+                        first_unhealthy = Some(result);
+                    }
+                }
+            }
+            if let Some(unhealthy) = first_unhealthy {
+                health = Some(unhealthy);
+            } else if saw_healthy {
+                health = Some(broker_connectors::SinkHealth {
+                    healthy: true,
+                    reason: None,
+                });
+            }
+        }
+    }
     // A sink that reports its own probe result decides the state. A sink
     // without a probe falls back to registration presence unless the
     // stored boot/write-time status is `"disconnected"`. Never assume
@@ -2911,7 +2954,14 @@ pub async fn list_connectors(
         .connectors
         .snapshot()
         .iter()
-        .map(|body| redact_connector_doc(&connector_live_view(body, &state.engine)))
+        .map(|body| {
+            redact_connector_doc(&connector_live_view_with_actions(
+                body,
+                &state.engine,
+                Some(&state.connectors),
+                Some(&state.actions),
+            ))
+        })
         .collect();
     rows.sort_by(|a, b| {
         let a_id = a
@@ -2967,7 +3017,12 @@ pub async fn get_connector(
     let stored = state.connectors.get(&id);
     match stored {
         Some(body) => {
-            let live = redact_connector_doc(&connector_live_view(&body, &state.engine));
+            let live = redact_connector_doc(&connector_live_view_with_actions(
+                &body,
+                &state.engine,
+                Some(&state.connectors),
+                Some(&state.actions),
+            ));
             (StatusCode::OK, Json(live)).into_response()
         }
         None => ApiError::NotFound(format!("connector {id:?} not found")).into_response(),
@@ -8248,7 +8303,12 @@ pub async fn create_connector(
         .connectors
         .get_if_generation(&name, &tenant, expected_gen)
         .unwrap_or(body);
-    let body = redact_connector_doc(&connector_live_view(&current_doc, &state.engine));
+    let body = redact_connector_doc(&connector_live_view_with_actions(
+        &current_doc,
+        &state.engine,
+        Some(&state.connectors),
+        Some(&state.actions),
+    ));
 
     (StatusCode::CREATED, Json(body)).into_response()
 }
@@ -8830,7 +8890,12 @@ pub(crate) async fn update_connector_scoped(
         .connectors
         .get_if_generation(&bare, &updated_tenant, expected_gen)
         .unwrap_or(body);
-    let body = redact_connector_doc(&connector_live_view(&current_doc, &state.engine));
+    let body = redact_connector_doc(&connector_live_view_with_actions(
+        &current_doc,
+        &state.engine,
+        Some(&state.connectors),
+        Some(&state.actions),
+    ));
     (StatusCode::OK, Json(body)).into_response()
 }
 

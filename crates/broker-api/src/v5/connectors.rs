@@ -216,7 +216,8 @@ pub async fn list_connectors(
         })
         .map(|body| {
             let tenant = state.connectors.tenant_of(connector_id_of(body));
-            let view = render_connector_for_api(body, &state.engine);
+            let view =
+                render_connector_for_api(body, &state.engine, &state.connectors, &state.actions);
             attach_namespace(view, &tenant)
         })
         .collect();
@@ -273,7 +274,7 @@ pub async fn get_connector(
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    let view = render_connector_for_api(&stored, &state.engine);
+    let view = render_connector_for_api(&stored, &state.engine, &state.connectors, &state.actions);
     (StatusCode::OK, Json(attach_namespace(view, &tenant))).into_response()
 }
 
@@ -506,8 +507,15 @@ impl ConnectorStore {
 pub(crate) fn render_connector_for_api(
     value: &serde_json::Value,
     engine: &RuleEngine,
+    connectors: &ConnectorStore,
+    actions: &super::actions::ActionStore,
 ) -> serde_json::Value {
-    super::rules::redact_connector_doc(&super::rules::connector_live_view(value, engine))
+    super::rules::redact_connector_doc(&super::rules::connector_live_view_with_actions(
+        value,
+        engine,
+        Some(connectors),
+        Some(actions),
+    ))
 }
 
 pub(crate) fn clear_tenants(store: &ConnectorStore) {

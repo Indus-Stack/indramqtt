@@ -1460,7 +1460,14 @@ pub async fn bulk_export_ns_configs(State(state): State<ApiState>, body: bytes::
                             .tenant_of(super::connectors::connector_id_of(c))
                             == *ns
                     })
-                    .map(|c| super::connectors::render_connector_for_api(c, &state.engine))
+                    .map(|c| {
+                        super::connectors::render_connector_for_api(
+                            c,
+                            &state.engine,
+                            &state.connectors,
+                            &state.actions,
+                        )
+                    })
                     .collect();
                 let actions: Vec<serde_json::Value> = state
                     .actions

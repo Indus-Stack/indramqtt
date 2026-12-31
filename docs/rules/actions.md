@@ -874,7 +874,7 @@ Type: integer. Retry attempts performed from the action outage buffer after a te
 
 When an action hits a temporary fault, the broker stores the row in the action outage buffer and sends it again later:
 
-- **Retried faults:** lost or reset connections, timeouts, HTTP `408`, HTTP `429`, and HTTP `5xx` answers. While a row waits, `queuing` includes it and each replay attempt increments `retried`.
+- **Retried faults:** lost or reset connections, timeouts, RabbitMQ broker nacks (`Basic.Nack`), HTTP `408`, HTTP `429`, and HTTP `5xx` answers. While a row waits, `queuing` includes it and each replay attempt increments `retried`.
 - **Non-retryable faults:** other HTTP `4xx` answers, authentication/permission failures, SSRF policy denials, and template/schema/constraint errors. These increment `failed` immediately and are not retried.
 - **Retention and size limits:** `max_buffer_bytes` limits only the queue before the first send. The outage buffer has its own limits:
   - In memory: at most **4 MiB** and **1024** rows per action (oldest rows drop when full).
