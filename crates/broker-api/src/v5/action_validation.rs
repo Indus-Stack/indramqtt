@@ -772,6 +772,19 @@ pub(crate) fn validate_raw_config_no_secret_refs(
     Ok(())
 }
 
+/// Validate a connector or action document against the tenant secret-reference,
+/// MongoDB TLS file-option, and TLS source policies without resolving references.
+pub(crate) fn validate_tenant_connector_doc(
+    doc: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> Result<(), String> {
+    validate_no_secret_refs(doc, caller_tenant, tenant)?;
+    validate_no_mongodb_file_options(doc, caller_tenant, tenant)?;
+    let tls_policy = tls_source_policy_for_tenant(caller_tenant, tenant);
+    validate_connector_tls_policy(doc, tls_policy)
+}
+
 /// Determine the [`broker_connectors::TlsSourcePolicy`] for a connector request.
 ///
 /// Mode A / non-admin tenants (any scoped caller tenant or non-default tenant)
@@ -788,8 +801,78 @@ pub(crate) fn tls_source_policy_for_tenant(
     }
 }
 
-/// Validate `ssl.{cacertfile, certfile, keyfile}` (at top-level `ssl` or
-/// `parameters.ssl`) against `policy` BEFORE persistence.
+/// Check whether a URL/connection string sets MongoDB file-path TLS options
+/// (`tlsCAFile` or `tlsCertificateKeyFile`) in its query string.
+fn contains_mongodb_file_option(raw: &str) -> bool {
+    let Some((_, query)) = raw.split_once('?') else {
+        return false;
+    };
+    let query_no_frag = query.split('#').next().unwrap_or(query);
+    for pair in query_no_frag.split('&') {
+        let key = pair.split('=').next().unwrap_or(pair);
+        let lower = key.to_ascii_lowercase();
+        if matches!(lower.as_str(), "tlscafile" | "tlscertificatekeyfile") {
+            return true;
+        }
+    }
+    if let Ok(parsed) = reqwest::Url::parse(raw) {
+        for (key, _) in parsed.query_pairs() {
+            let lower = key.to_ascii_lowercase();
+            if matches!(lower.as_str(), "tlscafile" | "tlscertificatekeyfile") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Refuse MongoDB file-path TLS options (`tlsCAFile`, `tlsCertificateKeyFile`)
+/// inside connection string fields for scoped callers or non-`default` tenants.
+pub(crate) fn validate_no_mongodb_file_options(
+    value: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> Result<(), String> {
+    if secret_refs_allowed_for_tenant(caller_tenant, tenant) {
+        return Ok(());
+    }
+    for key in ["server", "servers", "url", "endpoint", "connection_string"] {
+        for (prefix, container) in [("", Some(value)), ("parameters.", value.get("parameters"))] {
+            let Some(text) = container
+                .and_then(|obj| obj.get(key))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            if contains_mongodb_file_option(text) {
+                return Err(format!(
+                    "field `{prefix}{key}` must not include tlsCAFile or tlsCertificateKeyFile for this tenant"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Allowed keys inside `ssl` / `parameters.ssl` for `InlinePemOnly` callers.
+const ALLOWED_TENANT_SSL_KEYS: &[&str] = &[
+    "enable",
+    "verify",
+    "verify_hostname",
+    "server_name_indication",
+    "cacertfile",
+    "ca_cert_file",
+    "ca_cert",
+    "certfile",
+    "client_cert_file",
+    "client_cert",
+    "keyfile",
+    "client_key_file",
+    "client_key",
+];
+
+/// Validate certificate and key fields in `ssl` and `parameters.ssl` against
+/// `policy` BEFORE persistence and before sink construction.
 pub(crate) fn validate_connector_tls_policy(
     body: &serde_json::Value,
     policy: broker_connectors::TlsSourcePolicy,
@@ -802,10 +885,23 @@ pub(crate) fn validate_connector_tls_policy(
         let Some(map) = ssl.as_object() else {
             continue;
         };
+        if matches!(policy, broker_connectors::TlsSourcePolicy::InlinePemOnly) {
+            for key in map.keys() {
+                if !ALLOWED_TENANT_SSL_KEYS.contains(&key.as_str()) {
+                    return Err(format!("field `ssl.{key}` is not allowed for this tenant"));
+                }
+            }
+        }
         for (field, is_private_key) in [
             ("cacertfile", false),
+            ("ca_cert_file", false),
+            ("ca_cert", false),
             ("certfile", false),
+            ("client_cert_file", false),
+            ("client_cert", false),
             ("keyfile", true),
+            ("client_key_file", true),
+            ("client_key", true),
         ] {
             let Some(val) = map.get(field).filter(|v| !v.is_null()) else {
                 continue;

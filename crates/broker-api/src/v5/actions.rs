@@ -879,6 +879,10 @@ pub async fn create_action(
     if let Err(msg) = super::action_validation::validate_no_secret_refs(&body, ct, &tenant) {
         return ApiError::BadRequest(msg).into_response();
     }
+    let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, &tenant);
+    if let Err(msg) = super::action_validation::validate_connector_tls_policy(&body, tls_policy) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Err(message) = super::action_validation::reject_non_empty_fallback_actions(&body) {
         return ApiError::BadRequest(message).into_response();
     }
@@ -1341,6 +1345,10 @@ pub async fn update_action(
         super::action_validation::preserve_omitted_secrets(&mut body, &old);
     }
     if let Err(msg) = super::action_validation::validate_no_secret_refs(&body, ct, &stored.tenant) {
+        return ApiError::BadRequest(msg).into_response();
+    }
+    let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, &stored.tenant);
+    if let Err(msg) = super::action_validation::validate_connector_tls_policy(&body, tls_policy) {
         return ApiError::BadRequest(msg).into_response();
     }
     if let Err(message) = super::action_validation::reject_non_empty_fallback_actions(&body) {

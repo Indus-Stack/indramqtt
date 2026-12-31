@@ -1143,6 +1143,14 @@ fn materialize(state: &ApiState, parsed: &ParsedBackup) -> Result<Materialized, 
                 if !items.is_empty() && items.iter().all(|item| item.get("config").is_some()) {
                     let conf: ActionsConf = parse_part("actions", value)?;
                     check_part("actions", &conf)?;
+                    for entry in &conf.actions {
+                        crate::v5::action_validation::validate_raw_config_no_secret_refs(
+                            &entry.config,
+                            &entry.tenant,
+                            &format!("actions.{}.config", entry.id),
+                        )
+                        .map_err(ApiError::BadRequest)?;
+                    }
                     out.actions = Some(conf);
                 } else {
                     let mut file_refs: Vec<String> = Vec::with_capacity(items.len());
@@ -1550,6 +1558,8 @@ async fn apply_materialized(
         candidate.namespaces = conf.clone();
         commits.push(ConfigRoot::Namespaces(conf.clone()));
     }
+
+    crate::config_runtime::validate_tenant_secret_refs(&candidate).map_err(ApiError::BadRequest)?;
 
     let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {

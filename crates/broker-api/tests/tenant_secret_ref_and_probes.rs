@@ -250,6 +250,7 @@ async fn customer_api_key_secret_refs_rejected_on_all_write_and_probe_paths() {
     .await;
     assert_eq!(st_pe, StatusCode::BAD_REQUEST);
     assert_eq!(st_pm, StatusCode::BAD_REQUEST);
+    assert_eq!(body_pe["code"], "TEST_FAILED");
     assert_eq!(body_pe, body_pm);
 
     // Reject top-level, nested object, array element, leading whitespace, and env: refs.
@@ -259,46 +260,53 @@ async fn customer_api_key_secret_refs_rejected_on_all_write_and_probe_paths() {
             "/api/v1/connectors",
             json!({"type": "webhook", "name": "c_nested", "url": "http://example.com", "headers": {"Authorization": "  env:SECRET_TOKEN"}}),
             "headers.Authorization",
+            "BAD_REQUEST",
         ),
         (
             "PUT",
             "/api/v1/connectors/acme_hook",
             json!({"type": "webhook", "name": "acme_hook", "url": "http://example.com", "tags": ["ok", "  file:/etc/hosts"]}),
             "tags[1]",
+            "BAD_REQUEST",
         ),
         (
             "POST",
             "/api/v1/actions",
             json!({"type": "webhook", "name": "a_ref", "connector": "acme_hook", "parameters": {"headers": {"x-key": "env:API_KEY"}}}),
             "parameters.headers.x-key",
+            "BAD_REQUEST",
         ),
         (
             "PUT",
             "/api/v1/actions/acme_action",
             json!({"type": "webhook", "name": "acme_action", "connector": "acme_hook", "parameters": {"path": "  file:/etc/hosts"}}),
             "parameters.path",
+            "BAD_REQUEST",
         ),
         (
             "POST",
             "/api/v1/rules",
             json!({"id": "r_ref", "sql": "SELECT payload FROM \"acme/t/#\"", "actions": [{"function": "republish", "args": {"topic": "acme/out", "payload": "env:MY_VAR"}}]}),
             "actions[0].args.payload",
+            "BAD_REQUEST",
         ),
         (
             "PUT",
             "/api/v1/rules/acme_rule",
             json!({"sql": "SELECT payload FROM \"acme/t/#\"", "actions": [{"function": "republish", "args": {"topic": "acme/out", "payload": "  file:/etc/hosts"}}]}),
             "actions[0].args.payload",
+            "BAD_REQUEST",
         ),
         (
             "POST",
             "/api/v1/actions_probe",
             json!({"type": "webhook", "url": "http://example.com", "parameters": {"body": "env:MY_VAR"}}),
             "parameters.body",
+            "TEST_FAILED",
         ),
     ];
 
-    for (method, path, payload, expected_field) in cases {
+    for (method, path, payload, expected_field, expected_code) in cases {
         let req = match method {
             "POST" => client.post(format!("{base}{path}")),
             "PUT" => client.put(format!("{base}{path}")),
@@ -317,7 +325,7 @@ async fn customer_api_key_secret_refs_rejected_on_all_write_and_probe_paths() {
             StatusCode::BAD_REQUEST,
             "{method} {path} should refuse secret ref: {body}"
         );
-        assert_eq!(body["code"], "BAD_REQUEST");
+        assert_eq!(body["code"], expected_code, "{method} {path}: {body}");
         let msg = body["message"].as_str().unwrap_or("");
         assert!(
             msg.contains(expected_field),
@@ -472,7 +480,7 @@ async fn customer_api_key_probe_and_catalogue_routes_enforced() {
     )
     .await;
     assert_eq!(st_legacy, StatusCode::BAD_REQUEST, "{body_legacy}");
-    assert_eq!(body_legacy["code"], "BAD_REQUEST");
+    assert_eq!(body_legacy["code"], "TEST_FAILED");
 
     // Own valid connector probe reaches validation/probe handler (not 403).
     let res = client
@@ -533,4 +541,336 @@ async fn restore_and_import_reject_tenant_secret_refs() {
         StatusCode::BAD_REQUEST,
         "restore must refuse tenant secret ref: {body}"
     );
+
+    // Backup import containing a rule with a tenant secret ref must be rejected.
+    let backup_dir = dir.join("backup");
+    std::fs::create_dir_all(&backup_dir).expect("create backup dir");
+    let archive_name = "tenant_rule_ref.tar.gz";
+    let archive_path = backup_dir.join(archive_name);
+    let rules_json = serde_json::to_vec(&json!({
+        "rules": [
+            {
+                "id": "imp_rule",
+                "name": "imp_rule",
+                "description": "",
+                "metadata": {},
+                "tenant": "acme",
+                "topic_filter": "acme/t/#",
+                "sql_query": "SELECT payload FROM \"acme/t/#\"",
+                "enabled": true,
+                "actions": [
+                    {
+                        "name": "republish",
+                        "args": { "topic": "acme/out", "payload": "file:/etc/hosts" }
+                    }
+                ]
+            }
+        ]
+    }))
+    .expect("rules json");
+    let meta_json = serde_json::to_vec(&json!({
+        "version": 1,
+        "roots": ["rules"]
+    }))
+    .expect("meta json");
+    {
+        let file = std::fs::File::create(&archive_path).expect("create archive");
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        for (name, bytes) in [("meta.json", &meta_json), ("rules.json", &rules_json)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, bytes.as_slice())
+                .expect("append tar entry");
+        }
+        tar.into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gzip");
+    }
+
+    let (st_imp, body_imp) = read_json(
+        client
+            .post(format!("{base}/api/v1/data/import"))
+            .bearer_auth(&admin)
+            .json(&json!({ "filename": archive_name }))
+            .send()
+            .await
+            .expect("import archive"),
+    )
+    .await;
+    assert_eq!(
+        st_imp,
+        StatusCode::BAD_REQUEST,
+        "import must refuse tenant rule secret ref: {body_imp}"
+    );
+
+    // Backup import containing a serialized tenant action config with a secret ref.
+    let actions_before = registry.snapshot().actions.actions.clone();
+    let act_archive_name = "tenant_action_ref.tar.gz";
+    let act_archive_path = backup_dir.join(act_archive_name);
+    let actions_json = serde_json::to_vec(&json!({
+        "actions": [
+            {
+                "id": "imp_action",
+                "action_type": "webhook",
+                "enable": true,
+                "tenant": "acme",
+                "config": json!({
+                    "parameters": { "headers": { "x-token": "file:/etc/hosts" } }
+                }).to_string()
+            }
+        ]
+    }))
+    .expect("actions json");
+    let act_meta_json = serde_json::to_vec(&json!({
+        "version": 1,
+        "roots": ["actions"]
+    }))
+    .expect("meta json");
+    {
+        let file = std::fs::File::create(&act_archive_path).expect("create actions archive");
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        for (name, bytes) in [
+            ("meta.json", &act_meta_json),
+            ("actions.json", &actions_json),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, bytes.as_slice())
+                .expect("append tar entry");
+        }
+        tar.into_inner()
+            .expect("finish tar")
+            .finish()
+            .expect("finish gzip");
+    }
+
+    let (st_act_imp, body_act_imp) = read_json(
+        client
+            .post(format!("{base}/api/v1/data/import"))
+            .bearer_auth(&admin)
+            .json(&json!({ "filename": act_archive_name }))
+            .send()
+            .await
+            .expect("import actions archive"),
+    )
+    .await;
+    assert_eq!(
+        st_act_imp,
+        StatusCode::BAD_REQUEST,
+        "import must refuse tenant action secret ref: {body_act_imp}"
+    );
+    assert_eq!(registry.snapshot().actions.actions, actions_before);
+}
+
+#[tokio::test]
+async fn legacy_tenant_influxdb_startup_probe_never_dials_target() {
+    let dir = unique_dir("startup-probe-policy");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let canary_file = dir.join("canary_token.txt");
+    std::fs::write(&canary_file, "CANARY_SECRET_VALUE").expect("write canary");
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind capture listener");
+    let capture_port = listener.local_addr().expect("capture addr").port();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let capture_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let (_base, state, registry) = start_api_with_dir(&dir).await;
+    let mut legacy_snapshot = (*registry.snapshot()).clone();
+    legacy_snapshot
+        .connectors
+        .connectors
+        .push(broker_config::ConnectorEntry {
+            id: "legacy_influx".to_string(),
+            connector_type: "influxdb".to_string(),
+            enable: true,
+            tenant: "acme".to_string(),
+            config: json!({
+                "type": "influxdb",
+                "name": "legacy_influx",
+                "server": format!("127.0.0.1:{capture_port}"),
+                "bucket": "b",
+                "org": "o",
+                "token": format!("file:{}", canary_file.display())
+            })
+            .to_string(),
+        });
+    registry
+        .commit_whole(legacy_snapshot, "test", "seed legacy influx connector")
+        .expect("commit legacy influx");
+
+    state
+        .connectors
+        .seed_from_registry(&registry, &state.engine);
+
+    let mut ssrf = broker_config::SsrfConf::default();
+    ssrf.allow_cidrs.push("127.0.0.1/32".to_string());
+    broker_api::v5::action_sinks::spawn_startup_probes(
+        Arc::clone(&state.engine),
+        Arc::clone(&state.connectors),
+        Arc::clone(&state.actions),
+        Arc::clone(&state.action_sink_locks),
+        ssrf,
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    capture_task.abort();
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "startup probe must not dial a refused legacy tenant connector"
+    );
+    let stored = state
+        .connectors
+        .get("legacy_influx")
+        .expect("stored connector");
+    assert_eq!(stored["status"], "disconnected");
+}
+
+#[tokio::test]
+async fn customer_tls_keys_and_mongodb_file_options_rejected() {
+    let dir = unique_dir("tls-mongo-opts");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let (base, state, _registry) = start_api_with_dir(&dir).await;
+    let admin = issue_admin_token(&state);
+    let client = reqwest::Client::new();
+
+    create_namespace(&client, &base, &admin, "acme").await;
+    let (acme_key, acme_secret) =
+        create_customer_api_key(&client, &base, &admin, "acme-key", "acme").await;
+
+    // All six TLS path field names at top-level `ssl` and `parameters.ssl`, plus unknown key.
+    for field in [
+        "cacertfile",
+        "ca_cert_file",
+        "certfile",
+        "client_cert_file",
+        "keyfile",
+        "client_key_file",
+        "unknown_ssl_opt",
+    ] {
+        for nested in [false, true] {
+            let ssl_obj = json!({ "enable": true, field: "/etc/hosts" });
+            let payload = if nested {
+                json!({
+                    "type": "webhook",
+                    "name": "tls_bad",
+                    "url": "http://example.com/hook",
+                    "parameters": { "ssl": ssl_obj }
+                })
+            } else {
+                json!({
+                    "type": "webhook",
+                    "name": "tls_bad",
+                    "url": "http://example.com/hook",
+                    "ssl": ssl_obj
+                })
+            };
+            let (st, body) = read_json(
+                client
+                    .post(format!("{base}/api/v1/connectors"))
+                    .basic_auth(&acme_key, Some(&acme_secret))
+                    .json(&payload)
+                    .send()
+                    .await
+                    .expect("send tls test"),
+            )
+            .await;
+            assert_eq!(
+                st,
+                StatusCode::BAD_REQUEST,
+                "ssl.{field} (nested={nested}) should be rejected: {body}"
+            );
+            assert_eq!(body["code"], "BAD_REQUEST");
+        }
+    }
+
+    // MongoDB tlsCAFile / tlsCertificateKeyFile options refused on create, update, and probe.
+    let (st, body) = read_json(
+        client
+            .post(format!("{base}/api/v1/connectors"))
+            .basic_auth(&acme_key, Some(&acme_secret))
+            .json(&json!({
+                "type": "webhook",
+                "name": "acme_mongo_upd",
+                "url": "http://example.com/hook"
+            }))
+            .send()
+            .await
+            .expect("seed connector"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "seed connector: {body}");
+
+    for opt in ["tlsCAFile=/etc/hosts", "tlscertificatekeyfile=/etc/hosts"] {
+        let bad_server = format!("mongodb://mongo.example.com:27017/?{opt}");
+        let (st_c, body_c) = read_json(
+            client
+                .post(format!("{base}/api/v1/connectors"))
+                .basic_auth(&acme_key, Some(&acme_secret))
+                .json(&json!({
+                    "type": "mongodb",
+                    "name": "m_bad",
+                    "server": bad_server,
+                    "database": "iot"
+                }))
+                .send()
+                .await
+                .expect("create mongo bad"),
+        )
+        .await;
+        assert_eq!(st_c, StatusCode::BAD_REQUEST, "create {opt}: {body_c}");
+        assert_eq!(body_c["code"], "BAD_REQUEST");
+
+        let (st_u, body_u) = read_json(
+            client
+                .put(format!("{base}/api/v1/connectors/acme_mongo_upd"))
+                .basic_auth(&acme_key, Some(&acme_secret))
+                .json(&json!({
+                    "type": "mongodb",
+                    "name": "acme_mongo_upd",
+                    "server": bad_server,
+                    "database": "iot"
+                }))
+                .send()
+                .await
+                .expect("update mongo bad"),
+        )
+        .await;
+        assert_eq!(st_u, StatusCode::BAD_REQUEST, "update {opt}: {body_u}");
+        assert_eq!(body_u["code"], "BAD_REQUEST");
+
+        let (st_p, body_p) = read_json(
+            client
+                .post(format!("{base}/api/v1/connectors_probe"))
+                .basic_auth(&acme_key, Some(&acme_secret))
+                .json(&json!({
+                    "type": "mongodb",
+                    "server": bad_server,
+                    "database": "iot"
+                }))
+                .send()
+                .await
+                .expect("probe mongo bad"),
+        )
+        .await;
+        assert_eq!(st_p, StatusCode::BAD_REQUEST, "probe {opt}: {body_p}");
+        assert_eq!(body_p["code"], "TEST_FAILED");
+    }
 }

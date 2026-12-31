@@ -1681,6 +1681,14 @@ pub(crate) fn build_action_sink_with_dir(
     )?;
     crate::v5::action_validation::validate_no_secret_refs(&record.params, None, &record.tenant)?;
     crate::v5::action_validation::validate_no_secret_refs(connector_doc, None, &record.tenant)?;
+    crate::v5::action_validation::validate_no_mongodb_file_options(
+        connector_doc,
+        None,
+        &record.tenant,
+    )?;
+    let tls_policy =
+        crate::v5::action_validation::tls_source_policy_for_tenant(None, &record.tenant);
+    crate::v5::action_validation::validate_connector_tls_policy(connector_doc, tls_policy)?;
     match canonical_action_kind(record.action_type.as_str()) {
         "pgsql" => build_pgsql_sink(record, connector_doc, opts).map(Some),
         "mysql" => build_mysql_sink(record, connector_doc).map(Some),
@@ -8403,6 +8411,18 @@ pub fn spawn_startup_probes(
                 continue;
             };
             let tenant = connectors.tenant_of(&id);
+            if crate::v5::action_validation::validate_tenant_connector_doc(&doc, None, &tenant)
+                .is_err()
+            {
+                let _guard = action_sink_locks.lock_tenant(&tenant).await;
+                let _ = connectors.update_status_if_generation(
+                    &id,
+                    &tenant,
+                    expected_gen,
+                    "disconnected",
+                );
+                continue;
+            }
             let sink = engine.connectors().get(&id);
             let sem = Arc::clone(&semaphore);
             let ssrf = ssrf.clone();
