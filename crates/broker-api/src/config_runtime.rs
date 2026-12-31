@@ -196,6 +196,9 @@ async fn apply_candidate(
     if let Err(err) = validate_connector_io_settings(candidate) {
         return Err(Box::new(bad_request(err)));
     }
+    if let Err(err) = validate_tenant_secret_refs(candidate) {
+        return Err(Box::new(bad_request(err)));
+    }
     let mut quota_check = candidate.namespaces.clone();
     if let Err(err) =
         crate::v5::tenants::prepare_snapshot_quotas(&mut quota_check, &state.tenant_quotas)
@@ -354,6 +357,9 @@ async fn apply_restore(
     if let Err(err) = validate_connector_io_settings(&candidate) {
         return Err(Box::new(bad_request(err)));
     }
+    if let Err(err) = validate_tenant_secret_refs(&candidate) {
+        return Err(Box::new(bad_request(err)));
+    }
     if !is_full_admin
         && crate::v5::backup::admin_user_rights_change(
             &candidate.admin_users,
@@ -451,9 +457,14 @@ fn resolve_connector_params(entry: &broker_config::ConnectorEntry) -> Option<ser
     if trimmed.is_empty() {
         return Some(serde_json::json!({"id": entry.id}));
     }
+    let allow_refs =
+        crate::v5::action_validation::secret_refs_allowed_for_tenant(None, &entry.tenant);
     // Bare reference as the whole config (never parsed as JSON, never
-    // replaced by `{}`): resolve at use time, fail closed when missing.
+    // replaced by `{}`): resolve at use time for operator default tenant only.
     if secrets::is_secret_ref(trimmed) {
+        if !allow_refs {
+            return None;
+        }
         let resolved = secrets::resolve_secret(trimmed).ok()?;
         if let Ok(serde_json::Value::Object(mut map)) =
             serde_json::from_slice::<serde_json::Value>(&resolved)
@@ -478,7 +489,9 @@ fn resolve_connector_params(entry: &broker_config::ConnectorEntry) -> Option<ser
     let mut params = serde_json::from_str::<serde_json::Value>(&entry.config)
         .ok()
         .filter(|value| value.is_object())?;
-    if resolve_params_secrets_in_place(&mut params).is_err() {
+    if !allow_refs {
+        crate::v5::action_validation::validate_no_secret_refs(&params, None, &entry.tenant).ok()?;
+    } else if resolve_params_secrets_in_place(&mut params).is_err() {
         return None;
     }
     if let Some(obj) = params.as_object_mut() {
@@ -486,6 +499,31 @@ fn resolve_connector_params(entry: &broker_config::ConnectorEntry) -> Option<ser
             .or_insert(serde_json::Value::String(entry.id.clone()));
     }
     Some(params)
+}
+
+/// Refuse any `file:` or `env:` secret reference inside non-`default` tenant
+/// connectors, actions, or rules without resolving the reference.
+pub(crate) fn validate_tenant_secret_refs(snapshot: &FullSnapshot) -> Result<(), String> {
+    for entry in &snapshot.connectors.connectors {
+        crate::v5::action_validation::validate_raw_config_no_secret_refs(
+            &entry.config,
+            &entry.tenant,
+            &format!("connectors.{}.config", entry.id),
+        )?;
+    }
+    for entry in &snapshot.actions.actions {
+        crate::v5::action_validation::validate_raw_config_no_secret_refs(
+            &entry.config,
+            &entry.tenant,
+            &format!("actions.{}.config", entry.id),
+        )?;
+    }
+    for rule in &snapshot.rules.rules {
+        if let Ok(value) = serde_json::to_value(&rule.actions) {
+            crate::v5::action_validation::validate_no_secret_refs(&value, None, &rule.tenant)?;
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a document-store connector entry that carries an unsupported

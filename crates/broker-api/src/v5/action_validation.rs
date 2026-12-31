@@ -678,6 +678,113 @@ pub(crate) async fn probe_connector_reachable_with_ssrf(
     }
 }
 
+/// True when secret references (`file:` / `env:`) are allowed for this caller and tenant.
+///
+/// Only global operator callers (`caller_tenant == None`) operating on the `default`
+/// tenant may use secret references.
+pub(crate) fn secret_refs_allowed_for_tenant(caller_tenant: Option<&str>, tenant: &str) -> bool {
+    caller_tenant.is_none() && broker_config::canonical_rule_tenant(tenant) == "default"
+}
+
+fn find_secret_ref_path(value: &serde_json::Value, path: &str) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            if broker_config::secrets::is_secret_ref(text.trim()) {
+                Some(if path.is_empty() {
+                    "body".to_string()
+                } else {
+                    path.to_string()
+                })
+            } else {
+                None
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let next = if path.is_empty() {
+                    format!("[{index}]")
+                } else {
+                    format!("{path}[{index}]")
+                };
+                if let Some(found) = find_secret_ref_path(item, &next) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                let next = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                if let Some(found) = find_secret_ref_path(item, &next) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Refuse any `file:` or `env:` string anywhere inside `value` for scoped callers
+/// or non-`default` tenants without attempting to read or resolve the reference.
+pub(crate) fn validate_no_secret_refs(
+    value: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> Result<(), String> {
+    if secret_refs_allowed_for_tenant(caller_tenant, tenant) {
+        return Ok(());
+    }
+    if let Some(field) = find_secret_ref_path(value, "") {
+        return Err(format!(
+            "field `{field}` must not use a secret reference for this tenant"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse any `file:` or `env:` string inside a raw serialized config string for a
+/// non-`default` tenant without attempting to read or resolve the reference.
+pub(crate) fn validate_raw_config_no_secret_refs(
+    raw: &str,
+    tenant: &str,
+    field_prefix: &str,
+) -> Result<(), String> {
+    if secret_refs_allowed_for_tenant(None, tenant) {
+        return Ok(());
+    }
+    if broker_config::secrets::is_secret_ref(raw.trim()) {
+        return Err(format!(
+            "field `{field_prefix}` must not use a secret reference for this tenant"
+        ));
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+        if let Some(field) = find_secret_ref_path(&parsed, field_prefix) {
+            return Err(format!(
+                "field `{field}` must not use a secret reference for this tenant"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a connector or action document against the tenant secret-reference,
+/// MongoDB TLS file-option, and TLS source policies without resolving references.
+pub(crate) fn validate_tenant_connector_doc(
+    doc: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> Result<(), String> {
+    validate_no_secret_refs(doc, caller_tenant, tenant)?;
+    validate_no_mongodb_file_options(doc, caller_tenant, tenant)?;
+    let tls_policy = tls_source_policy_for_tenant(caller_tenant, tenant);
+    validate_connector_tls_policy(doc, tls_policy)
+}
+
 /// Determine the [`broker_connectors::TlsSourcePolicy`] for a connector request.
 ///
 /// Mode A / non-admin tenants (any scoped caller tenant or non-default tenant)
@@ -694,8 +801,86 @@ pub(crate) fn tls_source_policy_for_tenant(
     }
 }
 
-/// Validate `ssl.{cacertfile, certfile, keyfile}` (at top-level `ssl` or
-/// `parameters.ssl`) against `policy` BEFORE persistence.
+/// Check whether a URL/connection string sets MongoDB file-path TLS options
+/// (`tlsCAFile` or `tlsCertificateKeyFile`) in its query string.
+/// Reads all text after the first `?` (without truncating at `#`) to match
+/// the MongoDB connection string parser.
+fn contains_mongodb_file_option(raw: &str) -> bool {
+    let Some((_, query)) = raw.split_once('?') else {
+        return false;
+    };
+    for pair in query.split('&') {
+        let key = pair.split('=').next().unwrap_or(pair);
+        let lower = key.to_ascii_lowercase();
+        if matches!(lower.as_str(), "tlscafile" | "tlscertificatekeyfile") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Refuse MongoDB file-path TLS options (`tlsCAFile`, `tlsCertificateKeyFile`),
+/// `#`, or ASCII control characters inside connection string fields for scoped
+/// callers or non-`default` tenants.
+pub(crate) fn validate_no_mongodb_file_options(
+    value: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> Result<(), String> {
+    if secret_refs_allowed_for_tenant(caller_tenant, tenant) {
+        return Ok(());
+    }
+    for key in ["server", "servers", "url", "endpoint", "connection_string"] {
+        for (prefix, container) in [("", Some(value)), ("parameters.", value.get("parameters"))] {
+            let Some(text) = container
+                .and_then(|obj| obj.get(key))
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            if text.contains('#') || text.chars().any(|c| c.is_ascii_control()) {
+                return Err(format!(
+                    "field `{prefix}{key}` must not contain `#` or control characters for this tenant"
+                ));
+            }
+            if contains_mongodb_file_option(text) {
+                return Err(format!(
+                    "field `{prefix}{key}` must not include tlsCAFile or tlsCertificateKeyFile for this tenant"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Allowed keys inside `ssl` / `parameters.ssl` for `InlinePemOnly` callers.
+const ALLOWED_TENANT_SSL_KEYS: &[&str] = &[
+    "enable",
+    "verify",
+    "verify_hostname",
+    "server_name_indication",
+    "versions",
+    "ciphers",
+    "depth",
+    "reuse_sessions",
+    "secure_renegotiate",
+    "hibernate_after",
+    "log_level",
+    "middlebox_comp_mode",
+    "password",
+    "cacertfile",
+    "ca_cert_file",
+    "ca_cert",
+    "certfile",
+    "client_cert_file",
+    "client_cert",
+    "keyfile",
+    "client_key_file",
+    "client_key",
+];
+
+/// Validate certificate and key fields in `ssl` and `parameters.ssl` against
+/// `policy` BEFORE persistence and before sink construction.
 pub(crate) fn validate_connector_tls_policy(
     body: &serde_json::Value,
     policy: broker_connectors::TlsSourcePolicy,
@@ -708,10 +893,23 @@ pub(crate) fn validate_connector_tls_policy(
         let Some(map) = ssl.as_object() else {
             continue;
         };
+        if matches!(policy, broker_connectors::TlsSourcePolicy::InlinePemOnly) {
+            for key in map.keys() {
+                if !ALLOWED_TENANT_SSL_KEYS.contains(&key.as_str()) {
+                    return Err(format!("field `ssl.{key}` is not allowed for this tenant"));
+                }
+            }
+        }
         for (field, is_private_key) in [
             ("cacertfile", false),
+            ("ca_cert_file", false),
+            ("ca_cert", false),
             ("certfile", false),
+            ("client_cert_file", false),
+            ("client_cert", false),
             ("keyfile", true),
+            ("client_key_file", true),
+            ("client_key", true),
         ] {
             let Some(val) = map.get(field).filter(|v| !v.is_null()) else {
                 continue;

@@ -905,6 +905,16 @@ fn materialize(state: &ApiState, parsed: &ParsedBackup) -> Result<Materialized, 
             "rules" => {
                 let conf: RulesConf = parse_part("rules", value)?;
                 check_part("rules", &conf)?;
+                for rule in &conf.rules {
+                    if let Ok(actions_val) = serde_json::to_value(&rule.actions) {
+                        crate::v5::action_validation::validate_no_secret_refs(
+                            &actions_val,
+                            None,
+                            &rule.tenant,
+                        )
+                        .map_err(ApiError::BadRequest)?;
+                    }
+                }
                 out.rules = Some(conf);
             }
             "authn_node_cache" => {
@@ -1133,6 +1143,14 @@ fn materialize(state: &ApiState, parsed: &ParsedBackup) -> Result<Materialized, 
                 if !items.is_empty() && items.iter().all(|item| item.get("config").is_some()) {
                     let conf: ActionsConf = parse_part("actions", value)?;
                     check_part("actions", &conf)?;
+                    for entry in &conf.actions {
+                        crate::v5::action_validation::validate_raw_config_no_secret_refs(
+                            &entry.config,
+                            &entry.tenant,
+                            &format!("actions.{}.config", entry.id),
+                        )
+                        .map_err(ApiError::BadRequest)?;
+                    }
                     out.actions = Some(conf);
                 } else {
                     let mut file_refs: Vec<String> = Vec::with_capacity(items.len());
@@ -1539,6 +1557,11 @@ async fn apply_materialized(
     if let Some(conf) = &pending.namespaces {
         candidate.namespaces = conf.clone();
         commits.push(ConfigRoot::Namespaces(conf.clone()));
+    }
+
+    if let Err(err) = crate::config_runtime::validate_tenant_secret_refs(&candidate) {
+        let _ = state.bans.replace_all(previous_bans.clone());
+        return Err(ApiError::BadRequest(err));
     }
 
     let mut guard =

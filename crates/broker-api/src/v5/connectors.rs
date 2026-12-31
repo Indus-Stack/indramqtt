@@ -260,6 +260,13 @@ pub async fn create_connector(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    if let Err(msg) = super::action_validation::validate_no_secret_refs(&body, ct, &tenant) {
+        return ApiError::BadRequest(msg).into_response();
+    }
+    if let Err(msg) = super::action_validation::validate_no_mongodb_file_options(&body, ct, &tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, &tenant);
     if let Err(msg) = super::action_validation::validate_connector_tls_policy(&body, tls_policy) {
         return ApiError::BadRequest(msg).into_response();
@@ -315,6 +322,13 @@ pub async fn update_connector(
     if !tenant_visible(&tenant, ct, ns_param.as_deref()) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
+    if let Err(msg) = super::action_validation::validate_no_secret_refs(&body, ct, &tenant) {
+        return ApiError::BadRequest(msg).into_response();
+    }
+    if let Err(msg) = super::action_validation::validate_no_mongodb_file_options(&body, ct, &tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let expected_gen = state.connectors.generation_of(stored_id).unwrap_or(0);
     let response = super::rules::update_connector_scoped(
         state,
@@ -363,11 +377,19 @@ pub async fn probe_connector(
         let tenant = ct
             .or_else(|| query.get("ns").map(String::as_str))
             .unwrap_or("default");
+        if let Err(msg) = super::action_validation::validate_no_secret_refs(payload, ct, tenant) {
+            return super::rules::probe_failed(msg);
+        }
+        if let Err(msg) =
+            super::action_validation::validate_no_mongodb_file_options(payload, ct, tenant)
+        {
+            return super::rules::probe_failed(msg);
+        }
         let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, tenant);
         if let Err(msg) =
             super::action_validation::validate_connector_tls_policy(payload, tls_policy)
         {
-            return ApiError::BadRequest(msg).into_response();
+            return super::rules::probe_failed(msg);
         }
     }
     super::rules::probe_connector(State(state), body).await

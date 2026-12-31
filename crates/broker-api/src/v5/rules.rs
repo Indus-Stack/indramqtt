@@ -669,6 +669,11 @@ pub async fn create_rule(
         Ok(tenant) => tenant,
         Err(response) => return *response,
     };
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let raw_actions: Vec<serde_json::Value> = match obj.get("actions") {
         None => Vec::new(),
         Some(value) => match value.as_array() {
@@ -837,6 +842,13 @@ pub async fn update_rule(
         return ApiError::BadRequest("request body must be a JSON object".to_string())
             .into_response();
     };
+    if let Err(msg) = crate::v5::action_validation::validate_no_secret_refs(
+        &body,
+        caller_tenant,
+        &existing.tenant,
+    ) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Some(body_id) = obj
         .get("id")
         .and_then(|v| v.as_str())
@@ -940,6 +952,11 @@ pub async fn update_rule(
             }
         }
     };
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Some(response) = super::connectors::check_rule_action_tenants(&state, &tenant, &actions)
     {
         return response;
@@ -1407,20 +1424,26 @@ impl ConnectorStore {
                     // target that is down now reads `disconnected`,
                     // while enabled available connectors are still
                     // registered as live sinks for reconnect.
-                    let has_target = extract_target_host_port(&params).is_some();
+                    let policy_blocked =
+                        crate::v5::action_validation::validate_tenant_connector_doc(
+                            &params, None, &tenant,
+                        )
+                        .is_err();
+                    let has_target = !policy_blocked && extract_target_host_port(&params).is_some();
                     let missing_pgsql_server =
                         crate::v5::action_sinks::canonical_action_kind(&conn_type) == "pgsql"
                             && !params
                                 .get("server")
                                 .and_then(|v| v.as_str())
                                 .is_some_and(|s| !s.trim().is_empty());
-                    let status = if unavailable || has_target || missing_pgsql_server {
-                        // Network targets start unprobed/disconnected and are probed
-                        // concurrently in the background after listeners bind.
-                        "disconnected"
-                    } else {
-                        "connected"
-                    };
+                    let status =
+                        if policy_blocked || unavailable || has_target || missing_pgsql_server {
+                            // Network targets start unprobed/disconnected and are probed
+                            // concurrently in the background after listeners bind.
+                            "disconnected"
+                        } else {
+                            "connected"
+                        };
                     if let Some(obj) = params.as_object_mut() {
                         obj.insert(
                             "status".to_string(),
@@ -1433,7 +1456,7 @@ impl ConnectorStore {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(true);
                     self.upsert(params.clone());
-                    if enabled && !unavailable {
+                    if enabled && !unavailable && !policy_blocked {
                         if let Err(register_error) = try_register_live_sink_with_tenant(
                             engine,
                             &conn_type,
@@ -3771,6 +3794,10 @@ pub async fn try_register_live_sink_with_tenant(
     data_dir: &std::path::Path,
     tenant: &str,
 ) -> Result<(), String> {
+    crate::v5::action_validation::validate_no_secret_refs(body, None, tenant)?;
+    crate::v5::action_validation::validate_no_mongodb_file_options(body, None, tenant)?;
+    let tls_policy = crate::v5::action_validation::tls_source_policy_for_tenant(None, tenant);
+    crate::v5::action_validation::validate_connector_tls_policy(body, tls_policy)?;
     if let Some(message) = kind_refusal(conn_type) {
         return Err(message);
     }
@@ -3894,6 +3921,10 @@ pub async fn register_live_sink_with_tenant(
     data_dir: &std::path::Path,
     tenant: &str,
 ) -> Result<(), String> {
+    crate::v5::action_validation::validate_no_secret_refs(body, None, tenant)?;
+    crate::v5::action_validation::validate_no_mongodb_file_options(body, None, tenant)?;
+    let tls_policy = crate::v5::action_validation::tls_source_policy_for_tenant(None, tenant);
+    crate::v5::action_validation::validate_connector_tls_policy(body, tls_policy)?;
     // First build error in this call. Each arm records its failure
     // through the macro below instead of dropping it, and the tail of
     // this function refuses with it. Arms that register nothing by
@@ -7914,6 +7945,14 @@ pub async fn create_connector(
     tenant: String,
     Json(mut body): Json<serde_json::Value>,
 ) -> Response {
+    if let Err(msg) = crate::v5::action_validation::validate_no_secret_refs(&body, None, &tenant) {
+        return ApiError::BadRequest(msg).into_response();
+    }
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_mongodb_file_options(&body, None, &tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let sink_guard = state.action_sink_locks.lock_tenant(&tenant).await;
     let Some(obj_check) = body.as_object() else {
         return ApiError::BadRequest("request body must be a JSON object".to_string())
@@ -8612,9 +8651,26 @@ pub(crate) async fn update_connector_scoped(
     }
     // Fail closed (S1-01): same required-field gate as create; an update
     // that drops a credential or identity is rejected with the field named.
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &stored_tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
+    if let Err(msg) = crate::v5::action_validation::validate_no_mongodb_file_options(
+        &body,
+        caller_tenant,
+        &stored_tenant,
+    ) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     apply_cloud_reference_fields(&conn_type, &mut body);
     crate::v5::action_validation::preserve_omitted_secrets(&mut body, &stored);
     broker_config::secrets::restore_masked_secrets(&mut body, &stored);
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_secret_refs(&body, caller_tenant, &stored_tenant)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let tls_policy =
         crate::v5::action_validation::tls_source_policy_for_tenant(caller_tenant, &stored_tenant);
     if let Err(msg) = crate::v5::action_validation::validate_connector_tls_policy(&body, tls_policy)
@@ -10201,47 +10257,103 @@ fn probe_kind_needs_document_handshake(kind: &str) -> bool {
     )
 }
 
+/// Build a MongoDB probe URI pinned to `pinned_addr` with percent-encoded
+/// credentials and `directConnection=true`.
+#[cfg_attr(not(any(feature = "mongodb", test)), allow(dead_code))]
+pub(crate) fn build_mongodb_probe_uri(
+    body: &serde_json::Value,
+    pinned_addr: std::net::SocketAddr,
+) -> Result<String, String> {
+    let mut connection_string = format!("mongodb://{pinned_addr}/");
+    let username = probe_string(body, &["username", "user"]);
+    let password = probe_string(body, &["password"]);
+    match (username, password) {
+        (Some(username), Some(password)) => {
+            connection_string = super::url_escape::apply_credentials(
+                &connection_string,
+                Some(username.as_str()),
+                Some(password.as_str()),
+            )?;
+        }
+        (None, None) => {}
+        _ => return Err("fields `username` and `password` must be set together".to_string()),
+    }
+    connection_string.push_str("?directConnection=true");
+    if let Some(auth_source) = probe_string(body, &["auth_source"]) {
+        connection_string.push_str("&authSource=");
+        connection_string.push_str(&super::url_escape::encode_query_component(&auth_source));
+    }
+    Ok(connection_string)
+}
+
 /// MongoDB probe: open one connection and run the driver handshake
 /// (HELLO plus SCRAM when credentials are configured).
-async fn probe_mongodb_handshake(body: &serde_json::Value, target: &str) -> Result<(), String> {
+async fn probe_mongodb_handshake(
+    body: &serde_json::Value,
+    target: &str,
+    ssrf: &broker_config::SsrfConf,
+) -> Result<(), String> {
     #[cfg(feature = "mongodb")]
     {
         let database = probe_string(body, &["database"])
             .ok_or_else(|| "missing required field: database".to_string())?;
-        let mut connection_string = if target.contains("://") {
-            target.to_string()
-        } else {
-            format!("mongodb://{target}")
-        };
-        let username = probe_string(body, &["username", "user"]);
-        let password = probe_string(body, &["password"]);
-        match (username, password) {
-            (Some(username), Some(password)) => {
-                let scheme = if connection_string.starts_with("mongodb+srv://") {
-                    "mongodb+srv://"
-                } else {
-                    "mongodb://"
-                };
-                if !connection_string[scheme.len()..].contains('@') {
-                    connection_string = format!(
-                        "{scheme}{username}:{password}@{}",
-                        &connection_string[scheme.len()..]
-                    );
-                }
-            }
-            (None, None) => {}
-            _ => return Err("fields `username` and `password` must be set together".to_string()),
-        }
-        if let Some(auth_source) = probe_string(body, &["auth_source"]) {
-            let separator = if connection_string.contains('?') {
-                '&'
-            } else {
-                '?'
+        let without_scheme = target
+            .strip_prefix("mongodb+srv://")
+            .or_else(|| target.strip_prefix("mongodb://"))
+            .unwrap_or(target);
+        let authority = without_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or(without_scheme)
+            .split('@')
+            .next_back()
+            .unwrap_or(without_scheme)
+            .split(',')
+            .next()
+            .unwrap_or(without_scheme)
+            .trim();
+        let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+            let Some((h, after)) = rest.split_once(']') else {
+                return Err("invalid mongodb host".to_string());
             };
-            connection_string.push(separator);
-            connection_string.push_str("authSource=");
-            connection_string.push_str(&auth_source);
-        }
+            let p = if let Some(p_str) = after.strip_prefix(':') {
+                p_str
+                    .parse::<u16>()
+                    .map_err(|_| "invalid mongodb port".to_string())?
+            } else {
+                27_017
+            };
+            (h.trim().to_string(), p)
+        } else {
+            match authority.rsplit_once(':') {
+                Some((h, p)) => (
+                    h.trim().to_string(),
+                    p.parse::<u16>()
+                        .map_err(|_| "invalid mongodb port".to_string())?,
+                ),
+                None => (authority.to_string(), 27_017),
+            }
+        };
+        let host_port = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&host_port, ssrf)?;
+        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|err| format!("mongodb dns lookup for {host_port} failed: {err}"))?
+            .collect();
+        let pinned_addr = resolved
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("mongodb host {host_port} did not resolve"))?;
+        let ip_target = match pinned_addr.ip() {
+            std::net::IpAddr::V4(v4) => format!("{v4}:{port}"),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&ip_target, ssrf)?;
+        let connection_string = build_mongodb_probe_uri(body, pinned_addr)?;
         let config = broker_connectors_enterprise::MongoDbSinkConfig {
             connection_string,
             database,
@@ -10266,25 +10378,96 @@ async fn probe_mongodb_handshake(body: &serde_json::Value, target: &str) -> Resu
     }
     #[cfg(not(feature = "mongodb"))]
     {
-        let _ = (body, target);
+        let _ = (body, target, ssrf);
         Err("mongodb feature is disabled in this build".to_string())
     }
 }
 
+/// Build a Couchbase probe URI pinned to `pinned_addr`, preserving TLS scheme.
+#[cfg_attr(not(any(feature = "couchbase", test)), allow(dead_code))]
+pub(crate) fn build_couchbase_probe_uri(target: &str, pinned_addr: std::net::SocketAddr) -> String {
+    let scheme = if target.starts_with("couchbases://") {
+        "couchbases://"
+    } else {
+        "couchbase://"
+    };
+    format!("{scheme}{pinned_addr}")
+}
+
 /// Couchbase probe: open one connection and run SASL PLAIN, the same
 /// handshake the KV transport uses.
-async fn probe_couchbase_handshake(body: &serde_json::Value, target: &str) -> Result<(), String> {
+async fn probe_couchbase_handshake(
+    body: &serde_json::Value,
+    target: &str,
+    ssrf: &broker_config::SsrfConf,
+) -> Result<(), String> {
     #[cfg(feature = "couchbase")]
     {
         let username = probe_string(body, &["username", "user"])
             .ok_or_else(|| "missing required field: username".to_string())?;
         let password = probe_string(body, &["password"]).unwrap_or_default();
-        let connection_string =
-            if target.starts_with("couchbase://") || target.starts_with("couchbases://") {
-                target.to_string()
-            } else {
-                format!("couchbase://{target}")
+        let default_port = if target.starts_with("couchbases://") {
+            11_207
+        } else {
+            11_210
+        };
+        let without_scheme = target
+            .strip_prefix("couchbases://")
+            .or_else(|| target.strip_prefix("couchbase://"))
+            .unwrap_or(target);
+        let authority = without_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or(without_scheme)
+            .split('@')
+            .next_back()
+            .unwrap_or(without_scheme)
+            .split(',')
+            .next()
+            .unwrap_or(without_scheme)
+            .trim();
+        let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+            let Some((h, after)) = rest.split_once(']') else {
+                return Err("invalid couchbase host".to_string());
             };
+            let p = if let Some(p_str) = after.strip_prefix(':') {
+                p_str
+                    .parse::<u16>()
+                    .map_err(|_| "invalid couchbase port".to_string())?
+            } else {
+                default_port
+            };
+            (h.trim().to_string(), p)
+        } else {
+            match authority.rsplit_once(':') {
+                Some((h, p)) => (
+                    h.trim().to_string(),
+                    p.parse::<u16>()
+                        .map_err(|_| "invalid couchbase port".to_string())?,
+                ),
+                None => (authority.to_string(), default_port),
+            }
+        };
+        let host_port = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&host_port, ssrf)?;
+        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|err| format!("couchbase dns lookup for {host_port} failed: {err}"))?
+            .collect();
+        let pinned_addr = resolved
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("couchbase host {host_port} did not resolve"))?;
+        let ip_target = match pinned_addr.ip() {
+            std::net::IpAddr::V4(v4) => format!("{v4}:{port}"),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+        };
+        broker_rules::ssrf_guard::validate_probe_target(&ip_target, ssrf)?;
+        let connection_string = build_couchbase_probe_uri(target, pinned_addr);
         let config = broker_connectors_enterprise::CouchbaseSinkConfig {
             connection_string,
             bucket: String::new(),
@@ -10313,7 +10496,7 @@ async fn probe_couchbase_handshake(body: &serde_json::Value, target: &str) -> Re
     }
     #[cfg(not(feature = "couchbase"))]
     {
-        let _ = (body, target);
+        let _ = (body, target, ssrf);
         Err("couchbase feature is disabled in this build".to_string())
     }
 }
@@ -10377,10 +10560,11 @@ async fn probe_document_handshake(
     kind: &str,
     body: &serde_json::Value,
     target: &str,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<(), String> {
     match crate::v5::action_sinks::canonical_action_kind(kind) {
-        "mongodb" => probe_mongodb_handshake(body, target).await,
-        "couchbase" => probe_couchbase_handshake(body, target).await,
+        "mongodb" => probe_mongodb_handshake(body, target, ssrf).await,
+        "couchbase" => probe_couchbase_handshake(body, target, ssrf).await,
         _ => Ok(()),
     }
 }
@@ -10419,7 +10603,7 @@ fn check_probe_ssrf(state: &ApiState, target: &str) -> Option<Response> {
         .map(probe_failed)
 }
 
-fn probe_failed(message: impl ToString) -> Response {
+pub(crate) fn probe_failed(message: impl ToString) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(serde_json::json!({
@@ -10765,7 +10949,12 @@ pub async fn probe_connector(
                 } else if probe_kind_needs_document_handshake(&kind) {
                     match tokio::time::timeout(
                         CONNECTOR_PROBE_TIMEOUT,
-                        probe_document_handshake(&kind, &body, &target),
+                        probe_document_handshake(
+                            &kind,
+                            &body,
+                            &target,
+                            &state.rule_engine_config.get().ssrf,
+                        ),
                     )
                     .await
                     {
@@ -10872,6 +11061,20 @@ pub async fn probe_action(
     if !body.is_object() {
         return probe_failed("request body must be a JSON object");
     }
+    if let Err(msg) = crate::v5::action_validation::validate_no_secret_refs(&body, ct, probe_tenant)
+    {
+        return probe_failed(msg);
+    }
+    if let Err(msg) =
+        crate::v5::action_validation::validate_no_mongodb_file_options(&body, ct, probe_tenant)
+    {
+        return probe_failed(msg);
+    }
+    let tls_policy = crate::v5::action_validation::tls_source_policy_for_tenant(ct, probe_tenant);
+    if let Err(msg) = crate::v5::action_validation::validate_connector_tls_policy(&body, tls_policy)
+    {
+        return probe_failed(msg);
+    }
     let kind = body
         .get("type")
         .and_then(|v| v.as_str())
@@ -10912,9 +11115,26 @@ pub async fn probe_action(
         None
     };
     let probe_doc = resolved_connector.as_ref().unwrap_or(&body);
+    if let Some(doc) = resolved_connector.as_ref() {
+        if let Err(msg) =
+            crate::v5::action_validation::validate_no_secret_refs(doc, ct, probe_tenant)
+        {
+            return probe_failed(msg);
+        }
+        if let Err(msg) =
+            crate::v5::action_validation::validate_no_mongodb_file_options(doc, ct, probe_tenant)
+        {
+            return probe_failed(msg);
+        }
+        if let Err(msg) =
+            crate::v5::action_validation::validate_connector_tls_policy(doc, tls_policy)
+        {
+            return probe_failed(msg);
+        }
+    }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
-    if let Some(field) = probe_document_missing_field(&kind, &body) {
+    if let Some(field) = probe_document_missing_field(&kind, probe_doc) {
         return probe_failed(format!("missing required field: {field}"));
     }
     // Runtime probe hook (the connector dial path reused from the
@@ -10941,10 +11161,10 @@ pub async fn probe_action(
     {
         return resp;
     }
-    let target = extract_target_host_port(&body).or_else(|| {
+    let target = extract_target_host_port(probe_doc).or_else(|| {
         if probe_kind_needs_target(&kind) {
             probe_string(
-                &body,
+                probe_doc,
                 &[
                     "mqtt_url",
                     "broker_address",
@@ -10974,7 +11194,7 @@ pub async fn probe_action(
             ACTION_PROBE_TIMEOUT,
             broker_connectors::http_ssrf::probe_tcp_reachable(
                 &dial_target,
-                probe_health_check_timeout(&body),
+                probe_health_check_timeout(probe_doc),
                 &ssrf,
             ),
         )
@@ -10982,7 +11202,7 @@ pub async fn probe_action(
         match dial {
             Ok(Ok(())) => {
                 if probe_kind_needs_http_handshake(&kind) {
-                    let use_tls = probe_body_wants_tls(&body);
+                    let use_tls = probe_body_wants_tls(probe_doc);
                     match tokio::time::timeout(
                         ACTION_PROBE_TIMEOUT,
                         probe_http_root(&target, use_tls, &state.rule_engine_config.get().ssrf),
@@ -10998,7 +11218,12 @@ pub async fn probe_action(
                 } else if probe_kind_needs_document_handshake(&kind) {
                     match tokio::time::timeout(
                         ACTION_PROBE_TIMEOUT,
-                        probe_document_handshake(&kind, &body, &target),
+                        probe_document_handshake(
+                            &kind,
+                            probe_doc,
+                            &target,
+                            &state.rule_engine_config.get().ssrf,
+                        ),
                     )
                     .await
                     {
@@ -11182,5 +11407,80 @@ mod cn_batch1_msg_tests {
             assert_eq!(stored_connector_kind(published), published);
             assert_eq!(canonical_connector_kind(published), runtime);
         }
+    }
+
+    #[test]
+    fn build_mongodb_probe_uri_encodes_credentials_and_pins_addr() {
+        let addr: std::net::SocketAddr = "203.0.113.10:27017".parse().expect("socket addr");
+        let doc = serde_json::json!({
+            "username": "u@evil.local/db?x=1",
+            "password": "p:w/d?a#b",
+            "auth_source": "admin&tlsCAFile=/etc/hosts"
+        });
+        let uri = build_mongodb_probe_uri(&doc, addr).expect("build uri");
+        let parsed = reqwest::Url::parse(&uri).expect("parse uri");
+        assert_eq!(parsed.scheme(), "mongodb");
+        assert_eq!(parsed.host_str(), Some("203.0.113.10"));
+        assert_eq!(parsed.port(), Some(27017));
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert!(
+            pairs
+                .iter()
+                .any(|(k, v)| k == "directConnection" && v == "true"),
+            "missing directConnection=true: {pairs:?}"
+        );
+        assert!(
+            pairs
+                .iter()
+                .any(|(k, v)| k == "authSource" && v == "admin&tlsCAFile=/etc/hosts"),
+            "authSource not safely encoded: {pairs:?}"
+        );
+        assert!(
+            !pairs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("tlscafile")),
+            "unexpected tlsCAFile query parameter: {pairs:?}"
+        );
+    }
+
+    #[cfg(feature = "mongodb")]
+    #[test]
+    fn build_mongodb_probe_uri_roundtrips_through_parse_connection_string() {
+        let addr: std::net::SocketAddr = "203.0.113.10:27017".parse().expect("socket addr");
+        let user = "usr@a:b/c%d e";
+        let pass = "p@ss:w/rd%20 !";
+        let auth_source = "auth@db:1/2%3 4";
+        let doc = serde_json::json!({
+            "username": user,
+            "password": pass,
+            "auth_source": auth_source
+        });
+        let uri = build_mongodb_probe_uri(&doc, addr).expect("build uri");
+        let parsed =
+            broker_connectors_enterprise::parse_connection_string(&uri).expect("parse uri");
+        assert_eq!(parsed.username.as_deref(), Some(user));
+        assert_eq!(parsed.password.as_deref(), Some(pass));
+        assert_eq!(parsed.auth_source, auth_source);
+        assert!(broker_connectors_enterprise::parse_connection_string(
+            "mongodb://u%ZZ:p@127.0.0.1"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn build_couchbase_probe_uri_pins_literal_addr() {
+        let addr: std::net::SocketAddr = "203.0.113.20:11210".parse().expect("socket addr");
+        assert_eq!(
+            build_couchbase_probe_uri("couchbase://cb.internal.example:11210", addr),
+            "couchbase://203.0.113.20:11210"
+        );
+        let tls_addr: std::net::SocketAddr = "203.0.113.20:11207".parse().expect("socket addr");
+        assert_eq!(
+            build_couchbase_probe_uri("couchbases://cb.internal.example:11207", tls_addr),
+            "couchbases://203.0.113.20:11207"
+        );
     }
 }
