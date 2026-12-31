@@ -1304,6 +1304,13 @@ pub fn validate_oracle_action_sql(statement: &str) -> Result<()> {
             "oracle sql must not be empty".to_string(),
         ));
     }
+    let compiled = broker_connectors::postgres::compile_template_sql(
+        statement,
+        broker_connectors::postgres::SqlPlaceholderStyle::Colon,
+    );
+    if !compiled.params.is_empty() {
+        return Ok(());
+    }
     let mut referenced = referenced_oracle_params(statement);
     referenced.sort_unstable();
     referenced.dedup();
@@ -1326,6 +1333,7 @@ pub fn validate_oracle_action_sql(statement: &str) -> Result<()> {
 /// classifier, so a delivery error counts as failed, never silent.
 pub struct OracleActionSink {
     statement: String,
+    compiled_template: Option<broker_connectors::postgres::CompiledTemplateSql>,
     pool: Vec<Arc<dyn OracleTransport>>,
     next: AtomicUsize,
 }
@@ -1340,8 +1348,18 @@ impl OracleActionSink {
                 "oracle action sink needs at least one transport".to_string(),
             ));
         }
+        let compiled = broker_connectors::postgres::compile_template_sql(
+            &statement,
+            broker_connectors::postgres::SqlPlaceholderStyle::Colon,
+        );
+        let compiled_template = if compiled.params.is_empty() {
+            None
+        } else {
+            Some(compiled)
+        };
         Ok(Self {
             statement,
+            compiled_template,
             pool,
             next: AtomicUsize::new(0),
         })
@@ -1390,6 +1408,7 @@ impl Sink for OracleActionSink {
             topic: topic.clone(),
             payload: payload.clone(),
             qos,
+            raw_payload: broker_connectors::current_raw_payload(),
         }])
         .await
     }
@@ -1397,6 +1416,52 @@ impl Sink for OracleActionSink {
     async fn send_batch(&self, items: &[SinkBatchItem]) -> Result<()> {
         if items.is_empty() {
             return Ok(());
+        }
+        if let Some(compiled) = &self.compiled_template {
+            let binds: Vec<Vec<OracleBindParam>> = items
+                .iter()
+                .map(|item| {
+                    broker_connectors::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                        broker_connectors::postgres::resolve_sql_params(
+                            &compiled.params,
+                            &item.topic,
+                            item.qos,
+                            &item.payload,
+                        )
+                    })
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, param)| {
+                        let value = match param {
+                            broker_connectors::postgres::SqlParam::Null => OracleValue::Null,
+                            broker_connectors::postgres::SqlParam::Bool(b) => {
+                                OracleValue::Boolean(b)
+                            }
+                            broker_connectors::postgres::SqlParam::Int(i) => {
+                                OracleValue::Integer(i)
+                            }
+                            broker_connectors::postgres::SqlParam::Float(f) => {
+                                OracleValue::Number(f)
+                            }
+                            broker_connectors::postgres::SqlParam::Text(s) => {
+                                OracleValue::String(s)
+                            }
+                        };
+                        let data_type = Some(value.data_type_hint().to_string());
+                        OracleBindParam {
+                            name: (idx + 1).to_string(),
+                            value,
+                            data_type,
+                        }
+                    })
+                    .collect()
+                })
+                .collect();
+            return self
+                .pick()
+                .execute_many(&compiled.sql, &binds)
+                .await
+                .map(|_| ());
         }
         let binds: Vec<Vec<OracleBindParam>> = items.iter().map(Self::row_binds).collect();
         self.pick()
@@ -2591,5 +2656,30 @@ mod tests {
         let transport = Arc::new(MockOracleTransport::default());
         let sink = OracleSink::new(config, transport).unwrap();
         assert_eq!(sink.queue.lock().capacity(), 10_000);
+    }
+
+    #[tokio::test]
+    async fn cn17_sql_template_compiles_to_colon_binds_and_sends() {
+        let sql =
+            "INSERT INTO t_mqtt_msg(clientid, topic, temp, payload) VALUES (${clientid}, ${topic}, ${temp}, ${payload})";
+        assert!(validate_oracle_action_sql(sql).is_ok());
+        let transport = Arc::new(MockOracleTransport::default());
+        let sink = OracleActionSink::new(sql.to_string(), vec![transport.clone()]).unwrap();
+        let topic = Topic::new("sensors/room1").unwrap();
+        let payload = Bytes::from_static(br#"{"clientid":"dev-1","temp":23.5,"note":"O'Reilly"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce).await.unwrap();
+        let captured = transport.executions.lock().clone();
+        assert_eq!(captured.len(), 1);
+        assert!(captured[0].statement.contains("VALUES (:1, :2, :3, :4)"));
+        assert_eq!(captured[0].binds.len(), 4);
+        assert_eq!(
+            captured[0].binds[0].value,
+            OracleValue::String("dev-1".into())
+        );
+        assert_eq!(
+            captured[0].binds[1].value,
+            OracleValue::String("sensors/room1".into())
+        );
+        assert_eq!(captured[0].binds[2].value, OracleValue::Number(23.5));
     }
 }

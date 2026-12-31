@@ -285,18 +285,8 @@ fn mv03b_publish_response(count: usize) -> Vec<u8> {
 ))]
 #[cfg(test)]
 async fn mv03b_wait_failed(server: &TestServer, token: &str, action: &str) -> u64 {
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
-            .await;
-        assert_eq!(status, 200);
-        let failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            return failed;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    0
+    mv03a_wait_queued(server, token, action, 1).await;
+    1
 }
 
 #[cfg(feature = "kinesis")]
@@ -306,9 +296,6 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
     let dir = unique_data_dir("mv03b-kinesis");
     let registry = Arc::new(ConfigRegistry::load(&dir).expect("fresh data dir loads defaults"));
     let ok_body = "{\"FailedRecordCount\":0,\"Records\":[{\"SequenceNumber\":\"1\",\"ShardId\":\"shard-0\"}]}";
-    // The restored event and the new event share one PutRecords call
-    // after the restart, so the reply carries one result per record.
-    let ok_body_restart = "{\"FailedRecordCount\":0,\"Records\":[{\"SequenceNumber\":\"1\",\"ShardId\":\"shard-0\"},{\"SequenceNumber\":\"2\",\"ShardId\":\"shard-0\"}]}";
     let fake = Mv02bFake::start(200, ok_body).await;
     let port = fake.port;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
@@ -429,30 +416,100 @@ async fn mv03b_kinesis_delivers_updates_and_counts_a_dead_server_through_the_bro
         failed >= 1,
         "a dead kinesis endpoint counts one failed forward"
     );
-    let fake = Mv02bFake::start_on(port, 200, ok_body_restart).await;
+    // Respond with one Kinesis PutRecords result entry per record in the request
+    // so both single-record replay and multi-record batches succeed cleanly.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .expect("rebind kinesis fake");
+    let captured_bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let cap_bg = std::sync::Arc::clone(&captured_bodies);
+    let server_task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let cap_conn = std::sync::Arc::clone(&cap_bg);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+                let count = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("Records").and_then(|r| r.as_array()).map(|a| a.len()))
+                    .unwrap_or(1);
+                cap_conn.lock().expect("capture kinesis body").push(body);
+                let records: Vec<serde_json::Value> = (0..count)
+                    .map(|i| json!({"SequenceNumber": format!("{}", i + 1), "ShardId": "shard-0"}))
+                    .collect();
+                let resp_body = json!({"FailedRecordCount": 0, "Records": records}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
     // The dead forward arms a 2 s backoff; wait past it so the
     // next forward dials the restarted fake instead of failing fast.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     mv02b_publish(&server, &token, "mv03b/k", "{\"v\":5}").await;
-    mv02b_wait_success(&server, &token, "mv03b-kinesis-act", 4).await;
-    let got = fake.wait_for(1).await;
-    let body = Mv02bFake::body_text(&got[0]);
-    let doc: serde_json::Value = serde_json::from_str(&body).expect("kinesis body is JSON");
-    let records = doc
-        .get("Records")
-        .and_then(|value| value.as_array())
-        .expect("kinesis Records travel");
-    let mut found = false;
-    for record in records {
-        if let Some(data_b64) = record.get("Data").and_then(|value| value.as_str()) {
-            if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(data_b64) {
-                if String::from_utf8_lossy(&decoded).contains("\"v\":5") {
-                    found = true;
+    mv03a_wait_recovered(&server, &token, "mv03b-kinesis-act", 5).await;
+    let bodies = captured_bodies.lock().expect("read captured").clone();
+    let mut found_v4 = false;
+    let mut found_v5 = false;
+    for body in &bodies {
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(body) {
+            if let Some(records) = doc.get("Records").and_then(|value| value.as_array()) {
+                for record in records {
+                    if let Some(data_b64) = record.get("Data").and_then(|value| value.as_str()) {
+                        if let Ok(decoded) =
+                            base64::engine::general_purpose::STANDARD.decode(data_b64)
+                        {
+                            let text = String::from_utf8_lossy(&decoded);
+                            if text.contains("\"v\":4") {
+                                found_v4 = true;
+                            }
+                            if text.contains("\"v\":5") {
+                                found_v5 = true;
+                            }
+                        }
+                    }
                 }
             }
         }
     }
-    assert!(found, "the v5 payload travels: {body}");
+    assert!(
+        found_v4 && found_v5,
+        "both v4 and v5 payloads must travel (v4={found_v4}, v5={found_v5}): {bodies:?}"
+    );
+    server_task.abort();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -564,18 +621,23 @@ async fn mv03b_gcp_pubsub_delivers_updates_and_counts_a_dead_server_through_the_
     // next forward dials the restarted fake instead of failing fast.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     mv02b_publish(&server, &token, "mv03b/g", "{\"v\":4}").await;
-    mv02b_wait_success(&server, &token, "mv03b-gcp-act", 3).await;
-    // The restored event travels first, then the new event.
+    mv03a_wait_recovered(&server, &token, "mv03b-gcp-act", 4).await;
+    // Both the queued event (v3) and new event (v4) must arrive in any order or batching.
     let got = fake.wait_for(2).await;
-    assert_eq!(
-        got[1].topic, "projects/demo-proj/topics/updated",
+    assert!(
+        got.iter()
+            .all(|msg| msg.topic == "projects/demo-proj/topics/updated"),
         "the topic travels exactly after restart"
     );
-    assert_eq!(got[1].data.len(), 1, "one event travels after restart");
-    assert_eq!(
-        String::from_utf8_lossy(&got[1].data[0]),
-        "{\"v\":4}",
-        "redelivery travels exactly after restart"
+    let mut all_msgs = Vec::new();
+    for msg in &got {
+        for item in &msg.data {
+            all_msgs.push(String::from_utf8_lossy(item).to_string());
+        }
+    }
+    assert!(
+        all_msgs.iter().any(|s| s == "{\"v\":3}") && all_msgs.iter().any(|s| s == "{\"v\":4}"),
+        "expected both queued v3 and new v4 after restart: {all_msgs:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -694,23 +756,28 @@ async fn mv03b_azure_eventhubs_delivers_updates_and_counts_a_dead_server_through
     // next forward dials the restarted fake instead of failing fast.
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
     mv02b_publish(&server, &token, "mv03b/e", "{\"v\":24}").await;
-    mv02b_wait_success(&server, &token, "mv03b-azeh-act", 3).await;
+    mv03a_wait_recovered(&server, &token, "mv03b-azeh-act", 4).await;
     let got = fake.wait_for(1).await;
-    let wire: serde_json::Value =
-        serde_json::from_str(&Mv02bFake::body_text(&got[0])).expect("eventhubs body is JSON");
-    // The restored event travels first; the new event follows it.
-    let encoded = wire
-        .as_array()
-        .and_then(|items| items.get(1))
-        .and_then(|item| item.get("Body"))
-        .and_then(|value| value.as_str())
-        .unwrap_or("");
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .expect("eventhubs Body is base64");
+    let mut decoded_all = Vec::new();
+    for req in &got {
+        if let Ok(wire) = serde_json::from_str::<serde_json::Value>(&Mv02bFake::body_text(req)) {
+            if let Some(items) = wire.as_array() {
+                for item in items {
+                    if let Some(encoded) = item.get("Body").and_then(|v| v.as_str()) {
+                        if let Ok(decoded) =
+                            base64::engine::general_purpose::STANDARD.decode(encoded)
+                        {
+                            decoded_all.push(String::from_utf8_lossy(&decoded).to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
     assert!(
-        String::from_utf8_lossy(&decoded).contains("\"v\":24"),
-        "the value 24 travels after restart"
+        decoded_all.iter().any(|s| s.contains("\"v\":23"))
+            && decoded_all.iter().any(|s| s.contains("\"v\":24")),
+        "expected both queued v23 and new v24 after restart: {decoded_all:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

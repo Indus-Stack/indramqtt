@@ -30,7 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use broker_connectors::{
-    now_millis, render_template, BackoffState, BatchQueue, ConnectorError, Result, Sink,
+    now_millis, render_event_template, render_template, render_template_with, BackoffState,
+    BatchQueue, ConnectorError, Result, Sink,
 };
 
 /// Pulsar command types (subset).
@@ -243,7 +244,13 @@ impl PulsarSinkConfig {
             }
         }
         if let Some(template) = &self.partition_key_template {
-            self.event_vars("dummy", b"{}", QoS::AtMostOnce, 0, template)?;
+            render_template_with(template, |name| {
+                if name.is_empty() {
+                    None
+                } else {
+                    Some(String::new())
+                }
+            })?;
         }
         for (name, template) in &self.properties {
             if name.trim().is_empty() {
@@ -251,7 +258,13 @@ impl PulsarSinkConfig {
                     "pulsar property names must not be empty".to_string(),
                 ));
             }
-            self.event_vars("dummy", b"{}", QoS::AtMostOnce, 0, template)?;
+            render_template_with(template, |var_name| {
+                if var_name.is_empty() {
+                    None
+                } else {
+                    Some(String::new())
+                }
+            })?;
         }
         if self.batch_size == Some(0) {
             return Err(ConnectorError::Dispatch(
@@ -326,13 +339,14 @@ impl PulsarSinkConfig {
 
     fn template_vars(topic: &str, payload: &[u8], qos: QoS, millis: i64) -> Vec<(String, String)> {
         let doc: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
-        let client_id = match doc.get("client_id") {
+        let client_id = match doc.get("client_id").or_else(|| doc.get("clientid")) {
             Some(serde_json::Value::String(text)) => text.clone(),
             _ => String::new(),
         };
         vec![
             ("topic".to_string(), topic.to_string()),
-            ("client_id".to_string(), client_id),
+            ("client_id".to_string(), client_id.clone()),
+            ("clientid".to_string(), client_id),
             ("qos".to_string(), u8::from(qos).to_string()),
             ("timestamp".to_string(), millis.to_string()),
         ]
@@ -349,7 +363,7 @@ impl PulsarSinkConfig {
         let vars = Self::template_vars(topic, payload, qos, millis);
         let borrowed: Vec<(&str, String)> =
             vars.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        render_template(template, &borrowed)
+        render_event_template(template, &borrowed, payload, None)
     }
 }
 
@@ -1752,13 +1766,17 @@ mod tests {
             .await
             .expect("qual bad send buffers");
         let error = bad_sink.flush().await.expect_err("wrong node must fail");
-        match &error {
+        let (_, root_error) = error.into_partial();
+        match &root_error {
             ConnectorError::Connection(message)
             | ConnectorError::Dispatch(message)
             | ConnectorError::UnknownConnector(message) => assert!(
                 message.to_lowercase().contains("refus"),
                 "qual fault must carry the node text, got {message:?}"
             ),
+            ConnectorError::PartialBatch { .. } | ConnectorError::BatchPartialOutcome { .. } => {
+                unreachable!("unwrapped above")
+            }
         }
         eprintln!("qual fault asserted: wrong node fails closed");
 
@@ -1776,5 +1794,26 @@ mod tests {
         let transport = Arc::new(MemoryPulsarTransport::new());
         let sink = PulsarSink::new(config, transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+    #[test]
+    fn test_pulsar_template_resolves_clientid_temp_and_payload() {
+        let mut config = test_config("pulsar://127.0.0.1:6650");
+        config.partition_key_template = Some("${clientid}-${temp}".to_string());
+        config.validate().expect("dynamic template validates");
+        let payload = br#"{"clientid":"dev-9","temp":42.5,"text":"it's warm"}"#;
+        let rendered = config
+            .event_vars(
+                "sensors/1",
+                payload,
+                QoS::AtLeastOnce,
+                123,
+                "${clientid}:${temp}:${text}",
+            )
+            .expect("event_vars renders");
+        assert_eq!(rendered, "dev-9:42.5:it's warm");
+        let raw = config
+            .event_vars("sensors/1", payload, QoS::AtLeastOnce, 123, "${payload}")
+            .expect("payload renders");
+        assert_eq!(raw, std::str::from_utf8(payload).unwrap());
     }
 }

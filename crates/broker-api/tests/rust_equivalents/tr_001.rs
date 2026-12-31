@@ -173,7 +173,10 @@ async fn tr_001_remove_single_connector_being_referenced_with_active_channels() 
 
     let connector_payload = json!({
         "name": "tr-001-conn",
-        "type": "pgsql"
+        "type": "pgsql",
+        "server": "8.8.8.8:5432",
+        "database": "test",
+        "username": "test"
     });
 
     let conn_res = client

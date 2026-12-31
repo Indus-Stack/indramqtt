@@ -170,6 +170,7 @@ async fn cx06_mqtt_bridge_publishes_over_tls_with_custom_ca_and_rejects_untruste
             ca_cert_file: Some(ca_path),
             client_cert_file: None,
             client_key_file: None,
+            source_policy: Default::default(),
         }),
     );
     let transport = Arc::new(RumqttcMqttBridgeTransport::new(&cfg).unwrap());
@@ -192,6 +193,7 @@ async fn cx06_mqtt_bridge_publishes_over_tls_with_custom_ca_and_rejects_untruste
             ca_cert_file: None,
             client_cert_file: None,
             client_key_file: None,
+            source_policy: Default::default(),
         }),
     );
     let untrusted = RumqttcMqttBridgeTransport::new(&untrusted_cfg).unwrap();
@@ -210,6 +212,7 @@ async fn cx06_mqtt_bridge_publishes_over_tls_with_custom_ca_and_rejects_untruste
             ca_cert_file: None,
             client_cert_file: None,
             client_key_file: None,
+            source_policy: Default::default(),
         }),
     );
     let verify_none = RumqttcMqttBridgeTransport::new(&verify_none_cfg).unwrap();
@@ -224,6 +227,7 @@ async fn cx06_mqtt_bridge_publishes_over_tls_with_custom_ca_and_rejects_untruste
             ca_cert_file: None,
             client_cert_file: Some(write_temp_pem("cli_only.pem", &pki.cli_pem)),
             client_key_file: None,
+            source_policy: Default::default(),
         }),
     );
     assert!(RumqttcMqttBridgeTransport::new(&half_mtls).is_err());
@@ -271,6 +275,7 @@ async fn cx06_mqtt_bridge_mtls_client_cert_authenticates() {
             ca_cert_file: Some(ca_path),
             client_cert_file: Some(cli_cert_path),
             client_key_file: Some(cli_key_path),
+            source_policy: Default::default(),
         }),
     );
     let transport = Arc::new(RumqttcMqttBridgeTransport::new(&cfg).unwrap());
@@ -379,6 +384,7 @@ async fn cx06_mqtt_source_subscribes_and_delivers_over_tls() {
             ca_cert_file: Some(ca_path),
             client_cert_file: None,
             client_key_file: None,
+            source_policy: Default::default(),
         }),
     };
     let task = tokio::spawn(run_mqtt_source(
@@ -448,6 +454,7 @@ async fn cx06_sparkplug_b_delivers_over_tls() {
         ca_cert_file: Some(ca_path),
         client_cert_file: None,
         client_key_file: None,
+        source_policy: Default::default(),
     };
     let transport = Arc::new(
         RumqttcSparkplugTransport::new_with_tls(&url, Some("cx06-spb-1"), Some(tls_opts)).unwrap(),
@@ -550,6 +557,7 @@ async fn cx06_mqtt_bridge_uses_tls_when_config_tls_enable_is_true() {
             ca_cert_file: Some(ca_path),
             client_cert_file: None,
             client_key_file: None,
+            source_policy: Default::default(),
         }),
     };
     let transport = Arc::new(RumqttcMqttBridgeTransport::new(&cfg).unwrap());

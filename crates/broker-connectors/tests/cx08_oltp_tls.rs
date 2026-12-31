@@ -71,6 +71,7 @@ fn cx08_postgres_custom_ca_mtls_and_fail_closed() {
         ca_cert_file: Some(ca_path.clone()),
         client_cert_file: Some(cert_path.clone()),
         client_key_file: Some(key_path),
+        source_policy: Default::default(),
     };
     assert!(
         tls.build_client_config().is_ok(),
@@ -95,6 +96,7 @@ fn cx08_postgres_custom_ca_mtls_and_fail_closed() {
         ca_cert_file: Some(PathBuf::from("/nonexistent/cx08-ca.pem")),
         client_cert_file: None,
         client_key_file: None,
+        source_policy: Default::default(),
     };
     assert!(missing.build_client_config().is_err());
     let mut bad_settings = settings.clone();
@@ -108,6 +110,7 @@ fn cx08_postgres_custom_ca_mtls_and_fail_closed() {
         ca_cert_file: Some(ca_path),
         client_cert_file: Some(cert_path),
         client_key_file: None,
+        source_policy: Default::default(),
     };
     assert!(half_mtls.build_client_config().is_err());
     let mut half_settings = settings;
@@ -124,6 +127,7 @@ fn cx08_mysql_ssl_opts_custom_ca_and_no_crypto_provider_panic() {
         ca_cert_file: Some(ca_path.clone()),
         client_cert_file: Some(cert_path.clone()),
         client_key_file: Some(key_path),
+        source_policy: Default::default(),
     };
     let ssl_opts = build_mysql_ssl_opts(&tls_peer).expect("build_mysql_ssl_opts peer");
     assert!(!ssl_opts.accept_invalid_certs());
@@ -149,6 +153,7 @@ fn cx08_mysql_ssl_opts_custom_ca_and_no_crypto_provider_panic() {
         ca_cert_file: Some(ca_path),
         client_cert_file: None,
         client_key_file: None,
+        source_policy: Default::default(),
     };
     let ssl_none = build_mysql_ssl_opts(&tls_none).expect("build_mysql_ssl_opts verify_none");
     assert!(ssl_none.accept_invalid_certs());
@@ -161,6 +166,7 @@ fn cx08_mysql_ssl_opts_custom_ca_and_no_crypto_provider_panic() {
         ca_cert_file: None,
         client_cert_file: Some(cert_path),
         client_key_file: None,
+        source_policy: Default::default(),
     };
     assert!(build_mysql_ssl_opts(&half).is_err());
 }
@@ -236,6 +242,7 @@ fn cx08_oracle_configures_tls_mode_require_and_tls_config() {
         ca_cert_file: Some(ca_path.clone()),
         client_cert_file: Some(cert_path.clone()),
         client_key_file: Some(key_path),
+        source_policy: Default::default(),
     };
     let tls_cfg =
         DriverOracleTransport::new("127.0.0.1", 2484, "FREEPDB1", "scott", "tiger", timeout)
@@ -262,6 +269,7 @@ fn cx08_oracle_configures_tls_mode_require_and_tls_config() {
         ca_cert_file: None,
         client_cert_file: None,
         client_key_file: None,
+        source_policy: Default::default(),
     };
     let insecure_cfg =
         DriverOracleTransport::new("127.0.0.1", 2484, "FREEPDB1", "scott", "tiger", timeout)
@@ -279,6 +287,7 @@ fn cx08_oracle_configures_tls_mode_require_and_tls_config() {
         ca_cert_file: None,
         client_cert_file: Some(cert_path),
         client_key_file: None,
+        source_policy: Default::default(),
     };
     assert!(
         DriverOracleTransport::new("127.0.0.1", 2484, "FREEPDB1", "scott", "tiger", timeout)

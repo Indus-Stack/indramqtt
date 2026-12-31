@@ -87,7 +87,7 @@ pub use clickhouse::{
     ClickHouseSinkConfig, ClickHouseTransport, DriverClickHouseTransport, HttpClickHouseTransport,
     MockClickHouseOutcome, MockClickHouseTransport,
 };
-pub use cloud_tls::TlsClientOptions;
+pub use cloud_tls::{TlsClientOptions, TlsSourcePolicy, MAX_INLINE_PEM_BYTES};
 pub use disk_log::{
     BackupInfo, DiskLogCompression, DiskLogConnector, DiskLogFormat, DiskLogSink,
     DiskLogSinkConfig, DiskLogWriter, DiskSyncMode, FileDiskLogWriter, MemoryDiskLogWriter,
@@ -173,6 +173,65 @@ pub enum ConnectorError {
 
     #[error("Unknown connector: {0}")]
     UnknownConnector(String),
+
+    /// A batch call processed a prefix of rows before hitting `source`.
+    #[error("{source} (after {processed} processed rows)")]
+    PartialBatch {
+        processed: usize,
+        #[source]
+        source: Box<ConnectorError>,
+    },
+
+    /// A batch call finished with explicit per-index outcomes so callers
+    /// never credit unsent rows as delivered when an earlier item fails validation.
+    #[error("{source} ({} succeeded, {} failed, {} retryable)", succeeded.len(), failed.len(), retryable.len())]
+    BatchPartialOutcome {
+        succeeded: Vec<usize>,
+        failed: Vec<usize>,
+        retryable: Vec<usize>,
+        #[source]
+        source: Box<ConnectorError>,
+    },
+}
+
+impl ConnectorError {
+    /// Wrap `err` with the count of rows already processed when `processed > 0`.
+    pub fn with_partial_processed(processed: usize, err: ConnectorError) -> ConnectorError {
+        if processed == 0 {
+            err
+        } else {
+            let (inner_processed, inner_err) = err.into_partial();
+            ConnectorError::PartialBatch {
+                processed: processed.saturating_add(inner_processed),
+                source: Box::new(inner_err),
+            }
+        }
+    }
+
+    /// Return the count of rows already processed before this failure.
+    pub fn partial_processed(&self) -> usize {
+        match self {
+            ConnectorError::PartialBatch { processed, source } => {
+                processed.saturating_add(source.partial_processed())
+            }
+            ConnectorError::BatchPartialOutcome { succeeded, .. } => succeeded.len(),
+            _ => 0,
+        }
+    }
+
+    /// Unwrap nested `PartialBatch` errors into `(processed, root_error)`.
+    pub fn into_partial(self) -> (usize, ConnectorError) {
+        match self {
+            ConnectorError::PartialBatch { processed, source } => {
+                let (inner_processed, inner_err) = (*source).into_partial();
+                (processed.saturating_add(inner_processed), inner_err)
+            }
+            ConnectorError::BatchPartialOutcome {
+                succeeded, source, ..
+            } => (succeeded.len(), (*source).into_partial().1),
+            other => (0, other),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ConnectorError>;
@@ -183,6 +242,8 @@ pub struct SinkBatchItem {
     pub topic: Topic,
     pub payload: Bytes,
     pub qos: QoS,
+    /// Optional raw ingress MQTT payload associated with this specific item.
+    pub raw_payload: Option<Bytes>,
 }
 
 /// Last health-probe result of one sink. `None` from
@@ -202,8 +263,15 @@ pub trait Sink: Send + Sync {
     /// driver that writes one row at a time receives a batch of one at a
     /// time. A driver with a native batch write overrides this method.
     async fn send_batch(&self, items: &[SinkBatchItem]) -> Result<()> {
-        for item in items {
-            self.send(&item.topic, &item.payload, item.qos).await?;
+        for (index, item) in items.iter().enumerate() {
+            let res = if let Some(raw) = item.raw_payload.clone() {
+                with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await
+            } else {
+                self.send(&item.topic, &item.payload, item.qos).await
+            };
+            if let Err(err) = res {
+                return Err(ConnectorError::with_partial_processed(index, err));
+            }
         }
         Ok(())
     }
@@ -255,6 +323,18 @@ pub trait Sink: Send + Sync {
     /// default keeps nothing and counts nothing. An action-owned runtime
     /// overrides it: it empties its queue and counts each row as dropped.
     fn discard_buffered(&self) {}
+
+    /// Stop any background outage resend worker for this sink, marking its
+    /// buffer closed before awaiting completion. When `purge_cache` is true,
+    /// also remove its local disk cache directory and release tenant quota.
+    async fn shutdown_outage_buffer(&self, _purge_cache: bool) {}
+
+    /// Enable or disable external outage buffering for this sink.
+    ///
+    /// When enabled, an outer `OutageBuffer` owns retryable failed items,
+    /// so this sink returns `Err` on flush failure and drops the failed
+    /// rows instead of retaining a duplicate copy in its internal queue.
+    fn set_external_outage_buffer(&self, _enabled: bool) {}
 
     /// Stable kind name for management display (`webhook`, `console`,
     /// `kafka`, `rabbitmq`, ...).
@@ -395,6 +475,7 @@ pub struct HttpWebhookSink {
     url: String,
     url_template_error: Option<String>,
     headers: HeaderMap,
+    body_template: Option<String>,
     client: reqwest::Client,
     ssrf: broker_config::SsrfConf,
     resolver: Option<Arc<http_ssrf::SsrfSafeResolver>>,
@@ -455,6 +536,7 @@ impl HttpWebhookSink {
             url,
             url_template_error,
             headers,
+            body_template: None,
             client,
             ssrf: broker_config::SsrfConf::default(),
             resolver: None,
@@ -501,6 +583,11 @@ impl HttpWebhookSink {
         self
     }
 
+    pub fn with_body_template(mut self, template: Option<String>) -> Self {
+        self.body_template = template.filter(|t| !t.is_empty() && t != "${payload}" && t != "${.}");
+        self
+    }
+
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -542,6 +629,16 @@ impl Sink for HttpWebhookSink {
             .url
             .replace("${topic}", &encode_topic_path(topic.as_str()));
         http_ssrf::validate_http_url(&url, &self.ssrf).map_err(ConnectorError::Connection)?;
+        let body = if let Some(template) = &self.body_template {
+            let vars = [
+                ("topic", topic.as_str().to_string()),
+                ("qos", u8::from(qos).to_string()),
+                ("timestamp", now_millis().to_string()),
+            ];
+            render_event_template(template, &vars, payload, None)?.into_bytes()
+        } else {
+            payload.to_vec()
+        };
         let response = self
             .client
             .post(&url)
@@ -549,7 +646,7 @@ impl Sink for HttpWebhookSink {
             .header(CONTENT_TYPE, "application/json")
             .header("X-MQTT-Topic", topic.as_str())
             .header("X-MQTT-QoS", u8::from(qos).to_string())
-            .body(payload.to_vec())
+            .body(body)
             .send()
             .await
             .map_err(|e| ConnectorError::Connection(http_ssrf::error_chain(&e)))?;
@@ -635,6 +732,7 @@ async fn probe_webhook_target(
 pub struct ConsoleLoggerSink {
     name: String,
     max_preview_bytes: usize,
+    payload_template: Option<String>,
     logged: AtomicU64,
     last_preview: parking_lot::Mutex<Option<String>>,
 }
@@ -644,9 +742,16 @@ impl ConsoleLoggerSink {
         Self {
             name: name.into(),
             max_preview_bytes: 256,
+            payload_template: None,
             logged: AtomicU64::new(0),
             last_preview: parking_lot::Mutex::new(None),
         }
+    }
+
+    pub fn with_payload_template(mut self, template: Option<String>) -> Self {
+        self.payload_template =
+            template.filter(|t| !t.is_empty() && t != "${payload}" && t != "${.}");
+        self
     }
 
     pub fn logged_count(&self) -> u64 {
@@ -657,14 +762,25 @@ impl ConsoleLoggerSink {
 #[async_trait]
 impl Sink for ConsoleLoggerSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
-        let preview = match std::str::from_utf8(payload) {
+        let rendered_buf: Option<Vec<u8>> = if let Some(template) = &self.payload_template {
+            let vars = [
+                ("topic", topic.as_str().to_string()),
+                ("qos", u8::from(qos).to_string()),
+                ("timestamp", now_millis().to_string()),
+            ];
+            Some(render_event_template(template, &vars, payload, None)?.into_bytes())
+        } else {
+            None
+        };
+        let effective = rendered_buf.as_deref().unwrap_or(payload.as_ref());
+        let preview = match std::str::from_utf8(effective) {
             Ok(text) if text.len() <= self.max_preview_bytes => text.into(),
             Ok(text) => format!(
                 "{}…<{} bytes total>",
                 &text[..self.max_preview_bytes],
-                payload.len()
+                effective.len()
             ),
-            Err(_) => format!("<{} non-UTF8 bytes>", payload.len()),
+            Err(_) => format!("<{} non-UTF8 bytes>", effective.len()),
         };
         tracing::info!(
             connector = %self.name,
@@ -716,6 +832,8 @@ pub struct ForwardLookup {
 }
 
 /// Registry of live outbound connectors by id.
+type StagedSinks = HashMap<u64, HashMap<String, Arc<dyn Sink>>>;
+
 #[derive(Default)]
 pub struct ConnectorManager {
     connectors: parking_lot::RwLock<HashMap<String, RegisteredConnector>>,
@@ -723,7 +841,7 @@ pub struct ConnectorManager {
     /// open, [`Self::register`] writes here instead of the live map, so a
     /// management write can build every new sink before it persists and
     /// swap them together only after the stores commit.
-    staged: parking_lot::Mutex<Option<HashMap<String, Arc<dyn Sink>>>>,
+    staged: parking_lot::Mutex<StagedSinks>,
     /// Ids registered through the v1 `/connectors` path. They share the
     /// live map with v5 connectors but not the v5 action name space, so
     /// a bare forward to one never attributes to a v5 action metric.
@@ -740,21 +858,34 @@ impl ConnectorManager {
         Self::default()
     }
 
-    /// Open one staging generation. The caller serialises writers, so
-    /// only one stage is open at a time.
+    fn current_stage_key() -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let Some(task_id) = tokio::task::try_id() {
+            task_id.hash(&mut hasher);
+        } else {
+            std::thread::current().id().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Open a staging generation scoped to the current async task (or OS thread),
+    /// so concurrent per-tenant connector mutations never collide.
     pub fn begin_stage(&self) {
-        *self.staged.lock() = Some(HashMap::new());
+        self.staged
+            .lock()
+            .insert(Self::current_stage_key(), HashMap::new());
     }
 
-    /// Drop the staged generation without touching the live map.
+    /// Drop the current task's staged generation without touching the live map.
     pub fn abort_stage(&self) {
-        *self.staged.lock() = None;
+        self.staged.lock().remove(&Self::current_stage_key());
     }
 
-    /// Swap every staged registration into the live map in one step and
-    /// return the sinks they replaced, so the caller can drain them.
+    /// Swap every staged registration for the current task into the live map in
+    /// one step and return the sinks they replaced, so the caller can drain them.
     pub fn commit_stage(&self) -> Vec<Arc<dyn Sink>> {
-        let Some(staged) = self.staged.lock().take() else {
+        let Some(staged) = self.staged.lock().remove(&Self::current_stage_key()) else {
             return Vec::new();
         };
         let mut replaced = Vec::new();
@@ -769,7 +900,8 @@ impl ConnectorManager {
 
     pub fn register(&self, id: impl Into<String>, sink: Arc<dyn Sink>) {
         let id = id.into();
-        if let Some(staged) = self.staged.lock().as_mut() {
+        let key = Self::current_stage_key();
+        if let Some(staged) = self.staged.lock().get_mut(&key) {
             staged.insert(id, sink);
             return;
         }
@@ -865,6 +997,19 @@ impl ConnectorManager {
                 tracing::warn!(connector = %connector, error = %error, "connector flush failed");
             }
         });
+        futures::future::join_all(futures).await;
+    }
+
+    /// Stop all outage resend workers concurrently and either persist (`false`)
+    /// or purge (`true`) their buffered records.
+    pub async fn shutdown_all_outage_buffers(&self, purge_cache: bool) {
+        let sinks: Vec<Arc<dyn Sink>> = {
+            let live = self.connectors.read();
+            live.values().map(|entry| Arc::clone(&entry.sink)).collect()
+        };
+        let futures = sinks
+            .into_iter()
+            .map(|sink| async move { sink.shutdown_outage_buffer(purge_cache).await });
         futures::future::join_all(futures).await;
     }
 
@@ -1177,6 +1322,137 @@ impl BackoffState {
         let secs = 2u64.saturating_pow(self.consecutive_errors.min(5)).min(30);
         self.retry_after = Some(Instant::now() + Duration::from_secs(secs));
     }
+}
+
+tokio::task_local! {
+    static CURRENT_RAW_PAYLOAD: Bytes;
+}
+
+/// Run `fut` with the preserved raw ingress MQTT payload bound in the
+/// task-local action dispatch context so `${payload}` renders the raw
+/// ingress message payload rather than the full rule result envelope.
+pub async fn with_raw_payload<F, R>(raw_payload: Bytes, fut: F) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    CURRENT_RAW_PAYLOAD.scope(raw_payload, fut).await
+}
+
+/// Run synchronous closure `f` with the optional preserved raw ingress MQTT
+/// payload bound in the task-local action dispatch context.
+pub fn with_raw_payload_sync<F, R>(raw_payload: Option<&Bytes>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    match raw_payload {
+        Some(raw) => CURRENT_RAW_PAYLOAD.sync_scope(raw.clone(), f),
+        None => f(),
+    }
+}
+
+/// Return the preserved raw ingress MQTT payload for the current action
+/// dispatch, if bound.
+#[must_use]
+pub fn current_raw_payload() -> Option<Bytes> {
+    CURRENT_RAW_PAYLOAD.try_with(Clone::clone).ok()
+}
+
+/// Format a JSON value for template substitution.
+#[must_use]
+pub fn json_value_to_template_string(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Look up a dotted path inside a JSON value (for example `"temp"` or `"sensor.temp"`).
+#[must_use]
+pub fn lookup_json_path<'a>(
+    root: &'a serde_json::Value,
+    path: &str,
+) -> Option<&'a serde_json::Value> {
+    let mut cur = root;
+    for segment in path.split('.') {
+        cur = cur.get(segment)?;
+    }
+    Some(cur)
+}
+
+/// Render an action template against built-in variables (`vars`), the
+/// projected rule result row (`rule_row_bytes`), and the optional
+/// preserved raw ingress payload (`raw_payload`, falling back to
+/// [`current_raw_payload`] and then `rule_row_bytes`).
+///
+/// - `${payload}` and `${.}` resolve to the preserved raw ingress payload.
+/// - `${payload.<field>}` resolves nested fields from the raw ingress payload
+///   first, falling back to `rule_row_bytes`.
+/// - `${<field>}` (and `${.<field>}`) resolves any rule-selected column from
+///   `rule_row_bytes`, then built-in `vars` (such as `topic`, `qos`, `timestamp`).
+pub fn render_event_template(
+    template: &str,
+    vars: &[(&str, String)],
+    rule_row_bytes: &[u8],
+    raw_payload: Option<&[u8]>,
+) -> Result<String> {
+    let task_raw = current_raw_payload();
+    let effective_raw: &[u8] = raw_payload
+        .or(task_raw.as_deref())
+        .unwrap_or(rule_row_bytes);
+    let raw_json: Option<serde_json::Value> = serde_json::from_slice(effective_raw).ok();
+    let row_json: Option<serde_json::Value> = serde_json::from_slice(rule_row_bytes).ok();
+
+    render_template_with(template, |name| {
+        if name == "payload" || name == "." {
+            return Some(String::from_utf8_lossy(effective_raw).into_owned());
+        }
+        if let Some(subpath) = name.strip_prefix("payload.") {
+            if let Some(val) = raw_json
+                .as_ref()
+                .and_then(|doc| lookup_json_path(doc, subpath))
+            {
+                return Some(json_value_to_template_string(val));
+            }
+            if let Some(val) = row_json.as_ref().and_then(|doc| {
+                lookup_json_path(doc, name).or_else(|| lookup_json_path(doc, subpath))
+            }) {
+                return Some(json_value_to_template_string(val));
+            }
+            return None;
+        }
+        let clean = name.strip_prefix('.').unwrap_or(name);
+        // Prefer built-in vars for transport-formatted fields (`topic`, `qos`, `timestamp`, date parts)
+        if matches!(
+            clean,
+            "topic" | "qos" | "timestamp" | "YYYY" | "MM" | "DD" | "HH" | "mm" | "ss" | "seq"
+        ) {
+            if let Some((_, v)) = vars.iter().find(|(k, _)| *k == clean || *k == name) {
+                return Some(v.clone());
+            }
+        }
+        // Check rule-selected column in projected row JSON.
+        if let Some(doc) = row_json.as_ref() {
+            if let Some(val) = lookup_json_path(doc, clean) {
+                return Some(json_value_to_template_string(val));
+            }
+            if clean == "client_id" || clean == "clientid" {
+                let alt = if clean == "client_id" {
+                    "clientid"
+                } else {
+                    "client_id"
+                };
+                if let Some(val) = doc.get(alt) {
+                    return Some(json_value_to_template_string(val));
+                }
+            }
+        }
+        // Fall back to caller-supplied vars.
+        if let Some((_, v)) = vars.iter().find(|(k, _)| *k == clean || *k == name) {
+            return Some(v.clone());
+        }
+        None
+    })
 }
 
 /// Strict `${name}` template renderer shared by the object-storage and
@@ -1897,6 +2173,30 @@ mod tests {
         assert_eq!(out, "caf\u{e9}/x/\u{4e2d}");
         let err = render_template_with("${gone}", |_| None).unwrap_err();
         assert!(err.to_string().contains("unknown template variable"));
+    }
+
+    #[tokio::test]
+    async fn test_render_event_template_preserves_raw_payload_and_rule_fields() {
+        let raw = Bytes::from_static(br#"{"temp":42,"nested":{"unit":"C"}}"#);
+        let projected = br#"{"temp":42,"clientid":"dev-1","device_id":"d9"}"#;
+        let vars = [
+            ("topic", "sensors/t1".to_string()),
+            ("qos", "1".to_string()),
+        ];
+        let rendered = with_raw_payload(raw.clone(), async {
+            render_event_template(
+                "raw=${payload}|temp=${temp}|cid=${clientid}|dev=${device_id}|unit=${payload.nested.unit}|t=${topic}",
+                &vars,
+                projected,
+                None,
+            )
+        })
+        .await
+        .expect("template renders");
+        assert_eq!(
+            rendered,
+            r#"raw={"temp":42,"nested":{"unit":"C"}}|temp=42|cid=dev-1|dev=d9|unit=C|t=sensors/t1"#
+        );
     }
 
     #[test]

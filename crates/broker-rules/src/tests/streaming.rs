@@ -47,6 +47,7 @@ async fn test_rule_fans_out_to_five_analytical_sinks() {
                 topic_template: "out-${topic}".to_string(),
                 partition_key_field: None,
                 key_template: None,
+                value_template: None,
                 partitions: Some(4),
                 client_id: "test".to_string(),
                 acks: "1".to_string(),

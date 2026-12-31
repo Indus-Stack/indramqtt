@@ -56,7 +56,10 @@ impl PostgreSqlSinkConfig {
                 "postgres sql_template must not be empty".to_string(),
             ));
         }
-        validate_placeholders(&self.sql_template)?;
+        let compiled = compile_template_sql(&self.sql_template, SqlPlaceholderStyle::Dollar);
+        if compiled.params.is_empty() {
+            validate_placeholders(&self.sql_template)?;
+        }
         if self.batch_size > 1 {
             validate_batch_sql(&self.sql_template)?;
         }
@@ -480,11 +483,517 @@ fn peek_parenthesized_row_keyword(b: &[u8]) -> bool {
         || word.eq_ignore_ascii_case(b"fetch")
 }
 
-/// One flushed batch: the statement plus one 3-column row per event.
+/// Placeholder dialect used when compiling `${field}` SQL templates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlPlaceholderStyle {
+    Dollar,
+    Question,
+    AtP,
+    Colon,
+}
+
+/// Typed SQL bind value compiled from a `${field}` placeholder.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlParam {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl SqlParam {
+    pub fn from_json(value: &serde_json::Value) -> Self {
+        match value {
+            serde_json::Value::Null => Self::Null,
+            serde_json::Value::Bool(b) => Self::Bool(*b),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    Self::Int(i)
+                } else if let Some(f) = n.as_f64() {
+                    Self::Float(f)
+                } else {
+                    Self::Text(n.to_string())
+                }
+            }
+            serde_json::Value::String(s) => Self::Text(s.clone()),
+            other => Self::Text(other.to_string()),
+        }
+    }
+
+    pub fn to_lossy_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Null => Vec::new(),
+            Self::Bool(b) => b.to_string().into_bytes(),
+            Self::Int(i) => i.to_string().into_bytes(),
+            Self::Float(f) => f.to_string().into_bytes(),
+            Self::Text(s) => s.as_bytes().to_vec(),
+        }
+    }
+}
+
+impl tokio_postgres::types::ToSql for SqlParam {
+    fn to_sql(
+        &self,
+        ty: &tokio_postgres::types::Type,
+        out: &mut bytes::BytesMut,
+    ) -> std::result::Result<tokio_postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        use tokio_postgres::types::{IsNull, Type};
+        match self {
+            Self::Null => Ok(IsNull::Yes),
+            Self::Bool(b) => match *ty {
+                Type::BOOL => {
+                    out.extend_from_slice(&[u8::from(*b)]);
+                    Ok(IsNull::No)
+                }
+                _ => {
+                    out.extend_from_slice(if *b { b"true" } else { b"false" });
+                    Ok(IsNull::No)
+                }
+            },
+            Self::Int(i) => match *ty {
+                Type::INT2 => {
+                    let v = i16::try_from(*i)?;
+                    out.extend_from_slice(&v.to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::INT4 => {
+                    let v = i32::try_from(*i)?;
+                    out.extend_from_slice(&v.to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::INT8 => {
+                    out.extend_from_slice(&i.to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::OID => {
+                    let v = u32::try_from(*i)?;
+                    out.extend_from_slice(&v.to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::FLOAT4 => {
+                    out.extend_from_slice(&(*i as f32).to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::FLOAT8 => {
+                    out.extend_from_slice(&(*i as f64).to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::JSONB => {
+                    out.extend_from_slice(&[1u8]);
+                    out.extend_from_slice(i.to_string().as_bytes());
+                    Ok(IsNull::No)
+                }
+                _ => {
+                    out.extend_from_slice(i.to_string().as_bytes());
+                    Ok(IsNull::No)
+                }
+            },
+            Self::Float(f) => match *ty {
+                Type::FLOAT4 => {
+                    out.extend_from_slice(&(*f as f32).to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::FLOAT8 => {
+                    out.extend_from_slice(&f.to_be_bytes());
+                    Ok(IsNull::No)
+                }
+                Type::JSONB => {
+                    out.extend_from_slice(&[1u8]);
+                    out.extend_from_slice(f.to_string().as_bytes());
+                    Ok(IsNull::No)
+                }
+                _ => {
+                    out.extend_from_slice(f.to_string().as_bytes());
+                    Ok(IsNull::No)
+                }
+            },
+            Self::Text(s) => match *ty {
+                Type::JSONB => {
+                    out.extend_from_slice(&[1u8]);
+                    out.extend_from_slice(s.as_bytes());
+                    Ok(IsNull::No)
+                }
+                _ => {
+                    out.extend_from_slice(s.as_bytes());
+                    Ok(IsNull::No)
+                }
+            },
+        }
+    }
+
+    fn accepts(ty: &tokio_postgres::types::Type) -> bool {
+        use tokio_postgres::types::Type;
+        matches!(
+            *ty,
+            Type::BOOL
+                | Type::INT2
+                | Type::INT4
+                | Type::INT8
+                | Type::OID
+                | Type::FLOAT4
+                | Type::FLOAT8
+                | Type::JSON
+                | Type::JSONB
+                | Type::VARCHAR
+                | Type::TEXT
+                | Type::BPCHAR
+                | Type::NAME
+                | Type::UNKNOWN
+                | Type::BYTEA
+        ) || matches!(ty.name(), "citext")
+    }
+
+    fn to_sql_checked(
+        &self,
+        ty: &tokio_postgres::types::Type,
+        out: &mut bytes::BytesMut,
+    ) -> std::result::Result<tokio_postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        if matches!(self, Self::Null) {
+            return Ok(tokio_postgres::types::IsNull::Yes);
+        }
+        if !<Self as tokio_postgres::types::ToSql>::accepts(ty) {
+            return Err(format!("postgres parameter has no binding for {ty}").into());
+        }
+        <Self as tokio_postgres::types::ToSql>::to_sql(self, ty, out)
+    }
+}
+
+/// Compiled SQL template and its ordered placeholder names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledTemplateSql {
+    pub sql: String,
+    pub params: Vec<String>,
+}
+
+/// Compile `${field}` SQL placeholders into positional `$1..$N` (PostgreSQL)
+/// or `?` (MySQL) bind markers.
+///
+/// Standalone single-quoted placeholders like `'${note}'` are also replaced as a
+/// single bind marker so user values are always bound out-of-band. Other string
+/// literals, double-quoted identifiers, backtick identifiers, dollar-quoted blocks,
+/// and comments are preserved verbatim.
+pub fn compile_template_sql(template: &str, style: SqlPlaceholderStyle) -> CompiledTemplateSql {
+    let bytes = template.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut params = Vec::new();
+    let mut i = 0;
+
+    let push_marker = |out: &mut String, params: &mut Vec<String>, name: &str| {
+        params.push(name.trim().to_string());
+        match style {
+            SqlPlaceholderStyle::Dollar => {
+                out.push('$');
+                out.push_str(&params.len().to_string());
+            }
+            SqlPlaceholderStyle::Question => out.push('?'),
+            SqlPlaceholderStyle::AtP => {
+                out.push_str("@P");
+                out.push_str(&params.len().to_string());
+            }
+            SqlPlaceholderStyle::Colon => {
+                out.push(':');
+                out.push_str(&params.len().to_string());
+            }
+        }
+    };
+
+    while i < n {
+        let b = bytes[i];
+        // Line comment -- ...
+        if b == b'-' && i + 1 < n && bytes[i + 1] == b'-' {
+            let start = i;
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            out.push_str(&template[start..i]);
+            continue;
+        }
+        // Block comment /* ... */
+        if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+            let start = i;
+            i += 2;
+            while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(n);
+            out.push_str(&template[start..i]);
+            continue;
+        }
+        // Double-quoted or backtick identifier
+        if b == b'"' || b == b'`' {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < n {
+                if bytes[i] == quote {
+                    if i + 1 < n && bytes[i + 1] == quote {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&template[start..i]);
+            continue;
+        }
+        // Dollar-quoted literal $$...$$ or $tag$...$tag$
+        if b == b'$' && !(i + 1 < n && bytes[i + 1] == b'{') {
+            let mut j = i + 1;
+            let valid_tag = if j < n && bytes[j] == b'$' {
+                true
+            } else if j < n && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
+                j += 1;
+                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                j < n && bytes[j] == b'$'
+            } else {
+                false
+            };
+            if valid_tag {
+                let delim = &bytes[i..=j];
+                let start = i;
+                let search_start = j + 1;
+                if let Some(pos) = bytes[search_start..]
+                    .windows(delim.len())
+                    .position(|w| w == delim)
+                {
+                    i = search_start + pos + delim.len();
+                    out.push_str(&template[start..i]);
+                    continue;
+                }
+            }
+        }
+        // Standalone single-quoted placeholder `'${field}'` or regular literal `'...'`
+        if b == b'\'' {
+            if i + 3 < n && bytes[i + 1] == b'$' && bytes[i + 2] == b'{' {
+                if let Some(rel_end) = template[i + 3..].find('}') {
+                    let close_brace = i + 3 + rel_end;
+                    if close_brace + 1 < n && bytes[close_brace + 1] == b'\'' {
+                        let name = &template[i + 3..close_brace];
+                        if !name.trim().is_empty() && !name.contains(' ') {
+                            push_marker(&mut out, &mut params, name);
+                            i = close_brace + 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+            let start = i;
+            i += 1;
+            while i < n {
+                if bytes[i] == b'\'' {
+                    if i + 1 < n && bytes[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&template[start..i]);
+            continue;
+        }
+        // Unquoted `${field}` placeholder
+        if b == b'$' && i + 1 < n && bytes[i + 1] == b'{' {
+            if let Some(rel_end) = template[i + 2..].find('}') {
+                let close_brace = i + 2 + rel_end;
+                let name = &template[i + 2..close_brace];
+                if !name.trim().is_empty() {
+                    push_marker(&mut out, &mut params, name);
+                    i = close_brace + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = template[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    CompiledTemplateSql { sql: out, params }
+}
+
+/// Resolve ordered placeholder names against transport metadata,
+/// the rule-projected row JSON, and the preserved raw ingress payload.
+/// Missing or JSON `null` values map to [`SqlParam::Null`].
+pub fn resolve_sql_params(
+    names: &[String],
+    topic: &Topic,
+    qos: QoS,
+    payload: &Bytes,
+) -> Vec<SqlParam> {
+    let raw = crate::current_raw_payload();
+    let effective_raw: &[u8] = raw.as_deref().unwrap_or(payload.as_ref());
+    let raw_json: Option<serde_json::Value> = serde_json::from_slice(effective_raw).ok();
+    let row_json: Option<serde_json::Value> = serde_json::from_slice(payload.as_ref()).ok();
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    names
+        .iter()
+        .map(|name| {
+            let key = name.trim();
+            if key == "payload" || key == "." {
+                return SqlParam::Text(String::from_utf8_lossy(effective_raw).into_owned());
+            }
+            if key == "topic" {
+                return SqlParam::Text(topic.as_str().to_string());
+            }
+            if key == "qos" {
+                return SqlParam::Int(i64::from(u8::from(qos)));
+            }
+            if key == "timestamp" {
+                return SqlParam::Int(now_ms);
+            }
+            if let Some(subpath) = key.strip_prefix("payload.") {
+                if let Some(val) = raw_json
+                    .as_ref()
+                    .and_then(|doc| crate::lookup_json_path(doc, subpath))
+                {
+                    return SqlParam::from_json(val);
+                }
+                if let Some(val) = row_json.as_ref().and_then(|doc| {
+                    crate::lookup_json_path(doc, key)
+                        .or_else(|| crate::lookup_json_path(doc, subpath))
+                }) {
+                    return SqlParam::from_json(val);
+                }
+                return SqlParam::Null;
+            }
+            let clean = key.strip_prefix('.').unwrap_or(key);
+            if let Some(doc) = row_json.as_ref() {
+                if let Some(val) = crate::lookup_json_path(doc, clean) {
+                    return SqlParam::from_json(val);
+                }
+                if clean == "clientid" || clean == "client_id" {
+                    let alt = if clean == "clientid" {
+                        "client_id"
+                    } else {
+                        "clientid"
+                    };
+                    if let Some(val) = doc.get(alt) {
+                        return SqlParam::from_json(val);
+                    }
+                }
+            }
+            if let Some(doc) = raw_json.as_ref() {
+                if let Some(val) = crate::lookup_json_path(doc, clean) {
+                    return SqlParam::from_json(val);
+                }
+                if clean == "clientid" || clean == "client_id" {
+                    let alt = if clean == "clientid" {
+                        "client_id"
+                    } else {
+                        "clientid"
+                    };
+                    if let Some(val) = doc.get(alt) {
+                        return SqlParam::from_json(val);
+                    }
+                }
+            }
+            SqlParam::Null
+        })
+        .collect()
+}
+
+/// Probe a PostgreSQL endpoint pinned to a pre-validated `resolved_ip` so DNS
+/// is never re-resolved after policy checks. `sni_host` is used only for TLS
+/// certificate verification.
+#[allow(clippy::too_many_arguments)]
+pub async fn probe_postgres_target(
+    sni_host: &str,
+    resolved_ip: std::net::IpAddr,
+    port: u16,
+    user: &str,
+    password: &str,
+    database: &str,
+    tls: Option<&crate::cloud_tls::TlsClientOptions>,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    let effective_timeout = timeout.min(PG_DRIVER_CONNECT_TIMEOUT);
+    let mut cfg = pg_connect_config(sni_host, port, user, password, database);
+    cfg.hostaddr(resolved_ip);
+    cfg.connect_timeout(effective_timeout);
+
+    if let Some(tls_opts) = tls.filter(|t| t.enable) {
+        let tls_connector = pg_tls_connector(Some(tls_opts))
+            .map_err(|e| format!("postgres probe tls error: {e}"))?;
+        let (client, connection) =
+            tokio::time::timeout(effective_timeout, cfg.connect(tls_connector))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "postgres probe timed out after {}s",
+                        effective_timeout.as_secs()
+                    )
+                })?
+                .map_err(|e| format!("postgres probe failed: {}", map_pg_driver_error(&e)))?;
+        let conn_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let res = tokio::time::timeout(effective_timeout, client.simple_query("SELECT 1"))
+            .await
+            .map_err(|_| {
+                format!(
+                    "postgres probe query timed out after {}s",
+                    effective_timeout.as_secs()
+                )
+            })?
+            .map(|_| ())
+            .map_err(|e| format!("postgres probe query failed: {}", map_pg_driver_error(&e)));
+        drop(client);
+        conn_task.abort();
+        res
+    } else {
+        let (client, connection) =
+            tokio::time::timeout(effective_timeout, cfg.connect(tokio_postgres::NoTls))
+                .await
+                .map_err(|_| {
+                    format!(
+                        "postgres probe timed out after {}s",
+                        effective_timeout.as_secs()
+                    )
+                })?
+                .map_err(|e| format!("postgres probe failed: {}", map_pg_driver_error(&e)))?;
+        let conn_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let res = tokio::time::timeout(effective_timeout, client.simple_query("SELECT 1"))
+            .await
+            .map_err(|_| {
+                format!(
+                    "postgres probe query timed out after {}s",
+                    effective_timeout.as_secs()
+                )
+            })?
+            .map(|_| ())
+            .map_err(|e| format!("postgres probe query failed: {}", map_pg_driver_error(&e)));
+        drop(client);
+        conn_task.abort();
+        res
+    }
+}
+
+/// One flushed batch: the statement plus one row per event.
 #[derive(Debug, Clone, Default)]
 pub struct PgBatch {
     pub sql: String,
     pub rows: Vec<Vec<Vec<u8>>>,
+    pub row_params: Option<Vec<Vec<SqlParam>>>,
 }
 
 #[async_trait]
@@ -687,8 +1196,9 @@ fn parse_driver_endpoint(url: &str) -> Result<(String, u16, String, String, Stri
     Ok((host, port, user, password, database, use_tls))
 }
 
-/// Checkout timeout for one driver connection: 5 s bounds the handshake.
-const PG_DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Checkout and acquire timeout for one driver connection: 3 s bounds the handshake
+/// and pool acquisition so unreachable servers fail fast.
+const PG_DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Per-statement timeout: 10 s bounds one execute call so a stalled
 /// server cannot hold a pooled connection indefinitely.
@@ -1058,6 +1568,27 @@ impl DriverPgTransport {
         })
     }
 
+    /// Evict all idle pooled PostgreSQL connections after a transport error so
+    /// subsequent calls reconnect cleanly against a restarted backend.
+    pub fn evict_pg_pool(&self) {
+        for slot in &self.pool {
+            if let Ok(mut guard) = slot.try_lock() {
+                *guard = None;
+            }
+        }
+    }
+
+    fn evict_pg_pool_except(&self, skip_slot: usize) {
+        for (idx, slot) in self.pool.iter().enumerate() {
+            if idx == skip_slot {
+                continue;
+            }
+            if let Ok(mut guard) = slot.try_lock() {
+                *guard = None;
+            }
+        }
+    }
+
     async fn dial(&self) -> Result<tokio_postgres::Client> {
         let effective_tls = self.tls.as_ref().filter(|t| t.enable);
         if self.use_tls || effective_tls.is_some() {
@@ -1130,9 +1661,34 @@ impl DriverPgTransport {
         client: &tokio_postgres::Client,
         sql: &str,
         rows: &[Vec<Vec<u8>>],
+        row_params: Option<&[Vec<SqlParam>]>,
     ) -> Result<()> {
+        let mut processed = 0usize;
+        if let Some(param_rows) = row_params {
+            for params in param_rows {
+                let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
+                    .iter()
+                    .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
+                    .collect();
+                let res =
+                    tokio::time::timeout(PG_DRIVER_STATEMENT_TIMEOUT, client.execute(sql, &refs))
+                        .await
+                        .map_err(|_| {
+                            ConnectorError::Connection("postgres query timeout".to_string())
+                        })
+                        .and_then(|r| r.map(|_| ()).map_err(|e| map_pg_driver_error(&e)));
+                if let Err(err) = res {
+                    return Err(ConnectorError::with_partial_processed(processed, err));
+                }
+                processed += 1;
+            }
+            return Ok(());
+        }
         for row in rows {
-            Self::execute_row(client, sql, row).await?;
+            if let Err(err) = Self::execute_row(client, sql, row).await {
+                return Err(ConnectorError::with_partial_processed(processed, err));
+            }
+            processed += 1;
         }
         Ok(())
     }
@@ -1150,22 +1706,47 @@ impl PgTransport for DriverPgTransport {
         // drops the slot and the batch is retried once on a fresh
         // client, which is also what recovers a killed backend.
         let slot = (self.cursor.fetch_add(1, Ordering::SeqCst) as usize) % self.pool.len();
+        // Wait for a free pooled connection without imposing the 3 s TCP connect
+        // deadline; `dial()` enforces `PG_DRIVER_CONNECT_TIMEOUT` strictly on connect.
         let mut guard = self.pool[slot].lock().await;
         let mut last_error: Option<ConnectorError> = None;
         for _ in 0..2 {
             if guard.is_none() {
-                *guard = Some(self.dial().await?);
+                match self.dial().await {
+                    Ok(client) => *guard = Some(client),
+                    Err(err) => {
+                        drop(guard);
+                        self.evict_pg_pool();
+                        return Err(err);
+                    }
+                }
             }
             // INVARIANT: the guard always holds an active connection after initialization.
             #[allow(clippy::expect_used)]
             let client = guard.as_ref().expect("connected");
-            match Self::execute_rows(client, &batch.sql, &batch.rows).await {
+            match Self::execute_rows(client, &batch.sql, &batch.rows, batch.row_params.as_deref())
+                .await
+            {
                 Ok(()) => return Ok(()),
-                Err(ConnectorError::Connection(message)) => {
-                    *guard = None;
-                    last_error = Some(ConnectorError::Connection(message));
+                Err(err) => {
+                    let (processed, root_err) = err.into_partial();
+                    match root_err {
+                        ConnectorError::Connection(message) => {
+                            *guard = None;
+                            self.evict_pg_pool_except(slot);
+                            if processed > 0 {
+                                return Err(ConnectorError::with_partial_processed(
+                                    processed,
+                                    ConnectorError::Connection(message),
+                                ));
+                            }
+                            last_error = Some(ConnectorError::Connection(message));
+                        }
+                        other => {
+                            return Err(ConnectorError::with_partial_processed(processed, other));
+                        }
+                    }
                 }
-                Err(other) => return Err(other),
             }
         }
         Err(match last_error {
@@ -1193,37 +1774,191 @@ pub struct PostgreSqlSink {
 
 /// Shared sink state; the linger-flush task holds only a weak reference
 /// to it, so dropping the sink stops the task.
+type BufferedPgRow = (Vec<Vec<u8>>, Option<Vec<SqlParam>>);
+
 struct PostgreSqlSinkCore {
     config: PostgreSqlSinkConfig,
+    compiled_template: Option<CompiledTemplateSql>,
     transport: Arc<dyn PgTransport>,
-    buffer: parking_lot::Mutex<super::BatchQueue<Vec<Vec<u8>>>>,
+    buffer: parking_lot::Mutex<super::BatchQueue<BufferedPgRow>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
     sent_batches: AtomicU64,
     rejected_rows: AtomicU64,
     /// Notifies the linger task that new rows are available.
     linger_notify: Arc<Notify>,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
     kind: &'static str,
 }
 
 impl PostgreSqlSinkCore {
-    async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
-        let (rows, oldest) = self.buffer.lock().take_batch();
-        if rows.is_empty() {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> BufferedPgRow {
+        if let Some(compiled) = self.compiled_template.as_ref() {
+            let params = resolve_sql_params(&compiled.params, topic, qos, payload);
+            let row_bytes = params.iter().map(SqlParam::to_lossy_bytes).collect();
+            (row_bytes, Some(params))
+        } else {
+            (
+                vec![
+                    topic.as_str().as_bytes().to_vec(),
+                    u8::from(qos).to_string().into_bytes(),
+                    payload.to_vec(),
+                ],
+                None,
+            )
+        }
+    }
+
+    /// Execute a caller-owned batch directly without touching the shared queue.
+    /// Retry pacing is owned by the outer outage buffer when enabled.
+    async fn send_entries_direct(&self, entries: Vec<BufferedPgRow>) -> Result<()> {
+        if entries.is_empty() {
             return Ok(());
         }
-        let mut guard = super::BatchGuard::new(rows, {
-            let buffer = &self.buffer;
-            let linger_notify = &self.linger_notify;
-            move |rows| {
-                buffer.lock().restore(rows, oldest);
-                linger_notify.notify_one();
-            }
+        let rows: Vec<Vec<Vec<u8>>> = entries.iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<SqlParam>>> = self.compiled_template.as_ref().map(|_| {
+            entries
+                .iter()
+                .map(|(_, p)| p.clone().unwrap_or_default())
+                .collect()
         });
-        let sql = self.config.sql_template.clone();
+        let sql = self
+            .compiled_template
+            .as_ref()
+            .map(|c| c.sql.clone())
+            .unwrap_or_else(|| self.config.sql_template.clone());
         let batch = PgBatch {
             sql: sql.clone(),
-            rows: guard.to_vec(),
+            rows,
+            row_params: row_params.clone(),
+        };
+        match self.transport.execute_batch(&batch).await {
+            Ok(()) => {
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                let (processed, root_err) = e.into_partial();
+                let data_error = match &root_err {
+                    ConnectorError::Dispatch(message) => is_pg_data_error(message),
+                    _ => false,
+                };
+                if !data_error {
+                    return Err(ConnectorError::with_partial_processed(processed, root_err));
+                }
+                if batch.rows.len() == 1 {
+                    self.rejected_rows.fetch_add(1, Ordering::Relaxed);
+                    self.backoff.lock().success();
+                    self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(rejected = 1, error = %root_err, "postgres rejected bad row");
+                    return Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: Vec::new(),
+                        failed: vec![0],
+                        retryable: Vec::new(),
+                        source: Box::new(root_err),
+                    });
+                }
+                let first_error = root_err.to_string();
+                let mut succeeded_indices: Vec<usize> = (0..processed).collect();
+                let mut failed_indices: Vec<usize> = Vec::new();
+                let mut index = processed;
+                while index < batch.rows.len() {
+                    let single = PgBatch {
+                        sql: sql.clone(),
+                        rows: vec![batch.rows[index].clone()],
+                        row_params: row_params
+                            .as_ref()
+                            .and_then(|pr| pr.get(index))
+                            .map(|p| vec![p.clone()]),
+                    };
+                    match self.transport.execute_batch(&single).await {
+                        Ok(()) => {
+                            succeeded_indices.push(index);
+                            index += 1;
+                        }
+                        Err(row_error) => {
+                            let row_data_error = match &row_error {
+                                ConnectorError::Dispatch(message) => is_pg_data_error(message),
+                                _ => false,
+                            };
+                            if row_data_error {
+                                failed_indices.push(index);
+                                index += 1;
+                            } else {
+                                if !failed_indices.is_empty() {
+                                    self.rejected_rows
+                                        .fetch_add(failed_indices.len() as u64, Ordering::Relaxed);
+                                }
+                                let retryable_indices: Vec<usize> =
+                                    (index..batch.rows.len()).collect();
+                                return Err(ConnectorError::BatchPartialOutcome {
+                                    succeeded: succeeded_indices,
+                                    failed: failed_indices,
+                                    retryable: retryable_indices,
+                                    source: Box::new(row_error),
+                                });
+                            }
+                        }
+                    }
+                }
+                let rejected = failed_indices.len() as u64;
+                self.rejected_rows.fetch_add(rejected, Ordering::Relaxed);
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(rejected = rejected, error = %first_error, "postgres rejected bad rows");
+                if failed_indices.is_empty() {
+                    Ok(())
+                } else {
+                    Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: succeeded_indices,
+                        failed: failed_indices,
+                        retryable: Vec::new(),
+                        source: Box::new(root_err),
+                    })
+                }
+            }
+        }
+    }
+
+    async fn flush(&self) -> Result<()> {
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
+        let (entries, oldest) = self.buffer.lock().take_batch();
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut guard = super::BatchGuard::new(entries, {
+            let buffer = &self.buffer;
+            let linger_notify = &self.linger_notify;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
+            move |entries| {
+                if !external {
+                    buffer.lock().restore(entries, oldest);
+                    linger_notify.notify_one();
+                }
+            }
+        });
+        let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<SqlParam>>> = self.compiled_template.as_ref().map(|_| {
+            guard
+                .rows()
+                .iter()
+                .map(|(_, p)| p.clone().unwrap_or_default())
+                .collect()
+        });
+        let sql = self
+            .compiled_template
+            .as_ref()
+            .map(|c| c.sql.clone())
+            .unwrap_or_else(|| self.config.sql_template.clone());
+        let batch = PgBatch {
+            sql: sql.clone(),
+            rows,
+            row_params: row_params.clone(),
         };
         match self.transport.execute_batch(&batch).await {
             Ok(()) => {
@@ -1233,29 +1968,39 @@ impl PostgreSqlSinkCore {
                 Ok(())
             }
             Err(e) => {
-                let data_error = match &e {
+                let (processed, root_err) = e.into_partial();
+                let data_error = match &root_err {
                     ConnectorError::Dispatch(message) => is_pg_data_error(message),
                     _ => false,
                 };
                 if !data_error {
+                    if processed > 0 {
+                        let rest: Vec<BufferedPgRow> =
+                            guard.rows().iter().skip(processed).cloned().collect();
+                        guard.update_rows(rest);
+                    }
                     self.backoff.lock().failure();
-                    return Err(e);
+                    return Err(ConnectorError::with_partial_processed(processed, root_err));
                 }
                 if batch.rows.len() == 1 {
                     guard.complete();
                     self.rejected_rows.fetch_add(1, Ordering::Relaxed);
                     self.backoff.lock().success();
                     self.sent_batches.fetch_add(1, Ordering::Relaxed);
-                    tracing::warn!(rejected = 1, error = %e, "postgres rejected bad row");
+                    tracing::warn!(rejected = 1, error = %root_err, "postgres rejected bad row");
                     return Ok(());
                 }
-                let first_error = e.to_string();
+                let first_error = root_err.to_string();
                 let mut rejected = 0u64;
-                let mut index = 0;
+                let mut index = processed;
                 while index < batch.rows.len() {
                     let single = PgBatch {
                         sql: sql.clone(),
                         rows: vec![batch.rows[index].clone()],
+                        row_params: row_params
+                            .as_ref()
+                            .and_then(|pr| pr.get(index))
+                            .map(|p| vec![p.clone()]),
                     };
                     match self.transport.execute_batch(&single).await {
                         Ok(()) => index += 1,
@@ -1268,8 +2013,8 @@ impl PostgreSqlSinkCore {
                                 rejected += 1;
                                 index += 1;
                             } else {
-                                let rest: Vec<Vec<Vec<u8>>> =
-                                    batch.rows.into_iter().skip(index).collect();
+                                let rest: Vec<BufferedPgRow> =
+                                    guard.rows().iter().skip(index).cloned().collect();
                                 guard.update_rows(rest);
                                 self.backoff.lock().failure();
                                 return Err(row_error);
@@ -1292,18 +2037,34 @@ impl PostgreSqlSink {
     pub fn new(config: PostgreSqlSinkConfig, transport: Arc<dyn PgTransport>) -> Result<Self> {
         config.validate()?;
         let linger = Duration::from_millis(config.batch_timeout_ms);
+        let compiled = compile_template_sql(&config.sql_template, SqlPlaceholderStyle::Dollar);
+        let compiled_template = if compiled.params.is_empty() {
+            None
+        } else {
+            Some(compiled)
+        };
         let core = Arc::new(PostgreSqlSinkCore {
             buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
             config,
+            compiled_template,
             transport,
             backoff: parking_lot::Mutex::new(super::BackoffState::default()),
             sent_batches: AtomicU64::new(0),
             rejected_rows: AtomicU64::new(0),
             linger_notify: Arc::new(Notify::new()),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
             kind: "postgres",
         });
         spawn_linger_flush(&core, linger);
         Ok(Self { core })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     /// Name this sink for display (a PostgreSQL-protocol family kind
@@ -1347,12 +2108,13 @@ impl PostgreSqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let was_empty = self.core.buffer.lock().is_empty();
-        let should_flush = self.core.buffer.lock().push(vec![
-            topic.as_str().as_bytes().to_vec(),
-            u8::from(qos).to_string().into_bytes(),
-            payload.to_vec(),
-        ]);
+        let entry = self.core.build_row(topic, payload, qos);
+        let (was_empty, should_flush) = {
+            let mut queue = self.core.buffer.lock();
+            let was_empty = queue.is_empty();
+            let should_flush = queue.push(entry);
+            (was_empty, should_flush)
+        };
         if was_empty {
             self.core.linger_notify.notify_one();
         }
@@ -1363,6 +2125,10 @@ impl PostgreSqlSink {
 #[async_trait]
 impl Sink for PostgreSqlSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> super::Result<()> {
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let entry = self.core.build_row(topic, payload, qos);
+            return self.core.send_entries_direct(vec![entry]).await;
+        }
         if self.buffer_row(topic, payload, qos) {
             self.flush().await?;
         }
@@ -1373,8 +2139,20 @@ impl Sink for PostgreSqlSink {
         if items.is_empty() {
             return Ok(());
         }
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let mut entries = Vec::with_capacity(items.len());
+            for item in items {
+                entries.push(super::with_raw_payload_sync(
+                    item.raw_payload.as_ref(),
+                    || self.core.build_row(&item.topic, &item.payload, item.qos),
+                ));
+            }
+            return self.core.send_entries_direct(entries).await;
+        }
         for item in items {
-            self.buffer_row(&item.topic, &item.payload, item.qos);
+            super::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
         }
         self.flush().await
     }
@@ -1385,6 +2163,12 @@ impl Sink for PostgreSqlSink {
 
     fn pending_rows(&self) -> usize {
         self.core.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {
@@ -1986,6 +2770,7 @@ mod tests {
                     b"1".to_vec(),
                     br#"{"seq":0}"#.to_vec(),
                 ]],
+                row_params: None,
             };
             let err = transport
                 .execute_batch(&batch)
@@ -2124,6 +2909,7 @@ mod tests {
                 b"1".to_vec(),
                 br#"{"seq":0}"#.to_vec(),
             ]],
+            row_params: None,
         };
         let err = bad_transport
             .execute_batch(&bad_batch)
@@ -2209,5 +2995,409 @@ mod tests {
         assert!(validate_batch_sql("  select * from t").is_err());
         let err = validate_batch_sql("-- comment\nSELECT id FROM t").unwrap_err();
         assert!(err.to_string().contains("row"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn cn03_sql_template_compiles_to_parameterized_dollar_binds() {
+        let compiled = compile_template_sql(
+            "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (${clientid}, ${temp}, '${note}', ${missing}) -- ${ignored}",
+            SqlPlaceholderStyle::Dollar,
+        );
+        assert_eq!(
+            compiled.sql,
+            "INSERT INTO telemetry(clientid, temp, note, missing) VALUES ($1, $2, $3, $4) -- ${ignored}"
+        );
+        assert_eq!(compiled.params, vec!["clientid", "temp", "note", "missing"]);
+
+        let raw = compile_template_sql(
+            "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)",
+            SqlPlaceholderStyle::Dollar,
+        );
+        assert!(raw.params.is_empty());
+        assert_eq!(
+            raw.sql,
+            "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)"
+        );
+    }
+
+    #[tokio::test]
+    async fn cn03_sink_binds_float_sqli_and_null() {
+        let mut config = test_config();
+        config.batch_size = 1;
+        config.batch_timeout_ms = 0;
+        config.sql_template =
+            "INSERT INTO telemetry(clientid, temp, note, opt) VALUES (${clientid}, ${temp}, ${note}, ${opt})"
+                .to_string();
+        assert!(config.validate().is_ok());
+        let (sink, transport) = test_sink(config);
+        let topic = Topic::new("sensors/t1").unwrap();
+        let payload =
+            Bytes::from(r#"{"clientid":"c-1","temp":20.5,"note":"'; DROP TABLE telemetry; --"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect("send succeeds");
+        let batches = transport.batches();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].sql,
+            "INSERT INTO telemetry(clientid, temp, note, opt) VALUES ($1, $2, $3, $4)"
+        );
+        let params = batches[0].row_params.as_ref().expect("row_params");
+        assert_eq!(
+            params[0],
+            vec![
+                SqlParam::Text("c-1".to_string()),
+                SqlParam::Float(20.5),
+                SqlParam::Text("'; DROP TABLE telemetry; --".to_string()),
+                SqlParam::Null,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pg_tls_probe_verifies_dns_sni_when_connecting_by_ip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        install_pg_tls_provider();
+        let certified = rcgen::generate_simple_self_signed(vec!["pg.probe.test".to_string()])
+            .expect("generate DNS-only self-signed cert");
+        let cert_pem = certified.cert.pem();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+        let server_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .expect("server tls config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    // SSLRequest: 8 bytes (len=8, code=80877103)
+                    let mut ssl_req = [0u8; 8];
+                    if tcp.read_exact(&mut ssl_req).await.is_err() {
+                        return;
+                    }
+                    if tcp.write_all(b"S").await.is_err() {
+                        return;
+                    }
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    // StartupMessage
+                    let mut len_buf = [0u8; 4];
+                    if tls.read_exact(&mut len_buf).await.is_err() {
+                        return;
+                    }
+                    let slen = u32::from_be_bytes(len_buf) as usize;
+                    let mut startup = vec![0u8; slen.saturating_sub(4)];
+                    if tls.read_exact(&mut startup).await.is_err() {
+                        return;
+                    }
+                    let mut ready = Vec::new();
+                    ready.extend_from_slice(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0]);
+                    ready.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                    if tls.write_all(&ready).await.is_err() {
+                        return;
+                    }
+                    // SimpleQuery ("SELECT 1")
+                    let mut qtag = [0u8; 1];
+                    if tls.read_exact(&mut qtag).await.is_err() {
+                        return;
+                    }
+                    let mut qlen = [0u8; 4];
+                    if tls.read_exact(&mut qlen).await.is_err() {
+                        return;
+                    }
+                    let ql = u32::from_be_bytes(qlen) as usize;
+                    let mut qbody = vec![0u8; ql.saturating_sub(4)];
+                    let _ = tls.read_exact(&mut qbody).await;
+                    let tag = b"SELECT 1\0";
+                    let mut cc = vec![b'C'];
+                    cc.extend_from_slice(&((tag.len() + 4) as u32).to_be_bytes());
+                    cc.extend_from_slice(tag);
+                    cc.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                    let _ = tls.write_all(&cc).await;
+                });
+            }
+        });
+
+        let ca_path =
+            std::env::temp_dir().join(format!("indra_pg_probe_ca_{}.pem", std::process::id()));
+        std::fs::write(&ca_path, &cert_pem).expect("write ca pem");
+        let tls_opts = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            verify_peer: true,
+            ca_cert_file: Some(ca_path.clone()),
+            ..Default::default()
+        };
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let ok = probe_postgres_target(
+            "pg.probe.test",
+            ip,
+            port,
+            "postgres",
+            "",
+            "postgres",
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(ok.is_ok(), "matching DNS SNI must pass TLS probe: {ok:?}");
+
+        let err = probe_postgres_target(
+            "wrong.probe.test",
+            ip,
+            port,
+            "postgres",
+            "",
+            "postgres",
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect_err("wrong DNS SNI must fail TLS probe");
+        assert!(
+            err.to_lowercase().contains("tls")
+                || err.to_lowercase().contains("cert")
+                || err.to_lowercase().contains("invalid")
+                || err.to_lowercase().contains("name"),
+            "unexpected error for wrong SNI: {err}"
+        );
+        let _ = std::fs::remove_file(&ca_path);
+        server.abort();
+    }
+
+    async fn spawn_partial_failure_mock_pg(
+        fail_payload: &'static str,
+        drop_connection: bool,
+    ) -> (u16, Arc<parking_lot::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen.clone();
+
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen_conn = seen_clone.clone();
+                let mut buf = [0u8; 4];
+                if stream.read_exact(&mut buf).await.is_err() {
+                    continue;
+                }
+                let len = u32::from_be_bytes(buf) as usize;
+                let mut startup = vec![0u8; len.saturating_sub(4)];
+                if stream.read_exact(&mut startup).await.is_err() {
+                    continue;
+                }
+                let mut ready = Vec::new();
+                // AuthenticationOk
+                ready.push(b'R');
+                ready.extend_from_slice(&8u32.to_be_bytes());
+                ready.extend_from_slice(&0u32.to_be_bytes());
+                // ReadyForQuery ('I')
+                ready.push(b'Z');
+                ready.extend_from_slice(&5u32.to_be_bytes());
+                ready.push(b'I');
+                if stream.write_all(&ready).await.is_err() {
+                    continue;
+                }
+
+                let mut last_payload = String::new();
+                loop {
+                    let mut tag = [0u8; 1];
+                    if stream.read_exact(&mut tag).await.is_err() {
+                        break;
+                    }
+                    let mut len_buf = [0u8; 4];
+                    if stream.read_exact(&mut len_buf).await.is_err() {
+                        break;
+                    }
+                    let msg_len = u32::from_be_bytes(len_buf) as usize;
+                    let mut body = vec![0u8; msg_len.saturating_sub(4)];
+                    if stream.read_exact(&mut body).await.is_err() {
+                        break;
+                    }
+                    match tag[0] {
+                        b'P' => {
+                            let _ = stream.write_all(&[b'1', 0, 0, 0, 4]).await;
+                        }
+                        b'D' => {
+                            // ParameterDescription with 3 TEXT OIDs (25)
+                            let mut pd = vec![b't'];
+                            pd.extend_from_slice(&18u32.to_be_bytes());
+                            pd.extend_from_slice(&3u16.to_be_bytes());
+                            for _ in 0..3 {
+                                pd.extend_from_slice(&25u32.to_be_bytes());
+                            }
+                            let _ = stream.write_all(&pd).await;
+                            // NoData
+                            let _ = stream.write_all(&[b'n', 0, 0, 0, 4]).await;
+                        }
+                        b'B' => {
+                            // Skip portal + stmt cstrings, then format codes, then params
+                            let mut pos = 0;
+                            while pos < body.len() && body[pos] != 0 {
+                                pos += 1;
+                            }
+                            pos += 1;
+                            while pos < body.len() && body[pos] != 0 {
+                                pos += 1;
+                            }
+                            pos += 1;
+                            if pos + 2 <= body.len() {
+                                let nf = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+                                pos += 2 + nf * 2;
+                            }
+                            if pos + 2 <= body.len() {
+                                let np = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+                                pos += 2;
+                                for p_idx in 0..np {
+                                    if pos + 4 > body.len() {
+                                        break;
+                                    }
+                                    let plen = i32::from_be_bytes([
+                                        body[pos],
+                                        body[pos + 1],
+                                        body[pos + 2],
+                                        body[pos + 3],
+                                    ]);
+                                    pos += 4;
+                                    if plen >= 0 {
+                                        let end = (pos + plen as usize).min(body.len());
+                                        if p_idx == 2 {
+                                            last_payload = String::from_utf8_lossy(&body[pos..end])
+                                                .into_owned();
+                                        }
+                                        pos = end;
+                                    }
+                                }
+                            }
+                            let _ = stream.write_all(&[b'2', 0, 0, 0, 4]).await;
+                        }
+                        b'E' => {
+                            if last_payload == fail_payload {
+                                if drop_connection {
+                                    drop(stream);
+                                    break;
+                                } else {
+                                    let mut er = Vec::new();
+                                    er.extend_from_slice(b"SERROR\0C23502\0Mnull value\0\0");
+                                    let mut frame = vec![b'E'];
+                                    frame.extend_from_slice(&((er.len() + 4) as u32).to_be_bytes());
+                                    frame.extend_from_slice(&er);
+                                    let _ = stream.write_all(&frame).await;
+                                }
+                            } else {
+                                seen_conn.lock().push(last_payload.clone());
+                                let tag_bytes = b"INSERT 0 1\0";
+                                let mut frame = vec![b'C'];
+                                frame.extend_from_slice(
+                                    &((tag_bytes.len() + 4) as u32).to_be_bytes(),
+                                );
+                                frame.extend_from_slice(tag_bytes);
+                                let _ = stream.write_all(&frame).await;
+                            }
+                        }
+                        b'S' => {
+                            let _ = stream.write_all(&[b'Z', 0, 0, 0, 5, b'I']).await;
+                        }
+                        b'X' => break,
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        (port, seen)
+    }
+
+    #[tokio::test]
+    async fn driver_pg_partial_batch_disconnect_does_not_replay_committed_prefix() {
+        let (port, seen) = spawn_partial_failure_mock_pg("row-10", true).await;
+        let url = format!("postgresql://u:p@127.0.0.1:{port}/db");
+        let transport = DriverPgTransport::new(&url, 1).expect("transport");
+        let rows: Vec<Vec<Vec<u8>>> = (0..16)
+            .map(|i| {
+                vec![
+                    b"sensors/pg".to_vec(),
+                    b"1".to_vec(),
+                    format!("row-{i}").into_bytes(),
+                ]
+            })
+            .collect();
+        let batch = PgBatch {
+            sql: "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)".to_string(),
+            rows,
+            row_params: None,
+        };
+        let err = transport
+            .execute_batch(&batch)
+            .await
+            .expect_err("row 11 disconnect must fail");
+        assert_eq!(err.partial_processed(), 10);
+        assert!(matches!(err, ConnectorError::PartialBatch { .. }));
+        let expected: Vec<String> = (0..10).map(|i| format!("row-{i}")).collect();
+        assert_eq!(*seen.lock(), expected);
+    }
+
+    #[tokio::test]
+    async fn driver_pg_partial_batch_data_error_does_not_replay_committed_prefix() {
+        let (port, seen) = spawn_partial_failure_mock_pg("row-10", false).await;
+        let url = format!("postgresql://u:p@127.0.0.1:{port}/db");
+        let transport = Arc::new(DriverPgTransport::new(&url, 1).expect("transport"));
+        let config = PostgreSqlSinkConfig {
+            connection_url: url,
+            sql_template: "INSERT INTO t (topic, qos, payload) VALUES ($1, $2, $3)".to_string(),
+            pool_size: 1,
+            batch_size: 16,
+            batch_timeout_ms: 60_000,
+        };
+        let sink = PostgreSqlSink::new(config, transport)
+            .expect("sink")
+            .with_external_outage_buffer(true);
+        let topic = Topic::new("sensors/pg").unwrap();
+        let items: Vec<crate::SinkBatchItem> = (0..16)
+            .map(|i| crate::SinkBatchItem {
+                topic: topic.clone(),
+                payload: Bytes::from(format!("row-{i}")),
+                qos: QoS::AtLeastOnce,
+                raw_payload: None,
+            })
+            .collect();
+        let err = sink
+            .send_batch(&items)
+            .await
+            .expect_err("bad row 11 must be surfaced via BatchPartialOutcome");
+        match err {
+            ConnectorError::BatchPartialOutcome {
+                succeeded,
+                failed,
+                retryable,
+                ..
+            } => {
+                assert_eq!(succeeded.len(), 15);
+                assert_eq!(failed, vec![10]);
+                assert!(retryable.is_empty());
+            }
+            other => panic!("expected BatchPartialOutcome, got: {other:?}"),
+        }
+        assert_eq!(sink.rejected_rows(), 1);
+        let expected: Vec<String> = (0..16)
+            .filter(|&i| i != 10)
+            .map(|i| format!("row-{i}"))
+            .collect();
+        assert_eq!(*seen.lock(), expected);
     }
 }

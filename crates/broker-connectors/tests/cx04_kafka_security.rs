@@ -22,6 +22,7 @@ fn base_config() -> KafkaSinkConfig {
         topic_template: "events".to_string(),
         partition_key_field: Some("device_id".to_string()),
         key_template: None,
+        value_template: None,
         partitions: None,
         client_id: "cx04-test".to_string(),
         acks: "all".to_string(),
@@ -190,4 +191,26 @@ fn rdkafka_client_config_emits_all_compression_variants() {
         let client = rdkafka_client_config(&cfg);
         assert_eq!(client.get("compression.type"), Some(expected));
     }
+}
+
+#[tokio::test]
+async fn kafka_value_template_sends_rendered_payload() {
+    let mut cfg = base_config();
+    cfg.value_template = Some(r#"{"device":"${clientid}","temp":${temp}}"#.to_string());
+    cfg.batch_max_records = 1;
+    let transport = Arc::new(MemoryKafkaTransport::new());
+    let sink = KafkaSink::new(cfg, transport.clone()).expect("valid sink");
+    let topic = Topic::new("sensors/t1").expect("valid topic");
+    let payload = Bytes::from_static(br#"{"clientid":"dev-1","temp":20.5}"#);
+    sink.send(&topic, &payload, QoS::AtLeastOnce)
+        .await
+        .expect("send succeeds");
+    sink.flush().await.expect("flush succeeds");
+
+    let records: Vec<KafkaRecord> = transport.records_flat();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].value.as_ref(),
+        br#"{"device":"dev-1","temp":20.5}"#
+    );
 }

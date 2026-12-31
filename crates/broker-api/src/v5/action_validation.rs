@@ -383,6 +383,75 @@ pub(crate) async fn maybe_probe_influxdb_response(
     }
 }
 
+/// Run a bounded authenticated `SELECT 1` HTTP probe for ClickHouse connectors.
+pub(crate) async fn maybe_probe_clickhouse_response(
+    kind: &str,
+    body: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
+    timeout: Duration,
+) -> Option<Response> {
+    if crate::v5::action_sinks::canonical_action_kind(kind) != "clickhouse" {
+        return None;
+    }
+    let field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            body.get(*k)
+                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let Some(raw_url) = field(&["url", "endpoint", "server"]) else {
+        return Some(influxdb_probe_failed(
+            "missing required field: url for connector type clickhouse",
+        ));
+    };
+    let base = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+        raw_url
+    } else {
+        format!("http://{raw_url}")
+    };
+    let probe_url = format!("{}/", base.trim_end_matches('/'));
+    if let Err(reason) = broker_connectors::http_ssrf::validate_http_url(&probe_url, ssrf) {
+        return Some(influxdb_probe_failed(format!(
+            "clickhouse probe refused: {reason}"
+        )));
+    }
+    let username = field(&["username", "user"]).unwrap_or_else(|| "default".to_string());
+    let password = field(&["password"])
+        .map(|raw| broker_connectors::resolve_field_secret(&raw))
+        .unwrap_or_default();
+    let database = field(&["database"]);
+    let client = match broker_connectors::http_ssrf::client_builder(ssrf, Some(timeout), 0).build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return Some(influxdb_probe_failed(format!(
+                "clickhouse probe client error: {err}"
+            )))
+        }
+    };
+    let mut req = client
+        .get(&probe_url)
+        .query(&[("query", "SELECT 1")])
+        .basic_auth(username, Some(password));
+    if let Some(db) = database {
+        req = req.query(&[("database", db)]);
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => Some(StatusCode::NO_CONTENT.into_response()),
+        Ok(resp) => Some(influxdb_probe_failed(format!(
+            "clickhouse probe failed with HTTP {}",
+            resp.status()
+        ))),
+        Err(err) => Some(influxdb_probe_failed(format!(
+            "clickhouse probe request failed: {err}"
+        ))),
+    }
+}
+
 fn influxdb_probe_failed(message: impl ToString) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -430,5 +499,627 @@ pub(crate) async fn probe_connector_reachable_with_ssrf(
                 .is_ok()
         }
         None => !probe_kind_needs_target(kind),
+    }
+}
+
+/// Determine the [`broker_connectors::TlsSourcePolicy`] for a connector request.
+///
+/// Mode A / non-admin tenants (any scoped caller tenant or non-default tenant)
+/// are strictly restricted to inline PEM strings (`<= 64 KiB`).
+pub(crate) fn tls_source_policy_for_tenant(
+    caller_tenant: Option<&str>,
+    tenant: &str,
+) -> broker_connectors::TlsSourcePolicy {
+    let canonical = broker_config::canonical_rule_tenant(tenant);
+    if caller_tenant.is_some() || canonical != "default" {
+        broker_connectors::TlsSourcePolicy::InlinePemOnly
+    } else {
+        broker_connectors::TlsSourcePolicy::AllowInlineOrPath
+    }
+}
+
+/// Validate `ssl.{cacertfile, certfile, keyfile}` (at top-level `ssl` or
+/// `parameters.ssl`) against `policy` BEFORE persistence.
+pub(crate) fn validate_connector_tls_policy(
+    body: &serde_json::Value,
+    policy: broker_connectors::TlsSourcePolicy,
+) -> Result<(), String> {
+    let ssl_blocks = [
+        body.get("ssl"),
+        body.get("parameters").and_then(|p| p.get("ssl")),
+    ];
+    for ssl in ssl_blocks.into_iter().flatten() {
+        let Some(map) = ssl.as_object() else {
+            continue;
+        };
+        for (field, is_private_key) in [
+            ("cacertfile", false),
+            ("certfile", false),
+            ("keyfile", true),
+        ] {
+            let Some(val) = map.get(field).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let Some(text) = val.as_str() else {
+                return Err(format!("field `ssl.{field}` must be a string"));
+            };
+            policy.validate_field(field, text, is_private_key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Mutually exclusive credential groups. If an update supplies any member of a
+/// group with a real (non-empty, non-mask) value—at top level or inside `auth`
+/// / `authentication`—omitted sibling members from the stored document are NOT
+/// re-injected, so switching credential types retires the previous credential.
+const EXCLUSIVE_SECRET_GROUPS: &[&[&str]] = &[
+    &[
+        "account_key",
+        "accountKey",
+        "sas_token",
+        "sas",
+        "token",
+        "bearer_token",
+    ],
+    &["auth_token", "bearer_token", "token", "password"],
+    &["shared_access_key", "key"],
+];
+
+fn is_redacted_secret_ref_marker(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed
+        .strip_prefix("<redacted:")
+        .and_then(|r| r.strip_suffix('>'))
+        .is_some_and(|inner| broker_config::secrets::SecretRef::parse(inner).is_some())
+}
+
+fn is_echoed_mask_or_ref(incoming: &serde_json::Value, stored: &serde_json::Value) -> bool {
+    let Some(sent) = incoming.as_str() else {
+        return false;
+    };
+    if sent == broker_config::secrets::SECRET_MASK {
+        return true;
+    }
+    stored.as_str().is_some_and(|old| {
+        let old = old.trim();
+        broker_config::secrets::is_secret_ref(old)
+            && sent == broker_config::secrets::redact_value(old)
+    })
+}
+
+fn has_real_secret_value(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            !trimmed.is_empty()
+                && trimmed != broker_config::secrets::SECRET_MASK
+                && !is_redacted_secret_ref_marker(trimmed)
+        }
+        _ => false,
+    }
+}
+
+fn incoming_provides_group_member(
+    doc: &serde_json::Value,
+    key: &str,
+    current_container: Option<&str>,
+) -> bool {
+    let Some(obj) = doc.as_object() else {
+        return false;
+    };
+    let containers = [
+        (None, Some(obj)),
+        (Some("auth"), obj.get("auth").and_then(|v| v.as_object())),
+        (
+            Some("authentication"),
+            obj.get("authentication").and_then(|v| v.as_object()),
+        ),
+    ];
+    for group in EXCLUSIVE_SECRET_GROUPS {
+        if !group.contains(&key) {
+            continue;
+        }
+        for (container_name, container_opt) in containers {
+            let Some(container) = container_opt else {
+                continue;
+            };
+            let same_container = container_name == current_container;
+            for &member in *group {
+                if same_container && member == key {
+                    continue;
+                }
+                if container.get(member).is_some_and(has_real_secret_value) {
+                    return true;
+                }
+            }
+            // Supplying a non-empty username alongside basic auth retires bearer/token secrets.
+            if (key == "auth_token" || key == "bearer_token" || key == "token")
+                && container.get("username").is_some_and(has_real_secret_value)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Preserve stored secret fields (top-level and nested, matching
+/// [`broker_config::secrets::SECRET_FIELD_NAMES`]) on `PUT` when the incoming
+/// update omits the field or sends the masked sentinel (`******`). Explicit
+/// `null` is left unchanged so a caller can clear a stored secret, and explicit
+/// `""` stays empty so required-secret validators can reject empty values.
+pub(crate) fn preserve_omitted_secrets(body: &mut serde_json::Value, stored: &serde_json::Value) {
+    let body_snapshot = body.clone();
+    preserve_omitted_secrets_inner(body, stored, &body_snapshot, None);
+}
+
+fn preserve_omitted_secrets_inner(
+    body: &mut serde_json::Value,
+    stored: &serde_json::Value,
+    root_incoming: &serde_json::Value,
+    current_container: Option<&str>,
+) {
+    match (body, stored) {
+        (serde_json::Value::Object(dst), serde_json::Value::Object(src)) => {
+            let src_has_username = src
+                .get("username")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            let dst_has_username = dst
+                .get("username")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            for (key, stored_val) in src {
+                let child_container = match (current_container, key.as_str()) {
+                    (None, "auth") => Some("auth"),
+                    (None, "authentication") => Some("authentication"),
+                    _ => current_container,
+                };
+                if broker_config::secrets::is_secret_key(key) {
+                    if key == "password" && src_has_username && !dst_has_username {
+                        if dst
+                            .get(key)
+                            .is_some_and(|v| is_echoed_mask_or_ref(v, stored_val))
+                        {
+                            dst.remove(key);
+                        }
+                        continue;
+                    }
+                    if incoming_provides_group_member(root_incoming, key, current_container) {
+                        // Drop a masked or redacted-ref echo of the retired credential
+                        // so a subsequent `restore_masked_secrets` cannot put OLD back.
+                        if dst
+                            .get(key)
+                            .is_some_and(|v| is_echoed_mask_or_ref(v, stored_val))
+                        {
+                            dst.remove(key);
+                        }
+                        continue;
+                    }
+                    match stored_val {
+                        serde_json::Value::String(s) if !s.trim().is_empty() => {
+                            let preserve = match dst.get(key) {
+                                None => true,
+                                Some(incoming) if is_echoed_mask_or_ref(incoming, stored_val) => {
+                                    true
+                                }
+                                Some(serde_json::Value::Null) => false,
+                                _ => false,
+                            };
+                            if preserve {
+                                dst.insert(key.clone(), stored_val.clone());
+                            }
+                        }
+                        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                            if let Some(dst_val) = dst.get_mut(key) {
+                                preserve_omitted_secrets_inner(
+                                    dst_val,
+                                    stored_val,
+                                    root_incoming,
+                                    child_container,
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let Some(dst_val) = dst.get_mut(key) {
+                    preserve_omitted_secrets_inner(
+                        dst_val,
+                        stored_val,
+                        root_incoming,
+                        child_container,
+                    );
+                }
+            }
+        }
+        (serde_json::Value::Array(dst), serde_json::Value::Array(src)) => {
+            for (dst_item, src_item) in dst.iter_mut().zip(src.iter()) {
+                preserve_omitted_secrets_inner(
+                    dst_item,
+                    src_item,
+                    root_incoming,
+                    current_container,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod cn0_02_action_validation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tls_source_policy_enforces_inline_pem_and_64kib_cap_for_tenants() {
+        let tenant_policy = tls_source_policy_for_tenant(Some("tenant-a"), "tenant-a");
+        assert_eq!(
+            tenant_policy,
+            broker_connectors::TlsSourcePolicy::InlinePemOnly
+        );
+        let admin_policy = tls_source_policy_for_tenant(None, "default");
+        assert_eq!(
+            admin_policy,
+            broker_connectors::TlsSourcePolicy::AllowInlineOrPath
+        );
+
+        let local_path_doc = json!({
+            "ssl": {
+                "enable": true,
+                "cacertfile": "/etc/ssl/certs/ca.pem"
+            }
+        });
+        let err = validate_connector_tls_policy(&local_path_doc, tenant_policy)
+            .expect_err("local path must be rejected for tenant");
+        assert!(err.contains("inline PEM required for tenant TLS fields"));
+        validate_connector_tls_policy(&local_path_doc, admin_policy)
+            .expect("admin allows local path");
+
+        let valid_pem_doc = json!({
+            "ssl": {
+                "enable": true,
+                "cacertfile": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+                "certfile": "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----",
+                "keyfile": "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----"
+            }
+        });
+        validate_connector_tls_policy(&valid_pem_doc, tenant_policy)
+            .expect("valid inline PEM accepted for tenant");
+
+        let huge = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----",
+            "A".repeat(broker_connectors::MAX_INLINE_PEM_BYTES + 1)
+        );
+        let oversized_doc = json!({ "ssl": { "cacertfile": huge } });
+        assert!(validate_connector_tls_policy(&oversized_doc, tenant_policy).is_err());
+        assert!(validate_connector_tls_policy(&oversized_doc, admin_policy).is_err());
+    }
+
+    #[test]
+    fn preserve_omitted_ssl_keyfile_and_mask_redaction() {
+        let stored = json!({
+            "ssl": {
+                "enable": true,
+                "keyfile": "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"
+            }
+        });
+        let masked = broker_config::secrets::masked_secrets(&stored);
+        assert_eq!(
+            masked["ssl"]["keyfile"],
+            broker_config::secrets::SECRET_MASK
+        );
+
+        let mut omitted_put = json!({
+            "ssl": { "enable": true }
+        });
+        preserve_omitted_secrets(&mut omitted_put, &stored);
+        assert_eq!(omitted_put["ssl"]["keyfile"], stored["ssl"]["keyfile"]);
+
+        let mut masked_put = json!({
+            "ssl": { "enable": true, "keyfile": broker_config::secrets::SECRET_MASK }
+        });
+        broker_config::secrets::restore_masked_secrets(&mut masked_put, &stored);
+        assert_eq!(masked_put["ssl"]["keyfile"], stored["ssl"]["keyfile"]);
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_handles_top_level_nested_and_null_clear() {
+        let pgsql_stored = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": "pg-secret-value",
+            "ssl": {
+                "enable": true,
+                "keyfile": "-----BEGIN PRIVATE KEY-----
+KEY
+-----END PRIVATE KEY-----"
+            }
+        });
+
+        let mut omitted = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "ssl": { "enable": true }
+        });
+        preserve_omitted_secrets(&mut omitted, &pgsql_stored);
+        assert_eq!(omitted["password"], "pg-secret-value");
+        assert_eq!(omitted["ssl"]["keyfile"], pgsql_stored["ssl"]["keyfile"]);
+
+        let mut empty_str = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": ""
+        });
+        preserve_omitted_secrets(&mut empty_str, &pgsql_stored);
+        assert_eq!(empty_str["password"], "");
+
+        let mut masked = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": broker_config::secrets::SECRET_MASK
+        });
+        preserve_omitted_secrets(&mut masked, &pgsql_stored);
+        assert_eq!(masked["password"], "pg-secret-value");
+
+        let mut cleared = json!({
+            "type": "pgsql",
+            "server": "127.0.0.1:5432",
+            "username": "postgres",
+            "password": null
+        });
+        preserve_omitted_secrets(&mut cleared, &pgsql_stored);
+        assert!(
+            cleared["password"].is_null(),
+            "explicit null must clear secret"
+        );
+
+        let nested_stored = json!({
+            "type": "kafka_producer",
+            "authentication": {
+                "mechanism": "scram-sha-256",
+                "username": "alice",
+                "password": "nested-secret-value"
+            }
+        });
+        let mut nested_omitted = json!({
+            "type": "kafka_producer",
+            "authentication": {
+                "mechanism": "scram-sha-256",
+                "username": "alice"
+            }
+        });
+        preserve_omitted_secrets(&mut nested_omitted, &nested_stored);
+        assert_eq!(
+            nested_omitted["authentication"]["password"],
+            "nested-secret-value"
+        );
+
+        let mut nested_cleared = json!({
+            "type": "kafka_producer",
+            "authentication": {
+                "mechanism": "scram-sha-256",
+                "username": "alice",
+                "password": null
+            }
+        });
+        preserve_omitted_secrets(&mut nested_cleared, &nested_stored);
+        assert!(
+            nested_cleared["authentication"]["password"].is_null(),
+            "explicit null must clear nested secret"
+        );
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_does_not_reinject_cleared_auth_mode_fields() {
+        let bearer_stored = json!({
+            "type": "datalayers",
+            "endpoint": "http://127.0.0.1:8360",
+            "auth_token": "bearer-secret"
+        });
+        let mut switched_to_basic = json!({
+            "type": "datalayers",
+            "endpoint": "http://127.0.0.1:8360",
+            "username": "audit_user",
+            "password": "basic-password"
+        });
+        preserve_omitted_secrets(&mut switched_to_basic, &bearer_stored);
+        assert!(
+            switched_to_basic.get("auth_token").is_none(),
+            "switching to username+password must not re-inject auth_token"
+        );
+
+        let basic_stored = json!({
+            "type": "greptimedb",
+            "endpoint": "http://127.0.0.1:4000",
+            "username": "audit_user",
+            "password": "basic-password"
+        });
+        let mut removed_basic = json!({
+            "type": "greptimedb",
+            "endpoint": "http://127.0.0.1:4000"
+        });
+        preserve_omitted_secrets(&mut removed_basic, &basic_stored);
+        assert!(
+            removed_basic.get("password").is_none(),
+            "removing username must not re-inject password"
+        );
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_retires_previous_azure_blob_credential_type() {
+        let key_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": "old-shared-key",
+            "container": "data"
+        });
+        let mut switched_to_sas = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "sas_token": "sv=2024-01-01&sig=new",
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut switched_to_sas, &key_stored);
+        assert!(
+            switched_to_sas.get("account_key").is_none(),
+            "switching from account_key to sas_token must not re-inject account_key"
+        );
+
+        let sas_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "sas_token": "sv=2024-01-01&sig=old",
+            "container": "data"
+        });
+        let mut switched_to_token = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "token": "new-bearer-token",
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut switched_to_token, &sas_stored);
+        assert!(
+            switched_to_token.get("sas_token").is_none(),
+            "switching from sas_token to token must not re-inject sas_token"
+        );
+
+        let mut switched_to_nested_auth = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "auth": { "sas_token": "sv=2024-01-01&sig=nested" },
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut switched_to_nested_auth, &key_stored);
+        assert!(
+            switched_to_nested_auth.get("account_key").is_none(),
+            "switching from top-level account_key to nested auth.sas_token must not re-inject account_key"
+        );
+
+        let mut moved_same_key_to_auth = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "auth": { "account_key": "new-shared-key" },
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut moved_same_key_to_auth, &key_stored);
+        assert!(
+            moved_same_key_to_auth.get("account_key").is_none(),
+            "moving account_key into auth.account_key must not re-inject old top-level account_key"
+        );
+        assert_eq!(
+            moved_same_key_to_auth["auth"]["account_key"],
+            "new-shared-key"
+        );
+
+        let eventhub_stored = json!({
+            "type": "azure_eventhubs",
+            "namespace": "ns-1",
+            "shared_access_key": "old-eh-key"
+        });
+        let mut eventhub_switched = json!({
+            "type": "azure_eventhubs",
+            "namespace": "ns-1",
+            "key": "new-eh-key"
+        });
+        preserve_omitted_secrets(&mut eventhub_switched, &eventhub_stored);
+        assert!(
+            eventhub_switched.get("shared_access_key").is_none(),
+            "switching from shared_access_key to key must not re-inject old shared_access_key"
+        );
+        assert_eq!(eventhub_switched["key"], "new-eh-key");
+
+        let mut masked_old_with_new_sas = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": broker_config::secrets::SECRET_MASK,
+            "sas_token": "sv=2024-01-01&sig=new-sas",
+            "container": "data"
+        });
+        preserve_omitted_secrets(&mut masked_old_with_new_sas, &key_stored);
+        broker_config::secrets::restore_masked_secrets(&mut masked_old_with_new_sas, &key_stored);
+        assert!(
+            masked_old_with_new_sas.get("account_key").is_none(),
+            "masked echo of old account_key alongside new sas_token must be retired"
+        );
+        assert_eq!(
+            masked_old_with_new_sas["sas_token"],
+            "sv=2024-01-01&sig=new-sas"
+        );
+    }
+
+    #[test]
+    fn preserve_omitted_secrets_retires_and_retains_redacted_secret_references() {
+        let env_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": "env:OLD_BLOB_KEY",
+            "container": "data"
+        });
+        let mut env_switch_to_sas = broker_config::secrets::masked_secrets(&env_stored);
+        assert_eq!(
+            env_switch_to_sas["account_key"],
+            "<redacted:env:OLD_BLOB_KEY>"
+        );
+        env_switch_to_sas["sas_token"] = json!("sv=2024-01-01&sig=new-sas");
+        preserve_omitted_secrets(&mut env_switch_to_sas, &env_stored);
+        broker_config::secrets::restore_masked_secrets(&mut env_switch_to_sas, &env_stored);
+        assert!(
+            env_switch_to_sas.get("account_key").is_none(),
+            "echoed env redacted ref alongside new sas_token must be retired"
+        );
+        assert_eq!(env_switch_to_sas["sas_token"], "sv=2024-01-01&sig=new-sas");
+
+        let file_stored = json!({
+            "type": "azure_blob",
+            "account_name": "acct",
+            "account_key": "file:/run/secrets/old_blob_key",
+            "container": "data"
+        });
+        let mut file_switch_to_token = broker_config::secrets::masked_secrets(&file_stored);
+        assert_eq!(
+            file_switch_to_token["account_key"],
+            "<redacted:file:/run/secrets/old_blob_key>"
+        );
+        file_switch_to_token["token"] = json!("new-bearer-token");
+        preserve_omitted_secrets(&mut file_switch_to_token, &file_stored);
+        broker_config::secrets::restore_masked_secrets(&mut file_switch_to_token, &file_stored);
+        assert!(
+            file_switch_to_token.get("account_key").is_none(),
+            "echoed file redacted ref alongside new token must be retired"
+        );
+        assert_eq!(file_switch_to_token["token"], "new-bearer-token");
+
+        let mut env_switch_to_env_sas = broker_config::secrets::masked_secrets(&env_stored);
+        env_switch_to_env_sas["sas_token"] = json!("env:NEW_SAS_TOKEN");
+        preserve_omitted_secrets(&mut env_switch_to_env_sas, &env_stored);
+        broker_config::secrets::restore_masked_secrets(&mut env_switch_to_env_sas, &env_stored);
+        assert!(
+            env_switch_to_env_sas.get("account_key").is_none(),
+            "echoed env redacted ref alongside new env: sas_token must be retired"
+        );
+        assert_eq!(env_switch_to_env_sas["sas_token"], "env:NEW_SAS_TOKEN");
+
+        let mut env_ordinary_edit = broker_config::secrets::masked_secrets(&env_stored);
+        env_ordinary_edit["container"] = json!("data-2");
+        preserve_omitted_secrets(&mut env_ordinary_edit, &env_stored);
+        broker_config::secrets::restore_masked_secrets(&mut env_ordinary_edit, &env_stored);
+        assert_eq!(env_ordinary_edit["account_key"], "env:OLD_BLOB_KEY");
+        assert_eq!(env_ordinary_edit["container"], "data-2");
+
+        let mut file_ordinary_edit = broker_config::secrets::masked_secrets(&file_stored);
+        file_ordinary_edit["container"] = json!("data-2");
+        preserve_omitted_secrets(&mut file_ordinary_edit, &file_stored);
+        broker_config::secrets::restore_masked_secrets(&mut file_ordinary_edit, &file_stored);
+        assert_eq!(
+            file_ordinary_edit["account_key"],
+            "file:/run/secrets/old_blob_key"
+        );
+        assert_eq!(file_ordinary_edit["container"], "data-2");
     }
 }

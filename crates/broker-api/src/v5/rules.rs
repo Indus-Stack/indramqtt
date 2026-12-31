@@ -1172,6 +1172,10 @@ pub struct ConnectorStore {
     /// document so connector-specific `tenant` fields (such as Pulsar)
     /// are never overwritten.
     pub(crate) tenants: RwLock<HashMap<String, String>>,
+    /// Runtime-only (non-persisted) monotonic generation token per connector id
+    /// used to fence in-flight probes against updates, deletes, recreates, and
+    /// tenant purges.
+    generations: RwLock<HashMap<String, u64>>,
     /// Kernel config registry receiving every mutation (`None` in unit
     /// tests and standalone state, which stay memory-only).
     registry: RwLock<Option<Arc<broker_config::ConfigRegistry>>>,
@@ -1214,11 +1218,111 @@ impl ConnectorStore {
         Self {
             inner: RwLock::new(Vec::new()),
             tenants: RwLock::new(HashMap::new()),
+            generations: RwLock::new(HashMap::new()),
             registry: RwLock::new(None),
             save_lock: Mutex::new(()),
             ssrf_reader: RwLock::new(None),
             disk_log_claims: Arc::new(super::disk_log_paths::DiskLogPathClaims::new()),
         }
+    }
+
+    /// Return the current runtime generation token for `id`, if present.
+    pub fn generation_of(&self, id: &str) -> Option<u64> {
+        self.generations
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(id)
+            .copied()
+    }
+
+    /// Return a clone of `id`'s document ONLY when `(tenant, id, expected_gen)`
+    /// still matches the current live entry. Prevents post-probe response reads
+    /// from returning another tenant's document when an ID is recycled.
+    pub fn get_if_generation(
+        &self,
+        id: &str,
+        expected_tenant: &str,
+        expected_gen: u64,
+    ) -> Option<serde_json::Value> {
+        let canonical = broker_config::canonical_rule_tenant(expected_tenant);
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let doc = inner.iter().find(|c| connector_doc_matches(c, id))?;
+        let stored_id = super::connectors::connector_id_of(doc);
+        let gen_ok = self
+            .generations
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(stored_id)
+            .copied()
+            == Some(expected_gen);
+        if !gen_ok {
+            return None;
+        }
+        if broker_config::canonical_rule_tenant(&self.tenant_of(stored_id)) != canonical {
+            return None;
+        }
+        Some(doc.clone())
+    }
+
+    /// Count stored connectors belonging to `tenant`.
+    pub fn count_for_tenant(&self, tenant: &str) -> usize {
+        let canonical = broker_config::canonical_rule_tenant(tenant);
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        inner
+            .iter()
+            .filter(|doc| {
+                let id = super::connectors::connector_id_of(doc);
+                !id.is_empty()
+                    && broker_config::canonical_rule_tenant(&self.tenant_of(id)) == canonical
+            })
+            .count()
+    }
+
+    /// Update stored `status` / `node_status` for `id` ONLY when `(tenant, id, expected_gen)`
+    /// still matches the current live entry. Discards stale probe results after
+    /// update, delete, recreate, or tenant purge.
+    pub fn update_status_if_generation(
+        &self,
+        id: &str,
+        expected_tenant: &str,
+        expected_gen: u64,
+        status: &str,
+    ) -> bool {
+        let canonical = broker_config::canonical_rule_tenant(expected_tenant);
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let gen_ok = self
+            .generations
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(id)
+            .copied()
+            == Some(expected_gen);
+        if !gen_ok {
+            return false;
+        }
+        if broker_config::canonical_rule_tenant(&self.tenant_of(id)) != canonical {
+            return false;
+        }
+        let Some(pos) = inner.iter().position(|c| connector_doc_matches(c, id)) else {
+            return false;
+        };
+        if let Some(obj) = inner[pos].as_object_mut() {
+            obj.insert(
+                "status".to_string(),
+                serde_json::Value::String(status.to_string()),
+            );
+            obj.insert("node_status".to_string(), connector_node_status(status));
+        }
+        true
     }
 
     pub fn disk_log_claims(&self) -> Arc<super::disk_log_paths::DiskLogPathClaims> {
@@ -1251,6 +1355,10 @@ impl ConnectorStore {
         self.set_ssrf_reader(engine.ssrf_reader());
         let snapshot = registry.snapshot();
         self.inner
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
+        self.generations
             .write()
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
@@ -1300,26 +1408,18 @@ impl ConnectorStore {
                     // while enabled available connectors are still
                     // registered as live sinks for reconnect.
                     let has_target = extract_target_host_port(&params).is_some();
-                    let lazy_http = matches!(
-                        canonical_connector_kind(conn_type.as_str()),
-                        "webhook" | "influxdb"
-                    );
-                    let reachable = if unavailable {
-                        false
-                    } else if lazy_http {
-                        true
-                    } else {
-                        !has_target
-                            || crate::v5::action_validation::probe_connector_reachable_with_ssrf(
-                                &params,
-                                &snapshot.rule_engine.ssrf,
-                            )
-                            .await
-                    };
-                    let status = if unavailable {
+                    let missing_pgsql_server =
+                        crate::v5::action_sinks::canonical_action_kind(&conn_type) == "pgsql"
+                            && !params
+                                .get("server")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| !s.trim().is_empty());
+                    let status = if unavailable || has_target || missing_pgsql_server {
+                        // Network targets start unprobed/disconnected and are probed
+                        // concurrently in the background after listeners bind.
                         "disconnected"
                     } else {
-                        connector_status(reachable)
+                        "connected"
                     };
                     if let Some(obj) = params.as_object_mut() {
                         obj.insert(
@@ -1349,12 +1449,6 @@ impl ConnectorStore {
                                 kind = %conn_type,
                                 "{register_error}"
                             );
-                        } else if lazy_http {
-                            // The registration stayed lazy, but the
-                            // health probe now runs before service.
-                            if let Some(sink) = engine.connectors().get(&id) {
-                                let _ = sink.probe().await;
-                            }
                         }
                     }
                 }
@@ -1442,6 +1536,10 @@ impl ConnectorStore {
             return Err(ConnectorInsertError::Full);
         }
         self.set_tenant(id, tenant);
+        self.generations
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(id.to_string(), crate::next_sink_generation());
         inner.push(doc);
         Ok(())
     }
@@ -1459,6 +1557,12 @@ impl ConnectorStore {
         let Some(pos) = inner.iter().position(|c| connector_doc_matches(c, id)) else {
             return false;
         };
+        let bare_id = super::connectors::connector_id_of(&doc);
+        let key_id = if bare_id.is_empty() { id } else { bare_id };
+        self.generations
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(key_id.to_string(), crate::next_sink_generation());
         inner[pos] = doc;
         true
     }
@@ -1487,6 +1591,16 @@ impl ConnectorStore {
                 true
             }
         });
+        {
+            let mut gens = self
+                .generations
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner());
+            gens.remove(id);
+            for cid in &removed_ids {
+                gens.remove(cid);
+            }
+        }
         super::connectors::remove_tenants(self, &removed_ids, id);
         inner.len() != before
     }
@@ -1522,6 +1636,12 @@ impl ConnectorStore {
             .inner
             .write()
             .unwrap_or_else(|poison| poison.into_inner());
+        if !id.is_empty() {
+            self.generations
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(id.clone(), crate::next_sink_generation());
+        }
         if let Some(pos) = inner.iter().position(|c| {
             c.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
                 || c.get("name").and_then(|v| v.as_str()) == Some(id.as_str())
@@ -1529,6 +1649,18 @@ impl ConnectorStore {
             inner[pos] = doc;
         } else {
             inner.push(doc);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn upsert_in_tenant(&self, doc: serde_json::Value, tenant: &str) {
+        let id = super::connectors::connector_id_of(&doc).to_string();
+        self.upsert(doc);
+        if !id.is_empty() {
+            self.tenants
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(id, broker_config::canonical_rule_tenant(tenant).to_string());
         }
     }
 
@@ -1642,13 +1774,18 @@ impl ConnectorStore {
             let mut doc = connector_store_doc(entry);
             let unavailable = broker_config::is_removed_connector_type(&entry.connector_type)
                 || kind_refusal(&entry.connector_type).is_some();
-            let reachable = !unavailable
-                && crate::v5::action_validation::probe_connector_reachable_with_ssrf(&doc, ssrf)
-                    .await;
-            let status = if unavailable {
+            let _ = ssrf;
+            let has_target = extract_target_host_port(&doc).is_some();
+            let missing_pgsql_server =
+                crate::v5::action_sinks::canonical_action_kind(&entry.connector_type) == "pgsql"
+                    && !doc
+                        .get("server")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.trim().is_empty());
+            let status = if unavailable || has_target || missing_pgsql_server {
                 "disconnected"
             } else {
-                connector_status(reachable)
+                "connected"
             };
             if let Some(obj) = doc.as_object_mut() {
                 obj.insert(
@@ -2620,7 +2757,7 @@ const MAX_CONNECTOR_ID_LEN: usize = 256;
 
 /// Bare name of a stored connector document. The console sends the
 /// `{type}:{name}` key in `id`. The store keys rows by the bare name.
-fn connector_bare_name(doc: &serde_json::Value) -> String {
+pub(crate) fn connector_bare_name(doc: &serde_json::Value) -> String {
     let kind = doc.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let raw = doc
         .get("id")
@@ -2656,27 +2793,191 @@ fn connector_doc_matches(doc: &serde_json::Value, requested: &str) -> bool {
 /// [`ConnectorStore::export_conf`]); display values are derived here per
 /// request. Management-plane only: one short store lock plus lock-free
 /// manager lookups, and publish and deliver never call this.
+#[cfg(test)]
 pub(crate) fn connector_live_view(
     body: &serde_json::Value,
     engine: &broker_rules::RuleEngine,
 ) -> serde_json::Value {
+    connector_live_view_from_health(body, engine, None)
+}
+
+pub(crate) fn connector_live_view_with_actions(
+    body: &serde_json::Value,
+    engine: &broker_rules::RuleEngine,
+    connectors: Option<&ConnectorStore>,
+    actions: Option<&crate::v5::actions::ActionStore>,
+) -> serde_json::Value {
+    if body.get("enable").and_then(|v| v.as_bool()) == Some(false) {
+        return connector_live_view_from_health(body, engine, None);
+    }
+    let inherited = match (connectors, actions) {
+        (Some(conn_store), Some(act_store)) => {
+            let id = body
+                .get("id")
+                .and_then(|v| v.as_str())
+                .or_else(|| body.get("name").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            let conn_tenant = broker_config::canonical_rule_tenant(&conn_store.tenant_of(id));
+            single_connector_action_health(body, &conn_tenant, act_store, engine)
+        }
+        _ => None,
+    };
+    connector_live_view_from_health(body, engine, inherited)
+}
+
+/// One-pass action health lookup for a single connector, strictly scoped to
+/// `conn_tenant`. Never snapshots the connector store.
+pub(crate) fn single_connector_action_health(
+    body: &serde_json::Value,
+    conn_tenant: &str,
+    actions: &crate::v5::actions::ActionStore,
+    engine: &broker_rules::RuleEngine,
+) -> Option<broker_connectors::SinkHealth> {
+    let bare = connector_bare_name(body);
+    if bare.is_empty() {
+        return None;
+    }
+    let conn_type = body.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let typed = if conn_type.is_empty() {
+        None
+    } else {
+        Some(format!("{conn_type}:{bare}"))
+    };
+    let mut saw_healthy = false;
+    let mut first_unhealthy: Option<broker_connectors::SinkHealth> = None;
+    for record in actions.snapshot() {
+        if !record.enable {
+            continue;
+        }
+        if broker_config::canonical_rule_tenant(&record.tenant) != conn_tenant {
+            continue;
+        }
+        let matches =
+            record.connector == bare || typed.as_deref().is_some_and(|t| record.connector == t);
+        if !matches {
+            continue;
+        }
+        let key = broker_config::v5_action_sink_key(&record.id);
+        if let Some(result) = engine.connectors().get(&key).and_then(|s| s.health()) {
+            if result.healthy {
+                saw_healthy = true;
+            } else if first_unhealthy.is_none() {
+                first_unhealthy = Some(result);
+            }
+        }
+    }
+    first_unhealthy.or(if saw_healthy {
+        Some(broker_connectors::SinkHealth {
+            healthy: true,
+            reason: None,
+        })
+    } else {
+        None
+    })
+}
+
+/// Build an O(C + A) map from `(canonical_tenant, bare_connector_id)` to the
+/// aggregated health of that connector's enabled same-tenant actions.
+/// Snapshots the connector list once and the action list once per list request.
+pub(crate) fn build_connector_action_health_map(
+    connectors: &[serde_json::Value],
+    conn_store: &ConnectorStore,
+    actions: &crate::v5::actions::ActionStore,
+    engine: &broker_rules::RuleEngine,
+) -> HashMap<(String, String), broker_connectors::SinkHealth> {
+    let mut ref_to_target: HashMap<(String, String), (String, String)> =
+        HashMap::with_capacity(connectors.len() * 2);
+    for doc in connectors {
+        let id = super::connectors::connector_id_of(doc);
+        let bare = connector_bare_name(doc);
+        if bare.is_empty() {
+            continue;
+        }
+        let tenant = broker_config::canonical_rule_tenant(&conn_store.tenant_of(id)).to_string();
+        let canonical_target = (tenant.clone(), bare.clone());
+        ref_to_target.insert((tenant.clone(), bare.clone()), canonical_target.clone());
+        if let Some(conn_type) = doc.get("type").and_then(|v| v.as_str()) {
+            if !conn_type.is_empty() {
+                ref_to_target.insert(
+                    (tenant.clone(), format!("{conn_type}:{bare}")),
+                    canonical_target.clone(),
+                );
+            }
+        }
+        if !id.is_empty() && id != bare {
+            ref_to_target.insert((tenant, id.to_string()), canonical_target);
+        }
+    }
+    let mut aggregated: HashMap<(String, String), broker_connectors::SinkHealth> = HashMap::new();
+    for record in actions.snapshot() {
+        if !record.enable {
+            continue;
+        }
+        let tenant = broker_config::canonical_rule_tenant(&record.tenant).to_string();
+        let Some(target) = ref_to_target.get(&(tenant, record.connector.clone())) else {
+            continue;
+        };
+        let key = broker_config::v5_action_sink_key(&record.id);
+        let Some(result) = engine.connectors().get(&key).and_then(|s| s.health()) else {
+            continue;
+        };
+        match aggregated.get(target) {
+            Some(existing) if !existing.healthy => {}
+            _ => {
+                if !result.healthy || !aggregated.contains_key(target) {
+                    aggregated.insert(target.clone(), result);
+                }
+            }
+        }
+    }
+    aggregated
+}
+
+pub(crate) fn connector_live_view_from_health(
+    body: &serde_json::Value,
+    engine: &broker_rules::RuleEngine,
+    inherited_health: Option<broker_connectors::SinkHealth>,
+) -> serde_json::Value {
     let mut out = body.clone();
+    // Disabled connectors always report `disconnected` regardless of any live
+    // action health workers still probing the target.
+    if body.get("enable").and_then(|v| v.as_bool()) == Some(false) {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "status".to_string(),
+                serde_json::Value::String("disconnected".to_string()),
+            );
+            obj.insert(
+                "node_status".to_string(),
+                connector_node_status("disconnected"),
+            );
+            obj.insert(
+                "status_reason".to_string(),
+                serde_json::Value::String("connector is disabled".to_string()),
+            );
+        }
+        return out;
+    }
     let id = body
         .get("id")
         .and_then(|v| v.as_str())
         .or_else(|| body.get("name").and_then(|v| v.as_str()))
         .unwrap_or("");
     let registered = engine.connectors().get(id);
-    let health = registered.as_ref().and_then(|sink| sink.health());
+    let health = registered
+        .as_ref()
+        .and_then(|sink| sink.health())
+        .or(inherited_health);
     // A sink that reports its own probe result decides the state. A sink
     // without a probe falls back to registration presence unless the
     // stored boot/write-time status is `"disconnected"`. Never assume
     // a webhook target is reachable because it is registered.
+    let stored_status = body.get("status").and_then(|v| v.as_str());
     let live = match &health {
         Some(result) => result.healthy,
         None => {
-            registered.is_some()
-                && body.get("status").and_then(|v| v.as_str()) != Some("disconnected")
+            stored_status == Some("connected")
+                || (registered.is_some() && stored_status != Some("disconnected"))
         }
     };
     // KC-00/D2: a stored record whose kind is removed or not `ready` is
@@ -2735,6 +3036,22 @@ pub(crate) fn resolve_action_connector(
     Some((connector_bare_name(&doc), doc))
 }
 
+/// Resolve an action's connector reference strictly within `tenant` (`B9`).
+/// Cross-tenant or missing references return `None`.
+pub(crate) fn resolve_action_connector_in_tenant(
+    connectors: &ConnectorStore,
+    reference: &str,
+    tenant: &str,
+) -> Option<(String, serde_json::Value)> {
+    let target_tenant = broker_config::canonical_rule_tenant(tenant);
+    let (bare, doc) = resolve_action_connector(connectors, reference)?;
+    let owner = connectors.tenant_of(&bare);
+    if broker_config::canonical_rule_tenant(&owner) != target_tenant {
+        return None;
+    }
+    Some((bare, doc))
+}
+
 pub(crate) fn redact_connector_doc(value: &serde_json::Value) -> serde_json::Value {
     broker_config::secrets::masked_secrets(value)
 }
@@ -2753,11 +3070,27 @@ pub async fn list_connectors(
     State(state): State<ApiState>,
     Query(_ignored): Query<HashMap<String, String>>,
 ) -> Response {
-    let mut rows: Vec<serde_json::Value> = state
-        .connectors
-        .snapshot()
+    let snapshot = state.connectors.snapshot();
+    let health_map = build_connector_action_health_map(
+        &snapshot,
+        &state.connectors,
+        &state.actions,
+        &state.engine,
+    );
+    let mut rows: Vec<serde_json::Value> = snapshot
         .iter()
-        .map(|body| redact_connector_doc(&connector_live_view(body, &state.engine)))
+        .map(|body| {
+            let id = super::connectors::connector_id_of(body);
+            let bare = connector_bare_name(body);
+            let tenant =
+                broker_config::canonical_rule_tenant(&state.connectors.tenant_of(id)).to_string();
+            let inherited = health_map.get(&(tenant, bare)).cloned();
+            redact_connector_doc(&connector_live_view_from_health(
+                body,
+                &state.engine,
+                inherited,
+            ))
+        })
         .collect();
     rows.sort_by(|a, b| {
         let a_id = a
@@ -2813,7 +3146,12 @@ pub async fn get_connector(
     let stored = state.connectors.get(&id);
     match stored {
         Some(body) => {
-            let live = redact_connector_doc(&connector_live_view(&body, &state.engine));
+            let live = redact_connector_doc(&connector_live_view_with_actions(
+                &body,
+                &state.engine,
+                Some(&state.connectors),
+                Some(&state.actions),
+            ));
             (StatusCode::OK, Json(live)).into_response()
         }
         None => ApiError::NotFound(format!("connector {id:?} not found")).into_response(),
@@ -3086,6 +3424,10 @@ fn live_sink_kind(conn_type: &str) -> &str {
 fn canonical_connector_kind(conn_type: &str) -> &str {
     match conn_type {
         "http" | "rest" => "webhook",
+        "mqtt" => "mqtt_bridge",
+        "opents" => "opentsdb",
+        "azure_blob_storage" => "azure_blob",
+        "aws_timestream" => "timestream",
         "logger" => "console",
         "mongo" | "documentdb" => "mongodb",
         "couch" | "cb" => "couchbase",
@@ -3118,6 +3460,10 @@ fn canonical_connector_kind(conn_type: &str) -> &str {
 fn stored_connector_kind(conn_type: &str) -> &str {
     match conn_type {
         "http" | "rest" => "http",
+        "mqtt" => "mqtt",
+        "opents" => "opents",
+        "azure_blob_storage" => "azure_blob_storage",
+        "aws_timestream" => "aws_timestream",
         "kafka_consumer" => "kafka_consumer",
         "kafka" | "kafka_producer" => "kafka",
         "confluent" | "confluent_producer" | "confluent_kafka" | "confluent_cloud" => "confluent",
@@ -3725,10 +4071,18 @@ pub async fn register_live_sink_with_tenant(
             return Err(refuse_disabled_kind(conn_type, "kafka"));
         }
         "pgsql" => {
-            let server = body
+            let Some(server) = body
                 .get("server")
                 .and_then(|v| v.as_str())
-                .unwrap_or("127.0.0.1:5432");
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                tracing::warn!(
+                    connector = %name,
+                    "legacy pgsql connector is missing required `server` field; staying disconnected"
+                );
+                return Ok(());
+            };
             let database = body
                 .get("database")
                 .and_then(|v| v.as_str())
@@ -7588,7 +7942,7 @@ pub async fn create_connector(
     tenant: String,
     Json(mut body): Json<serde_json::Value>,
 ) -> Response {
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let sink_guard = state.action_sink_locks.lock_tenant(&tenant).await;
     let Some(obj_check) = body.as_object() else {
         return ApiError::BadRequest("request body must be a JSON object".to_string())
             .into_response();
@@ -7646,6 +8000,18 @@ pub async fn create_connector(
         crate::v5::action_validation::reject_timestream_influxdb_fields(&conn_type, &body)
     {
         return ApiError::BadRequest(msg).into_response();
+    }
+    if crate::v5::action_sinks::canonical_action_kind(&conn_type) == "pgsql" {
+        let has_server = body
+            .get("server")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_server {
+            return ApiError::BadRequest(
+                "missing required field: server for connector type pgsql".to_string(),
+            )
+            .into_response();
+        }
     }
     if body
         .get("buffer_capacity")
@@ -7749,37 +8115,6 @@ pub async fn create_connector(
                 })),
             )
                 .into_response();
-        }
-        // `POST /connectors` documents one 400 code, `ALREADY_EXISTS`.
-        // The http, device, object, file and cloud kinds answer with that
-        // code so the refusal body validates. Other kinds keep
-        // `BAD_REQUEST`.
-        if matches!(
-            crate::v5::action_sinks::canonical_action_kind(&conn_type_early),
-            "s3" | "azure_blob"
-                | "dynamodb"
-                | "bigquery"
-                | "disk_log"
-                | "snowflake"
-                | "tablestore"
-                | "databricks"
-                | "http"
-                | "opc_ua"
-                | "sparkplug_b"
-                | "kinesis"
-                | "gcp_pubsub"
-                | "azure_eventhubs"
-                | "gcp_iot"
-                | "kafka"
-                | "confluent"
-                | "rabbitmq"
-                | "redis"
-                | "mqtt_bridge"
-                | "mqtt"
-                | "pulsar"
-                | "rocketmq"
-        ) {
-            return ApiError::AlreadyExists(message).into_response();
         }
         return (
             StatusCode::BAD_REQUEST,
@@ -8004,10 +8339,35 @@ pub async fn create_connector(
 
     // Re-check under the write lock so two concurrent creates for the
     // same id cannot both pass the early check and push a duplicate pair.
-    match state
-        .connectors
-        .try_insert(&name, tenant.clone(), body.clone())
-    {
+    let insert_result = {
+        let _quota_tx = state
+            .quota_tx_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !state.connectors.contains(&name) {
+            let max_connectors = state.tenant_quotas.effective_max_connectors(&tenant) as usize;
+            let current_connectors = state.connectors.count_for_tenant(&tenant);
+            if current_connectors >= max_connectors {
+                super::disk_log_paths::release_claim(&state, &tenant, &name);
+                state.engine.connectors().abort_stage();
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({
+                        "code": "QUOTA_EXCEEDED",
+                        "message": format!(
+                            "tenant '{}' connector quota exceeded: {}/{}",
+                            tenant, current_connectors, max_connectors
+                        ),
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        state
+            .connectors
+            .try_insert(&name, tenant.clone(), body.clone())
+    };
+    match insert_result {
         Ok(()) => {}
         Err(ConnectorInsertError::Duplicate) => {
             super::disk_log_paths::release_claim(&state, &tenant, &name);
@@ -8038,36 +8398,46 @@ pub async fn create_connector(
         state.engine.remove_action(&name);
         return connector_persist_error(error);
     }
-    // Publish the generation, then drain any sink it replaced.
-    for old in state.engine.connectors().commit_stage() {
-        let _ = old.flush().await;
-    }
-    state.engine.connectors().set_tenant(name.clone(), tenant);
-    // The new connector can resolve actions that stored while dangling
-    // (dangling references keep the action storable): rebuild only the
-    // actions of this connector so a stored action starts delivering
-    // the moment its target arrives. An unrelated action update is never
-    // overwritten by a stale full replay.
-    let replaced = crate::v5::action_sinks::rebuild_connector_action_sinks(
+    let mut replaced = state.engine.connectors().commit_stage();
+    state
+        .engine
+        .connectors()
+        .set_tenant(name.clone(), tenant.clone());
+    replaced.extend(crate::v5::action_sinks::rebuild_connector_action_sinks(
         &state.engine,
         &state.connectors,
         &state.actions,
         &state.alarms,
         &name,
-    );
+    ));
+    let conn_sink = state.engine.connectors().get(&name);
+    let expected_gen = state.connectors.generation_of(&name).unwrap_or(0);
+    // Release per-tenant lock BEFORE any network probe or flush I/O.
+    drop(sink_guard);
     for old in replaced {
         let _ = old.flush().await;
     }
-    // Probe the new connector and every action it wired before the write
-    // answers, so a down target reads `disconnected` from a real attempt.
-    if let Some(sink) = state.engine.connectors().get(&name) {
-        let _ = sink.probe().await;
-    }
-    crate::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |record| {
-        crate::v5::action_sinks::action_targets_connector(&state.connectors, record, &name)
-    })
+    probe_connector_after_write(
+        &state,
+        name.clone(),
+        tenant.clone(),
+        expected_gen,
+        created_enable,
+        conn_sink,
+        body.clone(),
+        settings.ssrf.clone(),
+    )
     .await;
-    let body = redact_connector_doc(&connector_live_view(&body, &state.engine));
+    let current_doc = state
+        .connectors
+        .get_if_generation(&name, &tenant, expected_gen)
+        .unwrap_or(body);
+    let body = redact_connector_doc(&connector_live_view_with_actions(
+        &current_doc,
+        &state.engine,
+        Some(&state.connectors),
+        Some(&state.actions),
+    ));
 
     (StatusCode::CREATED, Json(body)).into_response()
 }
@@ -8117,10 +8487,35 @@ pub async fn create_connector(
 pub async fn update_connector(
     State(state): State<ApiState>,
     Path(id): Path<String>,
-    Query(_ignored): Query<HashMap<String, String>>,
-    Json(mut body): Json<serde_json::Value>,
+    Query(query): Query<HashMap<String, String>>,
+    Json(body): Json<serde_json::Value>,
 ) -> Response {
-    let _sink_guard = state.action_sink_lock.lock().await;
+    update_connector_scoped(state, id, query, body, None, None, None).await
+}
+
+pub(crate) async fn update_connector_scoped(
+    state: ApiState,
+    id: String,
+    _ignored: HashMap<String, String>,
+    mut body: serde_json::Value,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(&id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| "default".to_string())
+    };
+    let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // A refused kind answers 400 before the existence check.
     // Reason: fail closed for refused kinds.
     let raw = body
@@ -8141,6 +8536,21 @@ pub async fn update_connector(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    let stored_id = super::connectors::connector_id_of(&stored);
+    let stored_tenant = state.connectors.tenant_of(stored_id);
+    if let Some((expected_tenant, expected_gen)) = expected_scope {
+        let same_tenant = broker_config::canonical_rule_tenant(&stored_tenant)
+            == broker_config::canonical_rule_tenant(expected_tenant);
+        let same_gen = state.connectors.generation_of(stored_id) == Some(expected_gen);
+        if !same_tenant || !same_gen {
+            return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+        }
+    }
+    if (caller_tenant.is_some() || ns_param.is_some())
+        && !super::connectors::tenant_visible(&stored_tenant, caller_tenant, ns_param)
+    {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     // Body validation after existence check.
     let canonical = canonical_connector_kind(raw.as_str()).to_string();
     if let Some(message) = crate::removed_connector_refusal(&canonical) {
@@ -8231,7 +8641,14 @@ pub async fn update_connector(
     // Fail closed (S1-01): same required-field gate as create; an update
     // that drops a credential or identity is rejected with the field named.
     apply_cloud_reference_fields(&conn_type, &mut body);
+    crate::v5::action_validation::preserve_omitted_secrets(&mut body, &stored);
     broker_config::secrets::restore_masked_secrets(&mut body, &stored);
+    let tls_policy =
+        crate::v5::action_validation::tls_source_policy_for_tenant(caller_tenant, &stored_tenant);
+    if let Err(msg) = crate::v5::action_validation::validate_connector_tls_policy(&body, tls_policy)
+    {
+        return ApiError::BadRequest(msg).into_response();
+    }
     if let Some(missing) = missing_connector_field(&conn_type, &body, &state.connectors.data_dir())
     {
         return ApiError::BadRequest(format!(
@@ -8255,6 +8672,16 @@ pub async fn update_connector(
     // an update keeps the old URL form and refuses the reference. Name
     // the password field; do not invent a port error.
     if crate::v5::action_sinks::canonical_action_kind(&conn_type) == "pgsql" {
+        let has_server = body
+            .get("server")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_server {
+            return ApiError::BadRequest(
+                "missing required field: server for connector type pgsql".to_string(),
+            )
+            .into_response();
+        }
         let raw_password = body
             .get("password")
             .and_then(|value| value.as_str())
@@ -8410,6 +8837,14 @@ pub async fn update_connector(
     // action dispatch keys below, after the stored update and its
     // persist.
     let mut staged_ids: Vec<String> = Vec::new();
+    struct StagedActionBuild {
+        key: String,
+        sink: Arc<dyn broker_connectors::Sink>,
+        opts: crate::v5::action_sinks::ActionResourceOpts,
+        tenant: String,
+        action_id: String,
+    }
+    let mut staged_action_builds: Vec<StagedActionBuild> = Vec::new();
     for record in state.actions.snapshot() {
         if !crate::v5::action_sinks::action_targets_connector(&state.connectors, &record, &bare) {
             continue;
@@ -8440,18 +8875,13 @@ pub async fn update_connector(
         ) {
             Ok(Some(sink)) => {
                 let key = broker_config::v5_action_sink_key(&record.id);
-                // R2-04: wrap the rebuilt sink in its resource-option
-                // runtime, as create, update and boot do. A raw sink
-                // would stop applying the action options after this
-                // connector update.
-                let sink = crate::v5::action_sinks::wrap_action_runtime(
-                    &state.engine,
-                    &key,
+                staged_action_builds.push(StagedActionBuild {
+                    key,
                     sink,
                     opts,
-                    extract_target_host_port(&body),
-                );
-                state.engine.connectors().register(key, sink);
+                    tenant: record.tenant.clone(),
+                    action_id: record.id.clone(),
+                });
                 staged_ids.push(record.id.clone());
             }
             Ok(None) => {
@@ -8519,14 +8949,32 @@ pub async fn update_connector(
         mirror_dependent_actions(&state, &bare);
         return connector_persist_error(error);
     }
-    // Publish the new generation in one step (staged build, persist,
-    // swap, in that order). Drain the waiting rows of each replaced
-    // sink with no loss. A
-    // registration that the new
-    // kind no longer claims is removed too, so a kind change leaves
-    // no stale alias.
-    // The actions that staged nothing keep their state (they never
-    // owned a sink for this connector's new shape).
+    // Publish the new generation only after persist() succeeds: persist each
+    // replaced action's outage buffer before wrapping and registering the new
+    // runtime on the same directory.
+    let data_dir = state.connectors.data_dir();
+    let health_target = extract_target_host_port(&body);
+    for StagedActionBuild {
+        key,
+        sink,
+        opts,
+        tenant,
+        action_id,
+    } in staged_action_builds
+    {
+        if let Some(old) = state.engine.connectors().get(&key) {
+            old.shutdown_outage_buffer(false).await;
+        }
+        let wrapped = crate::v5::action_sinks::wrap_action_runtime(
+            &state.engine,
+            &key,
+            sink,
+            opts,
+            health_target.clone(),
+            Some((&data_dir, &tenant, &action_id)),
+        );
+        state.engine.connectors().register(key, wrapped);
+    }
     claim_guard.commit();
     let mut replaced = state.engine.connectors().commit_stage();
     for (registered, old) in old_connector_sinks {
@@ -8540,9 +8988,6 @@ pub async fn update_connector(
             replaced.push(old);
         }
     }
-    for old in replaced {
-        let _ = old.flush().await;
-    }
     for action_id in &staged_ids {
         state
             .actions
@@ -8551,18 +8996,121 @@ pub async fn update_connector(
             .alarms
             .deactivate(&format!("action_build_failed:{action_id}"));
     }
-    // Probe the updated connector and every dependent action before the
-    // write answers, so a down target reads `disconnected` from a real
-    // attempt.
-    if let Some(sink) = state.engine.connectors().get(&bare) {
-        let _ = sink.probe().await;
+    let conn_sink = state.engine.connectors().get(&bare);
+    let expected_gen = state.connectors.generation_of(&bare).unwrap_or(0);
+    let updated_tenant = state.connectors.tenant_of(&bare);
+    // Release per-tenant lock BEFORE any network probe or flush I/O.
+    drop(sink_guard);
+    for old in replaced {
+        let _ = old.flush().await;
     }
-    crate::v5::action_sinks::probe_action_sinks(&state.engine, &state.actions, |record| {
-        crate::v5::action_sinks::action_targets_connector(&state.connectors, record, &bare)
-    })
+    probe_connector_after_write(
+        &state,
+        bare.clone(),
+        updated_tenant.clone(),
+        expected_gen,
+        enable,
+        conn_sink,
+        body.clone(),
+        settings.ssrf.clone(),
+    )
     .await;
-    let body = redact_connector_doc(&connector_live_view(&body, &state.engine));
+    let current_doc = state
+        .connectors
+        .get_if_generation(&bare, &updated_tenant, expected_gen)
+        .unwrap_or(body);
+    let body = redact_connector_doc(&connector_live_view_with_actions(
+        &current_doc,
+        &state.engine,
+        Some(&state.connectors),
+        Some(&state.actions),
+    ));
     (StatusCode::OK, Json(body)).into_response()
+}
+
+/// Short inline wait for a fast local/reachable probe before returning the
+/// create/update response while the background probe continues up to
+/// `PROBE_TIMEOUT`. Prevents a blackholed target from holding the API for 5s
+/// while keeping immediate live status for responsive targets.
+const CREATE_UPDATE_PROBE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_connector_after_write(
+    state: &ApiState,
+    name: String,
+    tenant: String,
+    expected_gen: u64,
+    enable: bool,
+    conn_sink: Option<Arc<dyn broker_connectors::Sink>>,
+    body: serde_json::Value,
+    ssrf: broker_config::SsrfConf,
+) {
+    if !enable {
+        let _recheck_guard = state.action_sink_locks.lock_tenant(&tenant).await;
+        let _ = state.connectors.update_status_if_generation(
+            &name,
+            &tenant,
+            expected_gen,
+            "disconnected",
+        );
+        return;
+    }
+    let connectors = Arc::clone(&state.connectors);
+    let action_sink_locks = Arc::clone(&state.action_sink_locks);
+    let engine = Arc::clone(&state.engine);
+    let actions = Arc::clone(&state.actions);
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let ok = if let Some(sink) = conn_sink {
+            matches!(
+                tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
+                Ok(Ok(()))
+            )
+        } else {
+            matches!(
+                tokio::time::timeout(
+                    crate::v5::action_sinks::PROBE_TIMEOUT,
+                    crate::v5::action_validation::probe_connector_reachable_with_ssrf(
+                        &body, &ssrf,
+                    ),
+                )
+                .await,
+                Ok(true)
+            )
+        };
+        let status = if ok { "connected" } else { "disconnected" };
+        {
+            let _recheck_guard = action_sink_locks.lock_tenant(&tenant).await;
+            let _ = connectors.update_status_if_generation(&name, &tenant, expected_gen, status);
+        }
+        crate::v5::action_sinks::probe_action_sinks(&engine, &actions, |record| {
+            crate::v5::action_sinks::action_targets_connector(&connectors, record, &name)
+        })
+        .await;
+        let _ = done_tx.send(());
+    });
+    let _ = tokio::time::timeout(CREATE_UPDATE_PROBE_WAIT, done_rx).await;
+}
+
+fn connector_scope_matches(
+    state: &ApiState,
+    stored: &serde_json::Value,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> bool {
+    let stored_id = super::connectors::connector_id_of(stored);
+    let stored_tenant = state.connectors.tenant_of(stored_id);
+    if let Some((expected_tenant, expected_gen)) = expected_scope {
+        let same_tenant = broker_config::canonical_rule_tenant(&stored_tenant)
+            == broker_config::canonical_rule_tenant(expected_tenant);
+        let same_gen = state.connectors.generation_of(stored_id) == Some(expected_gen);
+        if !same_tenant || !same_gen {
+            return false;
+        }
+    }
+    (caller_tenant.is_none() && ns_param.is_none())
+        || super::connectors::tenant_visible(&stored_tenant, caller_tenant, ns_param)
 }
 
 pub async fn delete_connector(
@@ -8571,13 +9119,39 @@ pub async fn delete_connector(
     caller_tenant: Option<&str>,
     ns_param: Option<&str>,
 ) -> Response {
-    let _sink_guard = state.action_sink_lock.lock().await;
+    delete_connector_scoped(state, id, caller_tenant, ns_param, None).await
+}
+
+pub(crate) async fn delete_connector_scoped(
+    state: ApiState,
+    id: String,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(&id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| caller_tenant.or(ns_param).unwrap_or("default").to_string())
+    };
+    let _sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // The path id accepts the bare id or the `{type}:{name}` key. No
     // fuzzy matching: any other form is 404. Read (C07-04) and replace
     // (C07-05) match exactly the same way.
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    if !connector_scope_matches(&state, &stored, caller_tenant, ns_param, expected_scope) {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     let bare = connector_bare_name(&stored);
     // Reference guard: a connector still referenced by a rule forward or
     // by an action's stored `connector` field cannot be dropped while the
@@ -8725,13 +9299,40 @@ pub async fn set_connector_enabled(
     State(state): State<ApiState>,
     Path((id, enable_raw)): Path<(String, String)>,
 ) -> Response {
-    let _sink_guard = state.action_sink_lock.lock().await;
+    set_connector_enabled_scoped(state, id, enable_raw, None, None, None).await
+}
+
+pub(crate) async fn set_connector_enabled_scoped(
+    state: ApiState,
+    id: String,
+    enable_raw: String,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(&id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| "default".to_string())
+    };
+    let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // The path id accepts the bare id or the `{type}:{name}` key.
     // Existence before validation: an unknown id is 404 and persists
     // nothing, even when the flag is also malformed.
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    if !connector_scope_matches(&state, &stored, caller_tenant, ns_param, expected_scope) {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     let bare = connector_bare_name(&stored);
     let enable = match enable_raw.trim().to_ascii_lowercase().as_str() {
         "true" => true,
@@ -8764,11 +9365,12 @@ pub async fn set_connector_enabled(
     // delivery; an enable restores them (the flap rides the same
     // mirror, before persist, after the store flip).
     mirror_dependent_actions(&state, &bare);
-    if !enable {
-        flush_dependent_actions(&state, &bare).await;
-    }
     if let Err(error) = state.connectors.persist() {
         return connector_persist_error(error);
+    }
+    drop(sink_guard);
+    if !enable {
+        flush_dependent_actions(&state, &bare).await;
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -8829,7 +9431,7 @@ pub async fn run_connector_operation(
     State(state): State<ApiState>,
     Path((id, operation)): Path<(String, String)>,
 ) -> Response {
-    apply_connector_operation(&state, &id, &operation).await
+    apply_connector_operation_scoped(&state, &id, &operation, None, None, None).await
 }
 
 /// `POST /api/v1/nodes/:node/connectors/:id/:operation`: run one named
@@ -8841,7 +9443,7 @@ pub async fn run_connector_operation(
 /// [`ApiState::node_id`] (falling back to the [`local_node_name`] name
 /// the v5 rows render today); an unknown name returns the helper's 404
 /// `NOT_FOUND` shape naming the node and touches no other state. A known
-/// node dispatches to the same [`apply_connector_operation`] path as the
+/// node dispatches to the same [`apply_connector_operation_scoped`] path as the
 /// global `POST /connectors/:id/:operation` route (W3-20), so the reported
 /// state, the 404 for an unknown id, and the rejection of an unknown
 /// operation are identical on both routes.
@@ -8874,6 +9476,18 @@ pub async fn run_node_connector_operation(
     State(state): State<ApiState>,
     Path((node, id, operation)): Path<(String, String, String)>,
 ) -> Response {
+    run_node_connector_operation_scoped(state, node, id, operation, None, None, None).await
+}
+
+pub(crate) async fn run_node_connector_operation_scoped(
+    state: ApiState,
+    node: String,
+    id: String,
+    operation: String,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
     if let Err(err) = resolve_node(&state.node_id, &node) {
         if resolve_node(local_node_name(), &node).is_err() {
             // Reuse the helper's error so the unknown-node shape stays exactly
@@ -8881,7 +9495,15 @@ pub async fn run_node_connector_operation(
             return err.into_response();
         }
     }
-    apply_connector_operation(&state, &id, &operation).await
+    apply_connector_operation_scoped(
+        &state,
+        &id,
+        &operation,
+        caller_tenant,
+        ns_param,
+        expected_scope,
+    )
+    .await
 }
 
 /// Shared dispatch behind the connector operation route: existence check
@@ -8892,14 +9514,37 @@ pub async fn run_node_connector_operation(
 /// connector sink so the next read reports the fresh connection test.
 /// Management-plane only; see the caller for the
 /// locking and fire-path notes.
-async fn apply_connector_operation(state: &ApiState, id: &str, operation: &str) -> Response {
-    let _sink_guard = state.action_sink_lock.lock().await;
+pub(crate) async fn apply_connector_operation_scoped(
+    state: &ApiState,
+    id: &str,
+    operation: &str,
+    caller_tenant: Option<&str>,
+    ns_param: Option<&str>,
+    expected_scope: Option<(&str, u64)>,
+) -> Response {
+    let lock_tenant = if let Some((expected_tenant, _)) = expected_scope {
+        expected_tenant.to_string()
+    } else {
+        state
+            .connectors
+            .get(id)
+            .map(|doc| {
+                state
+                    .connectors
+                    .tenant_of(super::connectors::connector_id_of(&doc))
+            })
+            .unwrap_or_else(|| "default".to_string())
+    };
+    let sink_guard = state.action_sink_locks.lock_tenant(&lock_tenant).await;
     // The path id accepts the bare id or the `{type}:{name}` key.
     // Existence before validation: an unknown id is 404 and persists
     // nothing, even when the operation is also unknown.
     let Some(stored) = state.connectors.get(id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
+    if !connector_scope_matches(state, &stored, caller_tenant, ns_param, expected_scope) {
+        return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
+    }
     let bare = connector_bare_name(&stored);
     let enable = match operation {
         "start" | "restart" => true,
@@ -8933,18 +9578,49 @@ async fn apply_connector_operation(state: &ApiState, id: &str, operation: &str) 
     // MV-01/R2: a connector disable stops every dependent action's
     // delivery; an enable restores them.
     mirror_dependent_actions(state, &bare);
-    if !enable {
-        flush_dependent_actions(state, &bare).await;
-    }
     if let Err(error) = state.connectors.persist() {
         return connector_persist_error(error);
     }
-    // MV-06b: a restart runs a fresh connection test after the enable,
-    // so the next read reports the new probe result from the sink state.
+    let conn_sink = if operation == "restart" {
+        state.engine.connectors().get(&bare)
+    } else {
+        None
+    };
+    let expected_gen = state.connectors.generation_of(&bare).unwrap_or(0);
+    let op_tenant = state.connectors.tenant_of(&bare);
+    drop(sink_guard);
+    if !enable {
+        flush_dependent_actions(state, &bare).await;
+    }
     if operation == "restart" {
-        if let Some(sink) = state.engine.connectors().get(&bare) {
-            let _ = sink.probe().await;
-        }
+        let ok = if let Some(sink) = conn_sink {
+            matches!(
+                tokio::time::timeout(crate::v5::action_sinks::PROBE_TIMEOUT, sink.probe()).await,
+                Ok(Ok(()))
+            )
+        } else if let Some(doc) =
+            state
+                .connectors
+                .get_if_generation(&bare, &op_tenant, expected_gen)
+        {
+            let ssrf = state.rule_engine_config.get().ssrf;
+            matches!(
+                tokio::time::timeout(
+                    crate::v5::action_sinks::PROBE_TIMEOUT,
+                    crate::v5::action_validation::probe_connector_reachable_with_ssrf(&doc, &ssrf,),
+                )
+                .await,
+                Ok(true)
+            )
+        } else {
+            false
+        };
+        let status = if ok { "connected" } else { "disconnected" };
+        let _recheck_guard = state.action_sink_locks.lock_tenant(&op_tenant).await;
+        let _ =
+            state
+                .connectors
+                .update_status_if_generation(&bare, &op_tenant, expected_gen, status);
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -9091,6 +9767,25 @@ pub(crate) fn extract_target_host_port(body: &serde_json::Value) -> Option<Strin
                 .next()
                 .unwrap_or(clean);
             if !host_port.is_empty() {
+                let has_port = if let Some((_, rest)) = host_port.rsplit_once(']') {
+                    rest.starts_with(':')
+                } else {
+                    host_port.contains(':')
+                };
+                if !has_port {
+                    let port = body
+                        .get("port")
+                        .or_else(|| body.get("parameters").and_then(|p| p.get("port")))
+                        .and_then(|v| {
+                            v.as_u64()
+                                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                        })
+                        .and_then(|p| u16::try_from(p).ok())
+                        .filter(|&p| p > 0);
+                    if let Some(port) = port {
+                        return Some(format!("{host_port}:{port}"));
+                    }
+                }
                 return Some(host_port.to_string());
             }
         }
@@ -9740,6 +10435,186 @@ pub async fn probe_connector(
     if !broker_config::is_known_connector_type(&kind) {
         return probe_failed(format!("unknown connector type: {kind}"));
     }
+    let probe_doc_field = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| {
+            body.get(*k)
+                .or_else(|| body.get("parameters").and_then(|p| p.get(*k)))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let parse_probe_host_port =
+        |raw: &str, schemes: &[&str], default_port: u16| -> Result<(String, u16), String> {
+            let mut stripped = raw.trim();
+            for scheme in schemes {
+                if let Some(rest) = stripped.strip_prefix(scheme) {
+                    stripped = rest;
+                    break;
+                }
+            }
+            let authority = stripped
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or(stripped)
+                .split('@')
+                .next_back()
+                .unwrap_or(stripped)
+                .trim();
+            let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+                let Some((h, after)) = rest.split_once(']') else {
+                    return Err("invalid IPv6 server address".to_string());
+                };
+                let p = if let Some(p_str) = after.strip_prefix(':') {
+                    p_str
+                        .parse::<u16>()
+                        .map_err(|_| "invalid server port".to_string())?
+                } else {
+                    default_port
+                };
+                (h.trim().to_string(), p)
+            } else {
+                match authority.rsplit_once(':') {
+                    Some((h, p)) if p.parse::<u16>().is_ok() => (
+                        h.trim().to_string(),
+                        p.parse::<u16>()
+                            .map_err(|_| "invalid server port".to_string())?,
+                    ),
+                    _ => (authority.to_string(), default_port),
+                }
+            };
+            if host.is_empty() {
+                return Err("server host must not be empty".to_string());
+            }
+            Ok((host, port))
+        };
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "pgsql" {
+        let Some(raw_server) = probe_doc_field(&["server", "host"]) else {
+            return probe_failed("missing required field: server for connector type pgsql");
+        };
+        let Some(database) = probe_doc_field(&["database"]) else {
+            return probe_failed("missing required field: database for connector type pgsql");
+        };
+        let Some(user) = probe_doc_field(&["username", "user"]) else {
+            return probe_failed("missing required field: username for connector type pgsql");
+        };
+        let raw_password = probe_doc_field(&["password"]).unwrap_or_default();
+        let password = broker_connectors::resolve_field_secret(&raw_password);
+        let (host, port) =
+            match parse_probe_host_port(&raw_server, &["postgresql://", "postgres://"], 5432) {
+                Ok(hp) => hp,
+                Err(err) => return probe_failed(err),
+            };
+        let ssrf = state.rule_engine_config.get().ssrf;
+        let resolved_ip =
+            match broker_rules::ssrf_guard::resolve_and_validate_probe_target(&host, &ssrf) {
+                Ok(ip) => ip,
+                Err(err) => return probe_failed(err),
+            };
+        let tls = match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "pgsql probe") {
+            Ok(t) => t,
+            Err(err) => return probe_failed(err),
+        };
+        return match broker_connectors::postgres::probe_postgres_target(
+            &host,
+            resolved_ip,
+            port,
+            &user,
+            &password,
+            &database,
+            tls.as_ref(),
+            CONNECTOR_PROBE_TIMEOUT,
+        )
+        .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => probe_failed(err),
+        };
+    }
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "mysql" {
+        if let Some(raw_server) = probe_doc_field(&["server", "host"]) {
+            let user = probe_doc_field(&["username", "user"]).unwrap_or_else(|| "root".to_string());
+            let database = probe_doc_field(&["database"]);
+            let raw_password = probe_doc_field(&["password"]).unwrap_or_default();
+            let password = broker_connectors::resolve_field_secret(&raw_password);
+            let (host, port) = match parse_probe_host_port(&raw_server, &["mysql://"], 3306) {
+                Ok(hp) => hp,
+                Err(err) => return probe_failed(err),
+            };
+            let ssrf = state.rule_engine_config.get().ssrf;
+            let resolved_ip =
+                match broker_rules::ssrf_guard::resolve_and_validate_probe_target(&host, &ssrf) {
+                    Ok(ip) => ip,
+                    Err(err) => return probe_failed(err),
+                };
+            let tls =
+                match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "mysql probe") {
+                    Ok(t) => t,
+                    Err(err) => return probe_failed(err),
+                };
+            return match broker_connectors::mysql::probe_mysql_target(
+                &host,
+                resolved_ip,
+                port,
+                &user,
+                &password,
+                database.as_deref(),
+                tls.as_ref(),
+                CONNECTOR_PROBE_TIMEOUT,
+            )
+            .await
+            {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(err) => probe_failed(err),
+            };
+        }
+    }
+    if crate::v5::action_sinks::canonical_action_kind(&kind) == "redis"
+        && probe_doc_field(&["servers", "server", "host"]).is_some()
+    {
+        let endpoint = match crate::v5::action_sinks::resolve_redis_endpoint(
+            &body,
+            "redis-probe",
+            "connector probe",
+        ) {
+            Ok(url) => url,
+            Err(err) => return probe_failed(err),
+        };
+        let (host, port) = match parse_probe_host_port(&endpoint, &["rediss://", "redis://"], 6379)
+        {
+            Ok(hp) => hp,
+            Err(err) => return probe_failed(err),
+        };
+        let ssrf = state.rule_engine_config.get().ssrf;
+        let resolved_ip =
+            match broker_rules::ssrf_guard::resolve_and_validate_probe_target(&host, &ssrf) {
+                Ok(ip) => ip,
+                Err(err) => return probe_failed(err),
+            };
+        let tls = match crate::v5::tls_parse::parse_ssl_client_options(&body, None, "redis probe") {
+            Ok(t) => t,
+            Err(err) => return probe_failed(err),
+        };
+        if tls.as_ref().is_some_and(|t| t.enable && !t.verify_peer) {
+            return probe_failed(
+                "redis connector does not support ssl.verify=verify_none; certificate verification is always enabled",
+            );
+        }
+        return match broker_connectors::redis::probe_redis_endpoint(
+            &endpoint,
+            &host,
+            resolved_ip,
+            port,
+            tls.as_ref(),
+            CONNECTOR_PROBE_TIMEOUT,
+        )
+        .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(err) => probe_failed(err),
+        };
+    }
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
     if let Some(field) = probe_document_missing_field(&kind, &body) {
@@ -9753,6 +10628,16 @@ pub async fn probe_connector(
     // probe logic lives in `action_validation`; this file keeps the call
     // site only.
     if let Some(resp) = crate::v5::action_validation::maybe_probe_influxdb_response(
+        &kind,
+        &body,
+        &state.rule_engine_config.get().ssrf,
+        CONNECTOR_PROBE_TIMEOUT,
+    )
+    .await
+    {
+        return resp;
+    }
+    if let Some(resp) = crate::v5::action_validation::maybe_probe_clickhouse_response(
         &kind,
         &body,
         &state.rule_engine_config.get().ssrf,
@@ -9928,8 +10813,14 @@ fn is_known_probe_action_type(kind: &str) -> bool {
 // exposed network target, storing nothing, until the checker pins it.
 pub async fn probe_action(
     State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<axum::Extension<crate::v5::auth::TokenInfo>>,
     body: Option<Json<serde_json::Value>>,
 ) -> Response {
+    let ct = super::connectors::caller_tenant(caller.as_ref());
+    let probe_tenant = ct
+        .or_else(|| query.get("ns").map(String::as_str))
+        .unwrap_or("default");
     let body = match body {
         Some(Json(b)) => b,
         None => return probe_failed("request body is required"),
@@ -9966,10 +10857,10 @@ pub async fn probe_action(
         .map(str::trim)
         .filter(|reference| !reference.is_empty())
     {
-        if resolve_action_connector(&state.connectors, reference).is_none() {
-            return probe_failed(format!(
-                "connector {reference:?} of the action not found (field `connector`)"
-            ));
+        if resolve_action_connector_in_tenant(&state.connectors, reference, probe_tenant).is_none()
+        {
+            return ApiError::BadRequest(format!("connector '{reference}' not found"))
+                .into_response();
         }
     }
     // Document kinds fail without their required fields, never read
@@ -10172,3 +11063,58 @@ mod connector_feature_tests;
 
 #[cfg(test)]
 mod boot_replay_tests;
+
+#[cfg(test)]
+mod cn_batch1_msg_tests {
+    use super::*;
+
+    #[test]
+    fn cn_b7_live_view_respects_probed_connected_status_without_conn_sink() {
+        let engine =
+            broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        let connected_doc = serde_json::json!({
+            "id": "kafka:k1",
+            "name": "k1",
+            "type": "kafka",
+            "status": "connected"
+        });
+        let view = connector_live_view(&connected_doc, &engine);
+        assert_eq!(view["status"], "connected");
+
+        let disconnected_doc = serde_json::json!({
+            "id": "kafka:k1",
+            "name": "k1",
+            "type": "kafka",
+            "status": "disconnected"
+        });
+        let view = connector_live_view(&disconnected_doc, &engine);
+        assert_eq!(view["status"], "disconnected");
+    }
+
+    #[test]
+    fn cn10_extract_target_host_port_combines_separate_port() {
+        let separate = serde_json::json!({"server": "127.0.0.1", "port": 15672});
+        assert_eq!(
+            extract_target_host_port(&separate).as_deref(),
+            Some("127.0.0.1:15672")
+        );
+        let combined = serde_json::json!({"server": "127.0.0.1:5672", "port": 15672});
+        assert_eq!(
+            extract_target_host_port(&combined).as_deref(),
+            Some("127.0.0.1:5672")
+        );
+    }
+
+    #[test]
+    fn stored_connector_kind_preserves_published_names() {
+        for (published, runtime) in [
+            ("mqtt", "mqtt_bridge"),
+            ("opents", "opentsdb"),
+            ("azure_blob_storage", "azure_blob"),
+            ("aws_timestream", "timestream"),
+        ] {
+            assert_eq!(stored_connector_kind(published), published);
+            assert_eq!(canonical_connector_kind(published), runtime);
+        }
+    }
+}

@@ -190,6 +190,87 @@ fn render_row(row: &ClickHouseRow) -> String {
     .to_string()
 }
 
+fn escape_clickhouse_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Render a ClickHouse SQL template preserving numeric JSON types
+/// (`20.5` stays `20.5`, never coerced to `0`), escaping strings safely,
+/// resolving `${payload}` to the preserved raw payload, and emitting `NULL`
+/// for missing or null optional fields.
+pub fn render_clickhouse_sql(
+    template: &str,
+    topic: &Topic,
+    qos: QoS,
+    payload: &Bytes,
+) -> Result<String> {
+    let compiled = crate::postgres::compile_template_sql(
+        template,
+        crate::postgres::SqlPlaceholderStyle::Question,
+    );
+    if compiled.params.is_empty() {
+        return Ok(template.to_string());
+    }
+    let values = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
+    let mut out = String::with_capacity(template.len() + 32);
+    let mut param_idx = 0usize;
+    let bytes = compiled.sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&compiled.sql[start..i]);
+            continue;
+        }
+        if b == b'?' && param_idx < values.len() {
+            match &values[param_idx] {
+                crate::postgres::SqlParam::Null => out.push_str("NULL"),
+                crate::postgres::SqlParam::Bool(v) => {
+                    out.push_str(if *v { "true" } else { "false" })
+                }
+                crate::postgres::SqlParam::Int(v) => out.push_str(&v.to_string()),
+                crate::postgres::SqlParam::Float(v) => out.push_str(&v.to_string()),
+                crate::postgres::SqlParam::Text(s) => out.push_str(&escape_clickhouse_string(s)),
+            }
+            param_idx += 1;
+            i += 1;
+            continue;
+        }
+        let ch = compiled.sql[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok(out)
+}
+
 fn map_driver_error(err: clickhouse::error::Error) -> ConnectorError {
     // TODO(parity): driver does not expose retryable vs terminal kinds;
     // treat every driver failure as transient (fail closed, retry) until
@@ -221,6 +302,23 @@ pub struct CapturedClickHouseBatch {
 #[async_trait]
 pub trait ClickHouseTransport: Send + Sync {
     async fn insert_rows(&self, rows: &[ClickHouseRow]) -> Result<u64>;
+
+    /// Insert `rows` and report how many leading rows were acknowledged on partial failure.
+    async fn insert_rows_outcome(&self, rows: &[ClickHouseRow]) -> (u64, Result<()>) {
+        match self.insert_rows(rows).await {
+            Ok(count) => (count, Ok(())),
+            Err(err) => (0, Err(err)),
+        }
+    }
+
+    /// Insert `rows` with optional per-row raw ingress payloads aligned by index.
+    async fn insert_rows_outcome_with_raw(
+        &self,
+        rows: &[ClickHouseRow],
+        _raw_payloads: &[Option<Bytes>],
+    ) -> (u64, Result<()>) {
+        self.insert_rows_outcome(rows).await
+    }
 }
 
 /// In-memory transport with scripted outcomes (tests, dry runs).
@@ -282,6 +380,7 @@ pub struct HttpClickHouseTransport {
     config: ClickHouseSinkConfig,
     client: reqwest::Client,
     ssrf: broker_config::SsrfConf,
+    sql_template: Option<String>,
 }
 
 impl HttpClickHouseTransport {
@@ -310,25 +409,155 @@ impl HttpClickHouseTransport {
             config: config.clone(),
             client,
             ssrf,
+            sql_template: None,
         })
     }
+
+    /// Configure an optional action-level SQL template (e.g.
+    /// `INSERT INTO telemetry(clientid, temp, note) VALUES (${clientid}, ${temp}, ${note})`).
+    pub fn with_sql_template(mut self, sql: impl Into<String>) -> Self {
+        let s = sql.into();
+        self.sql_template = if s.trim().is_empty() { None } else { Some(s) };
+        self
+    }
+}
+
+/// Read at most `max_bytes` from an HTTP error response body so a large or
+/// streaming 4xx/5xx body cannot cause unbounded memory allocation, then drop
+/// the response and return up to `max_chars` trimmed diagnostic characters.
+async fn read_bounded_error_snippet(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    max_chars: usize,
+) -> String {
+    let mut buf = Vec::with_capacity(max_bytes.min(1024));
+    while buf.len() < max_bytes {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = max_bytes - buf.len();
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if chunk.len() >= remaining {
+                    break;
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    drop(response);
+    let text = String::from_utf8_lossy(&buf);
+    text.trim().chars().take(max_chars).collect()
 }
 
 #[async_trait]
 impl ClickHouseTransport for HttpClickHouseTransport {
     async fn insert_rows(&self, rows: &[ClickHouseRow]) -> Result<u64> {
+        let (inserted, outcome) = self.insert_rows_outcome(rows).await;
+        outcome.map(|()| inserted)
+    }
+
+    async fn insert_rows_outcome(&self, rows: &[ClickHouseRow]) -> (u64, Result<()>) {
+        self.insert_rows_outcome_with_raw(rows, &[]).await
+    }
+
+    async fn insert_rows_outcome_with_raw(
+        &self,
+        rows: &[ClickHouseRow],
+        raw_payloads: &[Option<Bytes>],
+    ) -> (u64, Result<()>) {
         if rows.is_empty() {
-            return Ok(0);
+            return (0, Ok(()));
+        }
+        let url = format!("{}/", self.config.endpoint.trim_end_matches('/'));
+        if let Err(reason) = crate::http_ssrf::validate_http_url(&url, &self.ssrf) {
+            return (
+                0,
+                Err(ConnectorError::Connection(format!(
+                    "clickhouse post failed: {reason}"
+                ))),
+            );
+        }
+        if let Some(sql_tpl) = self.sql_template.as_deref() {
+            let mut inserted = 0u64;
+            for (idx, row) in rows.iter().enumerate() {
+                let topic = match Topic::new(row.topic.clone()) {
+                    Ok(topic) => topic,
+                    Err(e) => {
+                        return (
+                            inserted,
+                            Err(ConnectorError::Dispatch(format!(
+                                "clickhouse invalid topic: {e}"
+                            ))),
+                        );
+                    }
+                };
+                let qos = QoS::try_from(row.qos).unwrap_or(QoS::AtMostOnce);
+                let payload = Bytes::from(row.payload.clone());
+                let raw = raw_payloads.get(idx).and_then(Option::as_ref);
+                let rendered_sql = match crate::with_raw_payload_sync(raw, || {
+                    render_clickhouse_sql(sql_tpl, &topic, qos, &payload)
+                }) {
+                    Ok(sql) => sql,
+                    Err(err) => return (inserted, Err(err)),
+                };
+                let mut request = self
+                    .client
+                    .post(&url)
+                    .query(&[
+                        ("database", self.config.database.as_str()),
+                        ("query", rendered_sql.as_str()),
+                    ])
+                    .header(reqwest::header::CONTENT_TYPE, "text/plain")
+                    .header(reqwest::header::CONTENT_LENGTH, 0)
+                    .body(Vec::<u8>::new())
+                    .timeout(self.config.request_timeout());
+                if !self.config.username.is_empty() {
+                    request = request.basic_auth(
+                        self.config.username.clone(),
+                        Some(self.config.password.clone()),
+                    );
+                }
+                let response = match request.send().await {
+                    Ok(resp) => resp,
+                    Err(e) => {
+                        return (
+                            inserted,
+                            Err(ConnectorError::Connection(format!(
+                                "clickhouse post failed: {e}"
+                            ))),
+                        );
+                    }
+                };
+                if !response.status().is_success() {
+                    let status = response.status();
+                    let snippet = read_bounded_error_snippet(response, 1024, 200).await;
+                    let detail = if snippet.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {snippet}")
+                    };
+                    let err = if status.as_u16() == 429 || status.as_u16() == 503 {
+                        ConnectorError::Connection(format!(
+                            "clickhouse {} throttled with {status}{detail}",
+                            self.config.endpoint
+                        ))
+                    } else {
+                        ConnectorError::Dispatch(format!(
+                            "clickhouse {} answered {status}{detail}",
+                            self.config.endpoint
+                        ))
+                    };
+                    return (inserted, Err(err));
+                }
+                inserted += 1;
+            }
+            return (inserted, Ok(()));
         }
         let mut body = String::new();
         for row in rows {
             body.push_str(&render_row(row));
             body.push('\n');
         }
-        let url = format!("{}/", self.config.endpoint.trim_end_matches('/'));
-        crate::http_ssrf::validate_http_url(&url, &self.ssrf).map_err(|reason| {
-            ConnectorError::Connection(format!("clickhouse post failed: {reason}"))
-        })?;
         let mut request = self
             .client
             .post(&url)
@@ -342,24 +571,33 @@ impl ClickHouseTransport for HttpClickHouseTransport {
                 Some(self.config.password.clone()),
             );
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Connection(format!("clickhouse post failed: {e}")))?;
+        let response = match request.send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                return (
+                    0,
+                    Err(ConnectorError::Connection(format!(
+                        "clickhouse post failed: {e}"
+                    ))),
+                );
+            }
+        };
         if !response.status().is_success() {
             let status = response.status();
-            if status.as_u16() == 429 || status.as_u16() == 503 {
-                return Err(ConnectorError::Connection(format!(
+            let err = if status.as_u16() == 429 || status.as_u16() == 503 {
+                ConnectorError::Connection(format!(
                     "clickhouse {} throttled with {status}",
                     self.config.endpoint
-                )));
-            }
-            return Err(ConnectorError::Dispatch(format!(
-                "clickhouse {} answered {status}",
-                self.config.endpoint
-            )));
+                ))
+            } else {
+                ConnectorError::Dispatch(format!(
+                    "clickhouse {} answered {status}",
+                    self.config.endpoint
+                ))
+            };
+            return (0, Err(err));
         }
-        Ok(rows.len() as u64)
+        (rows.len() as u64, Ok(()))
     }
 }
 
@@ -419,6 +657,7 @@ pub struct ClickHouseSink {
     backoff: parking_lot::Mutex<BackoffState>,
     sent_batches: AtomicU64,
     sent_rows: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl ClickHouseSink {
@@ -435,7 +674,15 @@ impl ClickHouseSink {
             backoff: parking_lot::Mutex::new(BackoffState::default()),
             sent_batches: AtomicU64::new(0),
             sent_rows: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &ClickHouseSinkConfig {
@@ -458,39 +705,54 @@ impl ClickHouseSink {
     /// backing off, fails fast without touching the transport. Any
     /// failure restores the buffer, engages backoff, and propagates.
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
             return Ok(());
         }
         let mut guard = super::BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
-        match self.transport.insert_rows(guard.rows()).await {
-            Ok(count) => {
+        let (inserted, outcome) = self.transport.insert_rows_outcome(guard.rows()).await;
+        self.sent_rows.fetch_add(inserted, Ordering::Relaxed);
+        match outcome {
+            Ok(()) => {
                 guard.complete();
                 self.backoff.lock().success();
                 self.sent_batches.fetch_add(1, Ordering::Relaxed);
-                self.sent_rows.fetch_add(count, Ordering::Relaxed);
                 Ok(())
             }
             Err(err) => {
-                // Both transient and terminal faults engage backoff so a
-                // poison batch does not spin; the buffer is retained
-                // either way.
+                // Only rows that were not acknowledged go back into the buffer,
+                // in their original order, so succeeded rows are never resent.
+                if inserted > 0 {
+                    let remaining: Vec<ClickHouseRow> = guard
+                        .rows()
+                        .iter()
+                        .skip(inserted as usize)
+                        .cloned()
+                        .collect();
+                    guard.update_rows(remaining);
+                }
                 self.backoff.lock().failure();
                 Err(err)
             }
         }
     }
 
-    /// Validate one event into a buffered row. Returns true when the
-    /// batch is full (caller flushes). Rejects empty topics, non-UTF-8
-    /// payloads and QoS 2 (exactly-once has no analytical meaning).
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    /// Validate one event into a row without mutating the shared queue.
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<ClickHouseRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "clickhouse row requires a non-empty topic".to_string(),
@@ -504,21 +766,153 @@ impl ClickHouseSink {
         let payload = std::str::from_utf8(payload).map_err(|_| {
             ConnectorError::Dispatch("clickhouse payload must be UTF-8".to_string())
         })?;
-        Ok(self.buffer.lock().push(ClickHouseRow {
+        Ok(ClickHouseRow {
             topic: topic.as_str().to_string(),
             qos: u8::from(qos),
             payload: payload.to_string(),
-        }))
+        })
+    }
+
+    /// Send a caller-owned batch directly without touching the shared queue.
+    /// Retry pacing is owned by the outer outage buffer when enabled.
+    async fn send_entries_direct(
+        &self,
+        rows: Vec<ClickHouseRow>,
+        raw_payloads: Vec<Option<Bytes>>,
+    ) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let (inserted, outcome) = self
+            .transport
+            .insert_rows_outcome_with_raw(&rows, &raw_payloads)
+            .await;
+        self.sent_rows.fetch_add(inserted, Ordering::Relaxed);
+        match outcome {
+            Ok(()) => {
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(err) => Err(ConnectorError::with_partial_processed(
+                (inserted as usize).min(rows.len()),
+                err,
+            )),
+        }
+    }
+
+    /// Validate one event into a buffered row. Returns true when the
+    /// batch is full (caller flushes). Rejects empty topics, non-UTF-8
+    /// payloads and QoS 2 (exactly-once has no analytical meaning).
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
+        Ok(self.buffer.lock().push(row))
     }
 }
 
 #[async_trait]
 impl super::Sink for ClickHouseSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.build_row(topic, payload, qos)?;
+            let raw = super::current_raw_payload();
+            return self.send_entries_direct(vec![row], vec![raw]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn send_batch(&self, items: &[super::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            let mut raw_payloads = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
+            for (index, item) in items.iter().enumerate() {
+                match self.build_row(&item.topic, &item.payload, item.qos) {
+                    Ok(row) => {
+                        rows.push(row);
+                        raw_payloads.push(item.raw_payload.clone());
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
+            }
+            if rows.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.send_entries_direct(rows, raw_payloads).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
+        }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
+        for (index, item) in items.iter().enumerate() {
+            match self.buffer_row(&item.topic, &item.payload, item.qos) {
+                Ok(should_flush) => {
+                    valid_indices.push(index);
+                    if should_flush {
+                        self.flush().await?;
+                    }
+                }
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     async fn flush(&self) -> Result<()> {
@@ -527,6 +921,11 @@ impl super::Sink for ClickHouseSink {
 
     fn pending_rows(&self) -> usize {
         self.buffered_rows()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {
@@ -1044,5 +1443,132 @@ mod tests {
         let drop_sql = format!("DROP TABLE IF EXISTS {qualified}");
         client.query(&drop_sql).execute().await.expect("qual drop");
         eprintln!("qual cleanup: dropped table {qualified}");
+    }
+
+    #[test]
+    fn cn07_render_clickhouse_sql_preserves_float_and_payload() {
+        let topic = Topic::new("sensors/t1").unwrap();
+        let payload = Bytes::from(r#"{"clientid":"c-1","temp":20.5,"note":"O'Reilly"}"#);
+        let sql = render_clickhouse_sql(
+            "INSERT INTO telemetry(clientid, temp, note, raw, opt) VALUES (${clientid}, ${temp}, '${note}', ${payload}, ${opt})",
+            &topic,
+            QoS::AtLeastOnce,
+            &payload,
+        )
+        .expect("sql renders");
+        assert!(sql.contains("'c-1'"), "missing clientid: {sql}");
+        assert!(sql.contains(", 20.5,"), "float coerced: {sql}");
+        assert!(
+            sql.contains(r"'O\'Reilly'"),
+            "apostrophe not escaped: {sql}"
+        );
+        assert!(sql.contains("NULL"), "missing optional must be NULL: {sql}");
+        assert_eq!(escape_clickhouse_string("a\tb\0c"), r"'a\tb\0c'");
+    }
+
+    #[tokio::test]
+    async fn cn07_http_transport_sends_rendered_sql_with_float() {
+        let captured = Arc::new(Captured::default());
+        let port = serve_captured(captured.clone()).await;
+        let config = test_config(&format!("http://127.0.0.1:{port}"));
+        let loopback_ssrf = broker_config::SsrfConf {
+            allow_cidrs: vec!["127.0.0.1/32".to_string()],
+            ..broker_config::SsrfConf::default()
+        };
+        let transport = HttpClickHouseTransport::with_client_and_ssrf(
+            &config,
+            test_client(),
+            loopback_ssrf,
+        )
+        .unwrap()
+        .with_sql_template(
+            "INSERT INTO telemetry(clientid, temp, note) VALUES (${clientid}, ${temp}, ${note})",
+        );
+        let count = transport
+            .insert_rows(&[ClickHouseRow {
+                topic: "sensors/t1".to_string(),
+                qos: 1,
+                payload: r#"{"clientid":"ch-1","temp":20.5,"note":"O'Reilly"}"#.to_string(),
+            }])
+            .await
+            .expect("insert succeeds");
+        assert_eq!(count, 1);
+        let query = captured.query.lock().unwrap().clone();
+        assert!(query.contains("20.5"), "float missing in query: {query}");
+    }
+
+    struct PartialClickHouseTransport {
+        succeed_before_fail: usize,
+        fail_once: std::sync::atomic::AtomicBool,
+        sent: parking_lot::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl ClickHouseTransport for PartialClickHouseTransport {
+        async fn insert_rows(&self, rows: &[ClickHouseRow]) -> Result<u64> {
+            let (inserted, outcome) = self.insert_rows_outcome(rows).await;
+            outcome.map(|()| inserted)
+        }
+
+        async fn insert_rows_outcome(&self, rows: &[ClickHouseRow]) -> (u64, Result<()>) {
+            let mut inserted = 0u64;
+            let mut sent = self.sent.lock();
+            for row in rows {
+                if self.fail_once.load(Ordering::Relaxed)
+                    && inserted as usize == self.succeed_before_fail
+                {
+                    self.fail_once.store(false, Ordering::Relaxed);
+                    return (
+                        inserted,
+                        Err(ConnectorError::Connection(
+                            "clickhouse partial failure".to_string(),
+                        )),
+                    );
+                }
+                sent.push(row.payload.clone());
+                inserted += 1;
+            }
+            (inserted, Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn clickhouse_partial_batch_does_not_resend_completed_rows() {
+        let transport = Arc::new(PartialClickHouseTransport {
+            succeed_before_fail: 2,
+            fail_once: std::sync::atomic::AtomicBool::new(true),
+            sent: parking_lot::Mutex::new(Vec::new()),
+        });
+        let config = ClickHouseSinkConfig {
+            batch_size: 3,
+            batch_timeout_ms: 1000,
+            ..test_config("http://127.0.0.1:8123")
+        };
+        let sink = ClickHouseSink::new(config, transport.clone()).unwrap();
+        let topic = Topic::new("sensors/ch").unwrap();
+
+        sink.send(&topic, &Bytes::from_static(b"r1"), QoS::AtLeastOnce)
+            .await
+            .unwrap();
+        sink.send(&topic, &Bytes::from_static(b"r2"), QoS::AtLeastOnce)
+            .await
+            .unwrap();
+        let err = sink
+            .send(&topic, &Bytes::from_static(b"r3"), QoS::AtLeastOnce)
+            .await
+            .expect_err("row 3 should fail");
+        assert!(err.to_string().contains("partial failure"));
+        assert_eq!(sink.buffered_rows(), 1, "only row 3 remains buffered");
+        assert_eq!(sink.sent_rows(), 2);
+
+        // Clear backoff to verify only row 3 is retried.
+        sink.backoff.lock().success();
+        sink.flush().await.expect("retry of row 3 succeeds");
+        assert_eq!(sink.buffered_rows(), 0);
+        assert_eq!(sink.sent_rows(), 3);
+        assert_eq!(
+            *transport.sent.lock(),
+            vec!["r1".to_string(), "r2".to_string(), "r3".to_string()]
+        );
     }
 }

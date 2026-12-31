@@ -43,6 +43,9 @@ pub(crate) struct TestState {
     pub(crate) license: Arc<crate::v5::license::LicenseState>,
     pub(crate) mcp: Arc<crate::mcp::McpStore>,
     pub(crate) config: Arc<ConfigRegistry>,
+    pub(crate) connectors: Arc<crate::v5::rules::ConnectorStore>,
+    pub(crate) actions: Arc<crate::v5::actions::ActionStore>,
+    pub(crate) action_sink_locks: Arc<crate::ActionSinkLocks>,
     pub(crate) disk_log_claims: Arc<crate::v5::disk_log_paths::DiskLogPathClaims>,
     pub(crate) edge_rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<BrokerFrame>>>,
 }
@@ -94,6 +97,9 @@ impl TestServer {
             license: api_state.license.clone(),
             mcp: api_state.mcp.clone(),
             config: Arc::clone(&api_state.config),
+            connectors: Arc::clone(&api_state.connectors),
+            actions: Arc::clone(&api_state.actions),
+            action_sink_locks: Arc::clone(&api_state.action_sink_locks),
             disk_log_claims: Arc::clone(&api_state.connectors.disk_log_claims),
             edge_rx: Arc::new(tokio::sync::Mutex::new(edge_rx)),
         };
@@ -1495,6 +1501,7 @@ pub(crate) async fn mv03c_start_mqtt_ingress(
 /// Poll one action's metrics until `failed` reaches `want`.
 /// Exact equality: a duplicate failure count fails instead of passing.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) async fn mv03a_wait_failed(server: &TestServer, token: &str, action: &str, want: u64) {
     for _ in 0..400 {
         let (status, metrics) = server
@@ -1507,6 +1514,70 @@ pub(crate) async fn mv03a_wait_failed(server: &TestServer, token: &str, action: 
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("action {action} never reached failed {want}");
+}
+
+/// Poll one action's metrics until a retryable failure is queued in the outage
+/// buffer and at least one retry attempt has run (`queuing == want`,
+/// `failed == 0`, `retried >= 1`, and `success + failed + dropped + queuing == matched`).
+#[cfg(test)]
+pub(crate) async fn mv03a_wait_queued(server: &TestServer, token: &str, action: &str, want: u64) {
+    for _ in 0..400 {
+        let (status, metrics) = server
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
+            .await;
+        assert_eq!(status, 200);
+        let m = &metrics["metrics"];
+        let queuing = m["queuing"].as_u64().unwrap_or(0);
+        let retried = m["retried"].as_u64().unwrap_or(0);
+        if queuing == want && retried >= 1 {
+            let success = m["success"].as_u64().unwrap_or(0);
+            let failed = m["failed"].as_u64().unwrap_or(0);
+            let dropped = m["dropped"].as_u64().unwrap_or(0);
+            let matched = m["matched"].as_u64().unwrap_or(0);
+            assert_eq!(
+                failed, 0,
+                "{action} retryable failure should queue, not fail: {metrics}"
+            );
+            assert_eq!(
+                success + failed + dropped + queuing,
+                matched,
+                "{action} accounting invariant: {metrics}"
+            );
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("action {action} never reached queuing == {want} with retried >= 1");
+}
+
+/// Poll one action's metrics until all published rows (including replayed
+/// outage-buffer entries) have been delivered (`success == want_success`,
+/// `queuing == 0`, `failed == 0`).
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) async fn mv03a_wait_recovered(
+    server: &TestServer,
+    token: &str,
+    action: &str,
+    want_success: u64,
+) {
+    for _ in 0..400 {
+        let (status, metrics) = server
+            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
+            .await;
+        assert_eq!(status, 200);
+        let m = &metrics["metrics"];
+        let success = m["success"].as_u64().unwrap_or(0);
+        let queuing = m["queuing"].as_u64().unwrap_or(0);
+        let failed = m["failed"].as_u64().unwrap_or(0);
+        if success == want_success && queuing == 0 && failed == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "action {action} never recovered to success == {want_success}, queuing == 0, failed == 0"
+    );
 }
 
 /// The `Authorization: Basic` value for an API key.

@@ -63,11 +63,6 @@ impl MySqlSinkConfig {
                 "mysql sql_template must not be empty".to_string(),
             ));
         }
-        if count_placeholders(&self.sql_template) == 0 {
-            return Err(ConnectorError::Dispatch(
-                "mysql sql_template needs at least one ? marker".to_string(),
-            ));
-        }
         if self.pool_size == 0 {
             return Err(ConnectorError::Dispatch(
                 "mysql pool_size must be >= 1".to_string(),
@@ -78,13 +73,23 @@ impl MySqlSinkConfig {
                 "mysql batch_size must be >= 1".to_string(),
             ));
         }
-        // The sink always binds exactly three values (topic, QoS,
-        // payload), so the template must carry exactly three markers.
-        if count_placeholders(&self.sql_template) != 3 {
-            return Err(ConnectorError::Dispatch(
-                "mysql sql_template must carry exactly 3 ? markers (topic, qos, payload)"
-                    .to_string(),
-            ));
+        let compiled = crate::postgres::compile_template_sql(
+            &self.sql_template,
+            crate::postgres::SqlPlaceholderStyle::Question,
+        );
+        if compiled.params.is_empty() {
+            if count_placeholders(&self.sql_template) == 0 {
+                return Err(ConnectorError::Dispatch(
+                    "mysql sql_template needs at least one ? marker".to_string(),
+                ));
+            }
+            // Legacy positional mode always binds (topic, QoS, payload).
+            if count_placeholders(&self.sql_template) != 3 {
+                return Err(ConnectorError::Dispatch(
+                    "mysql sql_template must carry exactly 3 ? markers (topic, qos, payload)"
+                        .to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -163,11 +168,12 @@ pub fn count_placeholders(template: &str) -> usize {
     count
 }
 
-/// One flushed batch: the statement plus one 3-column row per event.
+/// One flushed batch: the statement plus one row per event.
 #[derive(Debug, Clone, Default)]
 pub struct MySqlBatch {
     pub sql: String,
     pub rows: Vec<Vec<Vec<u8>>>,
+    pub row_params: Option<Vec<Vec<crate::postgres::SqlParam>>>,
 }
 
 /// Outcome of one batch execution: `processed` counts the prefix of
@@ -243,10 +249,6 @@ impl MySqlTransport for MemoryMySqlTransport {
 // Production transport on the maintained `mysql_async` driver.
 // ---------------------------------------------------------------------------
 
-/// Checkout timeout for one driver-pool connection: 5 s bounds the
-/// handshake (the protocol requires a bound, not a specific value).
-const DRIVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Per-statement timeout for the batch prepare and each row execute:
 /// 10 s bounds each exchange.
 const DRIVER_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -265,7 +267,8 @@ const DRIVER_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// is finite because an unbounded pool under fan-in would repeat the
 /// multi-GB RSS collapse the v4 benchmark measured on this path.
 pub struct DriverMySqlTransport {
-    pool: mysql_async::Pool,
+    opts: mysql_async::Opts,
+    pool: parking_lot::RwLock<mysql_async::Pool>,
 }
 
 impl DriverMySqlTransport {
@@ -282,8 +285,10 @@ impl DriverMySqlTransport {
         })?;
         let pool_opts = mysql_async::PoolOpts::default().with_constraints(constraints);
         let builder = mysql_async::OptsBuilder::from_opts(opts).pool_opts(pool_opts);
+        let resolved_opts = mysql_async::Opts::from(builder);
         Ok(Self {
-            pool: mysql_async::Pool::new(mysql_async::Opts::from(builder)),
+            pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
+            opts: resolved_opts,
         })
     }
 
@@ -331,12 +336,26 @@ impl DriverMySqlTransport {
             .wait_timeout(Some(DRIVER_WAIT_TIMEOUT))
             .pool_opts(pool_opts);
         if let Some(tls) = tls.filter(|t| t.enable) {
-            let _ = crate::cloud_tls::default_crypto_provider();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             builder = builder.ssl_opts(Some(build_mysql_ssl_opts(tls)?));
         }
+        let resolved_opts = mysql_async::Opts::from(builder);
         Ok(Self {
-            pool: mysql_async::Pool::new(mysql_async::Opts::from(builder)),
+            pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
+            opts: resolved_opts,
         })
+    }
+
+    /// Evict the cached MySQL pool on transport/connection error and replace it
+    /// with a fresh pool so recovery after a target restart is immediate.
+    pub fn evict_mysql_pool(&self) {
+        let fresh = mysql_async::Pool::new(self.opts.clone());
+        let old = std::mem::replace(&mut *self.pool.write(), fresh);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = old.disconnect().await;
+            });
+        }
     }
 }
 
@@ -349,22 +368,27 @@ impl MySqlTransport for DriverMySqlTransport {
         if batch.rows.is_empty() {
             return outcome;
         }
-        let mut conn =
-            match tokio::time::timeout(DRIVER_CONNECT_TIMEOUT, self.pool.get_conn()).await {
-                Ok(Ok(conn)) => conn,
-                Ok(Err(e)) => {
-                    outcome.error = Some(ConnectorError::Connection(format!(
-                        "mysql driver connect failed: {e}"
-                    )));
-                    return outcome;
-                }
-                Err(_) => {
-                    outcome.error = Some(ConnectorError::Connection(
-                        "mysql driver connect timeout".to_string(),
-                    ));
-                    return outcome;
-                }
-            };
+        let pool = self.pool.read().clone();
+        // Wait for a free pooled connection using the statement timeout budget
+        // rather than the 3 s connect timeout so slow-but-healthy DBs don't trip
+        // outage buffering under burst load.
+        let mut conn = match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, pool.get_conn()).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(e)) => {
+                self.evict_mysql_pool();
+                outcome.error = Some(ConnectorError::Connection(format!(
+                    "mysql driver connect failed: {e}"
+                )));
+                return outcome;
+            }
+            Err(_) => {
+                self.evict_mysql_pool();
+                outcome.error = Some(ConnectorError::Connection(
+                    "mysql driver connect timeout".to_string(),
+                ));
+                return outcome;
+            }
+        };
         // Explicit prepare mirrors the legacy COM_STMT_PREPARE: a
         // statement-level failure (unknown table, syntax) stops the
         // batch here instead of being miscounted as row rejections
@@ -382,12 +406,16 @@ impl MySqlTransport for DriverMySqlTransport {
                     return outcome;
                 }
                 Ok(Err(e)) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(format!(
                         "mysql prepare failed: {e}"
                     )));
                     return outcome;
                 }
                 Err(_) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(
                         "mysql prepare timeout".to_string(),
                     ));
@@ -395,16 +423,30 @@ impl MySqlTransport for DriverMySqlTransport {
                 }
             };
         for (index, row) in batch.rows.iter().enumerate() {
-            // The sink always buffers exactly three values (topic, QoS,
-            // payload) and `validate` enforces exactly three `?` markers,
-            // so a short row here is unreachable through the sink; the
-            // empty default keeps a hand-built batch total instead of
-            // panicking.
-            let params = (
-                row.first().cloned().unwrap_or_default(),
-                row.get(1).cloned().unwrap_or_default(),
-                row.get(2).cloned().unwrap_or_default(),
-            );
+            let params =
+                if let Some(template_row) = batch.row_params.as_ref().and_then(|r| r.get(index)) {
+                    let values: Vec<mysql_async::Value> = template_row
+                        .iter()
+                        .map(|p| match p {
+                            crate::postgres::SqlParam::Null => mysql_async::Value::NULL,
+                            crate::postgres::SqlParam::Bool(b) => {
+                                mysql_async::Value::Int(i64::from(*b))
+                            }
+                            crate::postgres::SqlParam::Int(i) => mysql_async::Value::Int(*i),
+                            crate::postgres::SqlParam::Float(f) => mysql_async::Value::Double(*f),
+                            crate::postgres::SqlParam::Text(s) => {
+                                mysql_async::Value::Bytes(s.as_bytes().to_vec())
+                            }
+                        })
+                        .collect();
+                    mysql_async::Params::Positional(values)
+                } else {
+                    mysql_async::Params::Positional(vec![
+                        mysql_async::Value::Bytes(row.first().cloned().unwrap_or_default()),
+                        mysql_async::Value::Bytes(row.get(1).cloned().unwrap_or_default()),
+                        mysql_async::Value::Bytes(row.get(2).cloned().unwrap_or_default()),
+                    ])
+                };
             match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, conn.exec_drop(&stmt, params))
                 .await
             {
@@ -423,12 +465,16 @@ impl MySqlTransport for DriverMySqlTransport {
                     outcome.processed += 1;
                 }
                 Ok(Err(e)) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(format!(
                         "mysql execute failed: {e}"
                     )));
                     return outcome;
                 }
                 Err(_) => {
+                    drop(conn);
+                    self.evict_mysql_pool();
                     outcome.error = Some(ConnectorError::Connection(
                         "mysql execute timeout".to_string(),
                     ));
@@ -456,10 +502,13 @@ pub struct MySqlSink {
 
 /// Shared sink state; the linger-flush task holds only a weak reference
 /// to it, so dropping the sink stops the task.
+type BufferedMySqlRow = (Vec<Vec<u8>>, Option<Vec<crate::postgres::SqlParam>>);
+
 struct MySqlSinkCore {
     config: MySqlSinkConfig,
+    compiled_template: Option<crate::postgres::CompiledTemplateSql>,
     transport: Arc<dyn MySqlTransport>,
-    buffer: parking_lot::Mutex<super::BatchQueue<Vec<Vec<u8>>>>,
+    buffer: parking_lot::Mutex<super::BatchQueue<BufferedMySqlRow>>,
     backoff: parking_lot::Mutex<super::BackoffState>,
     sent_batches: AtomicU64,
     inserted_rows: AtomicU64,
@@ -470,26 +519,150 @@ struct MySqlSinkCore {
     last_linger_error: parking_lot::Mutex<Option<String>>,
     /// Tracks when the last linger error was logged.
     last_linger_error_time: parking_lot::Mutex<Option<Instant>>,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl MySqlSinkCore {
-    async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
-        let (rows, oldest) = self.buffer.lock().take_batch();
-        if rows.is_empty() {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> BufferedMySqlRow {
+        if let Some(compiled) = self.compiled_template.as_ref() {
+            let params = crate::postgres::resolve_sql_params(&compiled.params, topic, qos, payload);
+            let row_bytes = params
+                .iter()
+                .map(crate::postgres::SqlParam::to_lossy_bytes)
+                .collect();
+            (row_bytes, Some(params))
+        } else {
+            (
+                vec![
+                    topic.as_str().as_bytes().to_vec(),
+                    u8::from(qos).to_string().into_bytes(),
+                    payload.to_vec(),
+                ],
+                None,
+            )
+        }
+    }
+
+    /// Execute a caller-owned batch directly without touching the shared queue.
+    /// Retry pacing is owned by the outer outage buffer when enabled.
+    async fn send_entries_direct(&self, entries: Vec<BufferedMySqlRow>) -> Result<()> {
+        if entries.is_empty() {
             return Ok(());
         }
-        let mut guard = super::BatchGuard::new(rows, {
+        let rows: Vec<Vec<Vec<u8>>> = entries.iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<crate::postgres::SqlParam>>> =
+            self.compiled_template.as_ref().map(|_| {
+                entries
+                    .iter()
+                    .map(|(_, p)| p.clone().unwrap_or_default())
+                    .collect()
+            });
+        let sql = self
+            .compiled_template
+            .as_ref()
+            .map(|c| c.sql.clone())
+            .unwrap_or_else(|| self.config.sql_template.clone());
+        let batch = MySqlBatch {
+            sql,
+            rows,
+            row_params,
+        };
+        let outcome = self.transport.execute_batch(&batch).await;
+        let inserted = outcome.processed.saturating_sub(outcome.rejected.len()) as u64;
+        self.inserted_rows.fetch_add(inserted, Ordering::Relaxed);
+        self.rejected_rows
+            .fetch_add(outcome.rejected.len() as u64, Ordering::Relaxed);
+        match outcome.error {
+            None => {
+                self.backoff.lock().success();
+                self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                if outcome.rejected.is_empty() {
+                    Ok(())
+                } else {
+                    let failed_set: std::collections::HashSet<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let failed_indices: Vec<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let succeeded_indices: Vec<usize> = (0..outcome.processed.min(entries.len()))
+                        .filter(|idx| !failed_set.contains(idx))
+                        .collect();
+                    let first_msg = outcome
+                        .rejected
+                        .first()
+                        .map(|(_, msg)| msg.clone())
+                        .unwrap_or_else(|| "mysql rejected row".to_string());
+                    Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: succeeded_indices,
+                        failed: failed_indices,
+                        retryable: Vec::new(),
+                        source: Box::new(ConnectorError::Dispatch(first_msg)),
+                    })
+                }
+            }
+            Some(e) => {
+                let processed = outcome.processed.min(entries.len());
+                if outcome.rejected.is_empty() {
+                    Err(ConnectorError::with_partial_processed(processed, e))
+                } else {
+                    let failed_set: std::collections::HashSet<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let failed_indices: Vec<usize> =
+                        outcome.rejected.iter().map(|(idx, _)| *idx).collect();
+                    let succeeded_indices: Vec<usize> = (0..processed)
+                        .filter(|idx| !failed_set.contains(idx))
+                        .collect();
+                    let retryable_indices: Vec<usize> = (processed..entries.len()).collect();
+                    Err(ConnectorError::BatchPartialOutcome {
+                        succeeded: succeeded_indices,
+                        failed: failed_indices,
+                        retryable: retryable_indices,
+                        source: Box::new(e),
+                    })
+                }
+            }
+        }
+    }
+
+    async fn flush(&self) -> Result<()> {
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
+        let (entries, oldest) = self.buffer.lock().take_batch();
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut guard = super::BatchGuard::new(entries, {
             let buffer = &self.buffer;
             let linger_notify = &self.linger_notify;
-            move |rows| {
-                buffer.lock().restore(rows, oldest);
-                linger_notify.notify_one();
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
+            move |entries| {
+                if !external {
+                    buffer.lock().restore(entries, oldest);
+                    linger_notify.notify_one();
+                }
             }
         });
+        let rows: Vec<Vec<Vec<u8>>> = guard.rows().iter().map(|(r, _)| r.clone()).collect();
+        let row_params: Option<Vec<Vec<crate::postgres::SqlParam>>> =
+            self.compiled_template.as_ref().map(|_| {
+                guard
+                    .rows()
+                    .iter()
+                    .map(|(_, p)| p.clone().unwrap_or_default())
+                    .collect()
+            });
+        let sql = self
+            .compiled_template
+            .as_ref()
+            .map(|c| c.sql.clone())
+            .unwrap_or_else(|| self.config.sql_template.clone());
         let batch = MySqlBatch {
-            sql: self.config.sql_template.clone(),
-            rows: guard.to_vec(),
+            sql,
+            rows,
+            row_params,
         };
         let outcome = self.transport.execute_batch(&batch).await;
         let inserted = outcome.processed.saturating_sub(outcome.rejected.len()) as u64;
@@ -507,7 +680,12 @@ impl MySqlSinkCore {
                 // Only rows that never reached a final state go back
                 // into the buffer, in their original order; inserted or
                 // rejected rows are never sent again.
-                let remaining: Vec<_> = batch.rows.into_iter().skip(outcome.processed).collect();
+                let remaining: Vec<BufferedMySqlRow> = guard
+                    .rows()
+                    .iter()
+                    .skip(outcome.processed)
+                    .cloned()
+                    .collect();
                 guard.update_rows(remaining);
                 self.backoff.lock().failure();
                 Err(e)
@@ -520,9 +698,19 @@ impl MySqlSink {
     pub fn new(config: MySqlSinkConfig, transport: Arc<dyn MySqlTransport>) -> Result<Self> {
         config.validate()?;
         let linger = Duration::from_millis(config.batch_timeout_ms);
+        let compiled = crate::postgres::compile_template_sql(
+            &config.sql_template,
+            crate::postgres::SqlPlaceholderStyle::Question,
+        );
+        let compiled_template = if compiled.params.is_empty() {
+            None
+        } else {
+            Some(compiled)
+        };
         let core = Arc::new(MySqlSinkCore {
             buffer: parking_lot::Mutex::new(super::BatchQueue::new(config.batch_size, linger)),
             config,
+            compiled_template,
             transport,
             backoff: parking_lot::Mutex::new(super::BackoffState::default()),
             sent_batches: AtomicU64::new(0),
@@ -531,9 +719,18 @@ impl MySqlSink {
             linger_notify: Arc::new(Notify::new()),
             last_linger_error: parking_lot::Mutex::new(None),
             last_linger_error_time: parking_lot::Mutex::new(None),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         });
         spawn_linger_flush(&core, linger);
         Ok(Self { core })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &MySqlSinkConfig {
@@ -565,12 +762,13 @@ impl MySqlSink {
     }
 
     fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> bool {
-        let was_empty = self.core.buffer.lock().is_empty();
-        let should_flush = self.core.buffer.lock().push(vec![
-            topic.as_str().as_bytes().to_vec(),
-            u8::from(qos).to_string().into_bytes(),
-            payload.to_vec(),
-        ]);
+        let entry = self.core.build_row(topic, payload, qos);
+        let (was_empty, should_flush) = {
+            let mut queue = self.core.buffer.lock();
+            let was_empty = queue.is_empty();
+            let should_flush = queue.push(entry);
+            (was_empty, should_flush)
+        };
         if was_empty {
             self.core.linger_notify.notify_one();
         }
@@ -715,6 +913,10 @@ fn spawn_linger_flush(core: &Arc<MySqlSinkCore>, linger: Duration) {
 #[async_trait]
 impl Sink for MySqlSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> super::Result<()> {
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let entry = self.core.build_row(topic, payload, qos);
+            return self.core.send_entries_direct(vec![entry]).await;
+        }
         if self.buffer_row(topic, payload, qos) {
             self.flush().await?;
         }
@@ -727,8 +929,20 @@ impl Sink for MySqlSink {
         if items.is_empty() {
             return Ok(());
         }
+        if self.core.external_outage_buffer.load(Ordering::Acquire) {
+            let mut entries = Vec::with_capacity(items.len());
+            for item in items {
+                entries.push(super::with_raw_payload_sync(
+                    item.raw_payload.as_ref(),
+                    || self.core.build_row(&item.topic, &item.payload, item.qos),
+                ));
+            }
+            return self.core.send_entries_direct(entries).await;
+        }
         for item in items {
-            self.buffer_row(&item.topic, &item.payload, item.qos);
+            super::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
         }
         self.flush().await
     }
@@ -741,9 +955,69 @@ impl Sink for MySqlSink {
         self.core.buffer.lock().len()
     }
 
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.core
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
+    }
+
     fn kind(&self) -> &'static str {
         "mysql"
     }
+}
+
+/// Probe a MySQL endpoint pinned to a pre-validated `resolved_ip` with optional
+/// TLS matching `DriverMySqlTransport::from_parts`. When TLS is enabled,
+/// `sni_host` overrides the certificate verification hostname so DNS-only
+/// certificates validate while connecting strictly to `resolved_ip`.
+#[allow(clippy::too_many_arguments)]
+pub async fn probe_mysql_target(
+    sni_host: &str,
+    resolved_ip: std::net::IpAddr,
+    port: u16,
+    user: &str,
+    password: &str,
+    database: Option<&str>,
+    tls: Option<&crate::cloud_tls::TlsClientOptions>,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    let host_str = resolved_ip.to_string();
+    let mut builder = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(host_str.clone())
+        .tcp_port(port)
+        .user(Some(user.to_string()))
+        .pass(if password.is_empty() {
+            None
+        } else {
+            Some(password.to_string())
+        });
+    if let Some(db) = database.filter(|s| !s.is_empty()) {
+        builder = builder.db_name(Some(db.to_string()));
+    }
+    if let Some(tls_opts) = tls.filter(|t| t.enable) {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut ssl_opts =
+            build_mysql_ssl_opts(tls_opts).map_err(|e| format!("mysql probe tls error: {e}"))?;
+        if !sni_host.is_empty() {
+            ssl_opts = ssl_opts.with_danger_tls_hostname_override(Some(sni_host.to_string()));
+        }
+        builder = builder.ssl_opts(Some(ssl_opts));
+    }
+
+    let work = async {
+        let mut conn = mysql_async::Conn::new(builder)
+            .await
+            .map_err(|e| format!("mysql connection failed for {host_str}:{port}: {e}"))?;
+        use mysql_async::prelude::Queryable as _;
+        conn.query_drop("SELECT 1")
+            .await
+            .map_err(|e| format!("mysql probe query failed for {host_str}:{port}: {e}"))?;
+        let _ = conn.disconnect().await;
+        Ok::<(), String>(())
+    };
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| format!("mysql probe to {host_str}:{port} timed out after {timeout:?}"))?
 }
 
 #[cfg(test)]
@@ -817,11 +1091,13 @@ mod tests {
                 topic: first,
                 payload: Bytes::from_static(br#"{ "v": 1 }"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
             SinkBatchItem {
                 topic: second,
                 payload: Bytes::from_static(br#"{ "v": 2 }"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
         ])
         .await
@@ -1487,6 +1763,7 @@ mod tests {
                     b"1".to_vec(),
                     vec![b'x'; 200],
                 ]],
+                row_params: None,
             };
             let outcome: MySqlBatchOutcome = transport.execute_batch(&batch).await;
             assert!(
@@ -1579,6 +1856,7 @@ mod tests {
                 b"1".to_vec(),
                 br#"{"seq":0}"#.to_vec(),
             ]],
+            row_params: None,
         };
         let bad_outcome = bad_transport.execute_batch(&bad_batch).await;
         assert_eq!(
@@ -1617,5 +1895,194 @@ mod tests {
             "qual done: rows={} table={table} cleaned table",
             2 * ROWS_PER_PLUGIN
         );
+    }
+
+    #[tokio::test]
+    async fn cn04_sql_template_compiles_to_question_binds() {
+        let transport = Arc::new(MemoryMySqlTransport::new());
+        let mut config = test_config();
+        config.batch_size = 1;
+        config.batch_timeout_ms = 0;
+        config.sql_template =
+            "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (${clientid}, ${temp}, '${note}', ${missing})"
+                .to_string();
+        assert!(config.validate().is_ok());
+        let sink = MySqlSink::new(config, transport.clone()).expect("valid mysql sink");
+        let topic = Topic::new("sensors/temp").unwrap();
+        let payload =
+            Bytes::from(r#"{"clientid":"m-1","temp":20.5,"note":"'; DROP TABLE telemetry; --"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect("send succeeds");
+        let batches = transport.batches();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].sql,
+            "INSERT INTO telemetry(clientid, temp, note, missing) VALUES (?, ?, ?, ?)"
+        );
+        let params = batches[0].row_params.as_ref().expect("row_params");
+        assert_eq!(
+            params[0],
+            vec![
+                crate::postgres::SqlParam::Text("m-1".to_string()),
+                crate::postgres::SqlParam::Float(20.5),
+                crate::postgres::SqlParam::Text("'; DROP TABLE telemetry; --".to_string()),
+                crate::postgres::SqlParam::Null,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn mysql_tls_probe_verifies_dns_sni_when_connecting_by_ip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let certified = rcgen::generate_simple_self_signed(vec!["mysql.probe.test".to_string()])
+            .expect("generate DNS-only self-signed cert");
+        let cert_pem = certified.cert.pem();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+        let server_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .expect("server tls config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            let write_pkt = |seq: u8, payload: &[u8]| -> Vec<u8> {
+                let len = payload.len();
+                let mut pkt = Vec::with_capacity(len + 4);
+                pkt.push((len & 0xff) as u8);
+                pkt.push(((len >> 8) & 0xff) as u8);
+                pkt.push(((len >> 16) & 0xff) as u8);
+                pkt.push(seq);
+                pkt.extend_from_slice(payload);
+                pkt
+            };
+            let read_pkt = async |s: &mut tokio_rustls::server::TlsStream<
+                tokio::net::TcpStream,
+            >|
+                   -> Option<(u8, Vec<u8>)> {
+                let mut hdr = [0u8; 4];
+                s.read_exact(&mut hdr).await.ok()?;
+                let len = hdr[0] as usize | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+                let mut body = vec![0u8; len];
+                s.read_exact(&mut body).await.ok()?;
+                Some((hdr[3], body))
+            };
+            for _ in 0..2 {
+                let Ok((mut tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    // Protocol v10 HandshakeV10 advertising CLIENT_SSL | CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION
+                    let mut hs = Vec::new();
+                    hs.push(10); // protocol version
+                    hs.extend_from_slice(b"8.0.0-probe\0");
+                    hs.extend_from_slice(&1u32.to_le_bytes()); // conn id
+                    hs.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
+                    hs.push(0); // filler
+                    let cap_low: u16 = 0x0200 | 0x0800 | 0x8000 | 0x0008; // PROTOCOL_41 | SSL | SECURE_CONN | CONNECT_WITH_DB
+                    hs.extend_from_slice(&cap_low.to_le_bytes());
+                    hs.push(45); // utf8mb4
+                    hs.extend_from_slice(&2u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
+                    let cap_high: u16 = 0x0008; // CLIENT_PLUGIN_AUTH
+                    hs.extend_from_slice(&cap_high.to_le_bytes());
+                    hs.push(21); // auth data len
+                    hs.extend_from_slice(&[0u8; 10]); // reserved
+                    hs.extend_from_slice(b"123456789012\0"); // auth-plugin-data-part-2
+                    hs.extend_from_slice(b"mysql_native_password\0");
+                    if tcp.write_all(&write_pkt(0, &hs)).await.is_err() {
+                        return;
+                    }
+                    // SSLRequest (seq=1)
+                    let mut hdr = [0u8; 4];
+                    if tcp.read_exact(&mut hdr).await.is_err() {
+                        return;
+                    }
+                    let len =
+                        hdr[0] as usize | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+                    let mut ssl_req = vec![0u8; len];
+                    if tcp.read_exact(&mut ssl_req).await.is_err() {
+                        return;
+                    }
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    // HandshakeResponse41 -> OK
+                    if read_pkt(&mut tls).await.is_none() {
+                        return;
+                    }
+                    let ok_pkt = [0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00];
+                    if tls.write_all(&write_pkt(3, &ok_pkt)).await.is_err() {
+                        return;
+                    }
+                    // COM_QUERY "SELECT 1" -> OK; COM_QUIT -> exit
+                    while let Some((_seq, body)) = read_pkt(&mut tls).await {
+                        if body.first() == Some(&0x01) {
+                            break;
+                        }
+                        if tls.write_all(&write_pkt(1, &ok_pkt)).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let ca_path =
+            std::env::temp_dir().join(format!("indra_mysql_probe_ca_{}.pem", std::process::id()));
+        std::fs::write(&ca_path, &cert_pem).expect("write ca pem");
+        let tls_opts = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            verify_peer: true,
+            ca_cert_file: Some(ca_path.clone()),
+            ..Default::default()
+        };
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let ok = probe_mysql_target(
+            "mysql.probe.test",
+            ip,
+            port,
+            "root",
+            "",
+            None,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(
+            ok.is_ok(),
+            "matching DNS SNI must pass MySQL TLS probe: {ok:?}"
+        );
+
+        let err = probe_mysql_target(
+            "wrong.probe.test",
+            ip,
+            port,
+            "root",
+            "",
+            None,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect_err("wrong DNS SNI must fail MySQL TLS probe");
+        let lower = err.to_lowercase();
+        assert!(
+            lower.contains("tls")
+                || lower.contains("cert")
+                || lower.contains("invalid")
+                || lower.contains("name"),
+            "unexpected error for wrong SNI: {err}"
+        );
+        let _ = std::fs::remove_file(&ca_path);
+        server.abort();
     }
 }

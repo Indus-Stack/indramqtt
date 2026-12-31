@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **Action outage buffer and retry counter**: Temporary delivery faults (HTTP `408`, `429`, `5xx`, timeouts, and lost connections) are buffered in memory with disk spill and retried across restarts up to `request_ttl`. Action metrics now include `retried`. See [`docs/rules/actions.md`](docs/rules/actions.md).
+- **Authenticated connector probes**: `POST /api/v1/connectors_probe` now authenticates against PostgreSQL, MySQL, Redis, and ClickHouse (executing `SELECT 1` or `PING`), so a wrong password fails the probe. Probes resolve hostnames once, validate every resolved address against the SSRF policy, and preserve TLS hostname verification.
+
 ### Fixed
 - **Tenant deletion cleanup**: Deleting a tenant namespace blocks new connections, disconnects active clients, and removes router entries, stored sessions, subscriptions, queued messages, delayed messages, and delayed wills. In-flight logins started before deletion are refused when the delete epoch changes.
 

@@ -78,21 +78,17 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
     );
     mv02b_wait_success(&server, &token, "mv02d-s3-act", 2).await;
 
+    let down_port = fake.port;
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/ch", "{\"v\":3}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-s3-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead object store counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv02d-s3-act", 1).await;
+    let fake = Mv02bFake::start_on(down_port, 200, "").await;
+    mv03a_wait_recovered(&server, &token, "mv02d-s3-act", 3).await;
+    let got = fake.wait_for(1).await;
+    assert!(
+        Mv02bFake::body_text(&got[0]).contains("\"v\":3"),
+        "expected queued S3 object to be delivered after recovery"
+    );
 }
 
 #[cfg(feature = "azure_blob")]
@@ -208,31 +204,28 @@ async fn mv02d_azure_blob_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/azure", "{\"v\":4}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-azure-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead blob store counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv02d-azure-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, "").await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     mv02b_publish(&server, &token, "mv02d/azure", "{\"v\":5}").await;
-    let got = fake.wait_for(2).await;
+    mv03a_wait_recovered(&server, &token, "mv02d-azure-act", 5).await;
+    let got = fake.wait_for(4).await;
+    let combined = got
+        .iter()
+        .map(Mv02bFake::body_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("\"v\":4") && combined.contains("\"v\":5"),
+        "expected queued and new azure blobs after recovery: {combined}"
+    );
     assert!(
         got.iter()
             .any(|r| r.path == "/telemetry/events/sb09/updated/mv02d/azure.json"),
         "delivery resumes after the server restarts"
     );
-    mv02b_wait_success(&server, &token, "mv02d-azure-act", 4).await;
     drop(fake);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -350,30 +343,25 @@ async fn mv02d_dynamodb_delivers_updates_and_recovers_through_the_broker() {
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/ddb", "{\"id\":\"edge-11\"}").await;
     mv02b_publish(&server, &token, "mv02d/ddb", "{\"id\":\"edge-12\"}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-ddb-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 2, "two dead writes count two failed forwards");
+    mv03a_wait_queued(&server, &token, "mv02d-ddb-act", 2).await;
     let fake = Mv02bFake::start_on(port, 200, "{\"UnprocessedItems\":{}}").await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     mv02b_publish(&server, &token, "mv02d/ddb", "{\"id\":\"edge-13\"}").await;
-    let got = fake.wait_for(1).await;
+    mv03a_wait_recovered(&server, &token, "mv02d-ddb-act", 7).await;
+    let got = fake.wait_for(3).await;
+    let combined = got
+        .iter()
+        .map(Mv02bFake::body_text)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        Mv02bFake::body_text(&got[0]).contains("edge-13"),
-        "delivery resumes after the server restarts"
+        combined.contains("edge-11")
+            && combined.contains("edge-12")
+            && combined.contains("edge-13"),
+        "expected queued and new dynamodb items after recovery: {combined}"
     );
-    mv02b_wait_success(&server, &token, "mv02d-ddb-act", 5).await;
     drop(fake);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -486,30 +474,26 @@ async fn mv02d_bigquery_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/bq", "{\"v\":4}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-bq-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead insert counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv02d-bq-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, "{}").await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     mv02b_publish(&server, &token, "mv02d/bq", "{\"v\":5}").await;
-    let got = fake.wait_for(1).await;
+    mv03a_wait_recovered(&server, &token, "mv02d-bq-act", 5).await;
+    let got = fake.wait_for(2).await;
+    let combined = got
+        .iter()
+        .map(Mv02bFake::body_text)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        got[0].path.contains("/tables/events2/insertAll"),
-        "delivery resumes after the server restarts"
+        got.iter()
+            .any(|r| r.path.contains("/tables/events2/insertAll"))
+            && combined.contains("4")
+            && combined.contains("5"),
+        "expected queued and new bigquery rows after recovery: {combined}"
     );
-    mv02b_wait_success(&server, &token, "mv02d-bq-act", 4).await;
     drop(fake);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -649,19 +633,7 @@ async fn mv02d_snowflake_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/sf", "{\"v\":4}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-sf-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead pipe counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv02d-sf-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, r#"{"next_continuation_token":"mv02d-tok-2"}"#).await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.
@@ -776,19 +748,7 @@ async fn mv02d_tablestore_delivers_updates_and_recovers_through_the_broker() {
     );
     drop(fake);
     mv02b_publish(&server, &token, "mv02d/ots", "{\"temp\":24}").await;
-    let mut failed = 0;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02d-ots-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        failed = metrics["metrics"]["failed"].as_u64().unwrap_or(0);
-        if failed >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(failed >= 1, "a dead table counts one failed forward");
+    mv03a_wait_queued(&server, &token, "mv02d-ots-act", 1).await;
     let fake = Mv02bFake::start_on(port, 200, "").await;
     // Backoff blocks sends for 2 s after the failure. Wait past it.
     // Then republish. Keep the backoff check.

@@ -25,7 +25,14 @@ READY_CONNECTOR_KINDS = [
     "pgsql", "pulsar", "rabbitmq", "redis", "redshift", "s3", "snowflake", "sparkplug_b",
     "tablestore", "tdengine", "timescaledb", "timestream", "webhook",
 ]
-READY_ACTION_KINDS = list(READY_CONNECTOR_KINDS)
+READY_ACTION_KINDS = [
+    "alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery",
+    "clickhouse", "cockroachdb", "confluent_producer", "console", "couchbase", "datalayers",
+    "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http",
+    "influxdb", "iotdb", "kafka_producer", "kinesis", "mongodb", "mqtt", "mysql", "opc_ua",
+    "opents", "oracle", "pgsql", "pulsar", "rabbitmq", "redis", "redshift", "s3", "snowflake",
+    "sparkplug_b", "sqlserver", "tablestore", "tdengine", "timescale",
+]
 READY_SOURCE_KINDS = [k for k in READY_CONNECTOR_KINDS if k != "gcp_pubsub"]
 
 _SSRF_NOTE = (

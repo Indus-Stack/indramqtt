@@ -329,18 +329,26 @@ fn render_raw_arg(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>
                 "empty template variable in raw command template {template:?}"
             )));
         }
+        let raw_payload = super::current_raw_payload();
+        let effective_raw: &[u8] = raw_payload.as_deref().unwrap_or(payload);
         if name == "topic" {
             out.extend_from_slice(topic.as_bytes());
         } else if name == "payload" {
-            out.extend_from_slice(payload);
+            out.extend_from_slice(effective_raw);
         } else if name == "clientid" || name == "client_id" || name == ".clientid" {
             if let Some(bytes) = extract_client_id(payload) {
                 out.extend_from_slice(&bytes);
             }
         } else if let Some(field) = name.strip_prefix("payload.") {
-            if let Some(bytes) = extract_payload_field(payload, field) {
+            if let Some(bytes) = extract_payload_field(effective_raw, field)
+                .or_else(|| extract_payload_field(payload, field))
+            {
                 out.extend_from_slice(&bytes);
             }
+        } else if let Some(bytes) =
+            extract_payload_field(payload, name.strip_prefix('.').unwrap_or(name))
+        {
+            out.extend_from_slice(&bytes);
         } else {
             return Err(ConnectorError::Dispatch(format!(
                 "unknown template variable {name:?} in raw command template {template:?}"
@@ -784,6 +792,172 @@ impl Sink for RedisSink {
     fn kind(&self) -> &'static str {
         "redis"
     }
+}
+
+/// Run a bounded authenticated `PING` probe against a resolved Redis endpoint URL
+/// (`redis://` or `rediss://`) pinned to `resolved_ip` so DNS is never re-resolved
+/// after SSRF checks. When TLS is used, certificate verification strictly uses
+/// `sni_host` rather than `resolved_ip`.
+pub async fn probe_redis_endpoint(
+    endpoint_url: &str,
+    sni_host: &str,
+    resolved_ip: std::net::IpAddr,
+    port: u16,
+    tls: Option<&crate::cloud_tls::TlsClientOptions>,
+    timeout: Duration,
+) -> std::result::Result<(), String> {
+    use redis::IntoConnectionInfo as _;
+    let mut info = endpoint_url
+        .into_connection_info()
+        .map_err(|e| format!("redis probe invalid endpoint: {e}"))?;
+    let host_str = resolved_ip.to_string();
+    let use_tls =
+        matches!(info.addr, redis::ConnectionAddr::TcpTls { .. }) || tls.is_some_and(|t| t.enable);
+
+    if use_tls {
+        use rustls::pki_types::ServerName;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let default_tls = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            ..Default::default()
+        };
+        let tls_cfg = tls
+            .filter(|t| t.enable)
+            .unwrap_or(&default_tls)
+            .build_client_config()
+            .map_err(|e| format!("redis probe tls error: {e}"))?;
+        let server_name = ServerName::try_from(sni_host.to_string())
+            .map_err(|_| format!("redis probe invalid TLS hostname: {sni_host}"))?;
+        let work = async {
+            let tcp = tokio::net::TcpStream::connect((resolved_ip, port))
+                .await
+                .map_err(|e| format!("redis probe connect failed for {host_str}:{port}: {e}"))?;
+            let connector = tokio_rustls::TlsConnector::from(tls_cfg);
+            let mut stream = connector
+                .connect(server_name, tcp)
+                .await
+                .map_err(|e| format!("redis probe tls handshake failed for {sni_host}: {e}"))?;
+
+            let encode_cmd = |args: &[&str]| -> Vec<u8> {
+                let mut out = format!("*{}\r\n", args.len()).into_bytes();
+                for arg in args {
+                    out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+                    out.extend_from_slice(arg.as_bytes());
+                    out.extend_from_slice(b"\r\n");
+                }
+                out
+            };
+
+            let mut reader = BufReader::new(&mut stream);
+            async fn send_expect(
+                reader: &mut BufReader<&mut tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
+                cmd: Vec<u8>,
+            ) -> std::result::Result<String, String> {
+                const MAX_REDIS_REPLY_BYTES: usize = 1024;
+                reader
+                    .get_mut()
+                    .write_all(&cmd)
+                    .await
+                    .map_err(|e| format!("redis probe write failed: {e}"))?;
+                reader
+                    .get_mut()
+                    .flush()
+                    .await
+                    .map_err(|e| format!("redis probe flush failed: {e}"))?;
+                let mut buf = Vec::with_capacity(64);
+                loop {
+                    let available = reader
+                        .fill_buf()
+                        .await
+                        .map_err(|e| format!("redis probe read failed: {e}"))?;
+                    if available.is_empty() {
+                        if buf.is_empty() {
+                            return Err("redis probe closed unexpectedly".to_string());
+                        }
+                        break;
+                    }
+                    if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                        let take = pos + 1;
+                        if buf.len() + take > MAX_REDIS_REPLY_BYTES {
+                            return Err(format!(
+                                "redis probe reply exceeded {MAX_REDIS_REPLY_BYTES} bytes"
+                            ));
+                        }
+                        buf.extend_from_slice(&available[..take]);
+                        reader.consume(take);
+                        break;
+                    }
+                    let remaining = MAX_REDIS_REPLY_BYTES.saturating_sub(buf.len());
+                    if available.len() > remaining {
+                        return Err(format!(
+                            "redis probe reply exceeded {MAX_REDIS_REPLY_BYTES} bytes without newline"
+                        ));
+                    }
+                    let len = available.len();
+                    buf.extend_from_slice(available);
+                    reader.consume(len);
+                }
+                let text = String::from_utf8_lossy(&buf);
+                Ok(text.trim().to_string())
+            }
+
+            let trunc = |s: &str| -> String { s.chars().take(200).collect() };
+
+            if let Some(password) = info.redis.password.as_deref().filter(|s| !s.is_empty()) {
+                let cmd =
+                    if let Some(user) = info.redis.username.as_deref().filter(|s| !s.is_empty()) {
+                        encode_cmd(&["AUTH", user, password])
+                    } else {
+                        encode_cmd(&["AUTH", password])
+                    };
+                let reply = send_expect(&mut reader, cmd).await?;
+                if !reply.eq_ignore_ascii_case("+OK") {
+                    return Err(format!("redis AUTH failed: {}", trunc(&reply)));
+                }
+            }
+            if info.redis.db != 0 {
+                let db_str = info.redis.db.to_string();
+                let reply = send_expect(&mut reader, encode_cmd(&["SELECT", &db_str])).await?;
+                if !reply.eq_ignore_ascii_case("+OK") {
+                    return Err(format!("redis SELECT failed: {}", trunc(&reply)));
+                }
+            }
+            let reply = send_expect(&mut reader, encode_cmd(&["PING"])).await?;
+            if reply.eq_ignore_ascii_case("+PONG") {
+                Ok(())
+            } else {
+                Err(format!(
+                    "redis PING returned unexpected reply: {}",
+                    trunc(&reply)
+                ))
+            }
+        };
+        return tokio::time::timeout(timeout, work).await.map_err(|_| {
+            format!("redis probe to {host_str}:{port} timed out after {timeout:?}")
+        })?;
+    }
+
+    info.addr = redis::ConnectionAddr::Tcp(host_str.clone(), port);
+    let client = redis::Client::open(info)
+        .map_err(|e| format!("redis probe invalid config for {host_str}:{port}: {e}"))?;
+    let work = async {
+        let mut conn = client
+            .get_multiplexed_async_connection()
+            .await
+            .map_err(|e| format!("redis probe failed for {host_str}:{port}: {e}"))?;
+        let reply: String = redis::cmd("PING")
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| format!("redis PING failed for {host_str}:{port}: {e}"))?;
+        if reply.eq_ignore_ascii_case("PONG") {
+            Ok(())
+        } else {
+            Err(format!("redis PING returned unexpected reply: {reply}"))
+        }
+    };
+    tokio::time::timeout(timeout, work)
+        .await
+        .map_err(|_| format!("redis probe to {host_str}:{port} timed out after {timeout:?}"))?
 }
 
 #[cfg(test)]
@@ -1466,5 +1640,157 @@ mod tests {
             "qual cleanup: deleted keys {hset_key} {stream_key} {list_key} {pipe_key}(+hash/list)"
         );
         eprintln!("qual done: hset={COMMANDS} xadd={COMMANDS} lpush={COMMANDS} publish={COMMANDS} cleaned keys");
+    }
+
+    #[tokio::test]
+    async fn redis_tls_probe_verifies_dns_sni_when_connecting_by_ip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let certified = rcgen::generate_simple_self_signed(vec!["redis.probe.test".to_string()])
+            .expect("generate DNS-only self-signed cert");
+        let cert_pem = certified.cert.pem();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+        let server_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .expect("server tls config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let mut buf = [0u8; 256];
+                    if tls.read(&mut buf).await.is_ok() {
+                        let _ = tls.write_all(b"+PONG\r\n").await;
+                        let _ = tls.flush().await;
+                    }
+                });
+            }
+        });
+
+        let ca_path =
+            std::env::temp_dir().join(format!("indra_redis_probe_ca_{}.pem", std::process::id()));
+        std::fs::write(&ca_path, &cert_pem).expect("write ca pem");
+        let tls_opts = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            verify_peer: true,
+            ca_cert_file: Some(ca_path.clone()),
+            ..Default::default()
+        };
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let endpoint = format!("rediss://redis.probe.test:{port}/0");
+        let ok = probe_redis_endpoint(
+            &endpoint,
+            "redis.probe.test",
+            ip,
+            port,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(
+            ok.is_ok(),
+            "matching DNS SNI must pass Redis TLS probe: {ok:?}"
+        );
+
+        let err = probe_redis_endpoint(
+            &endpoint,
+            "wrong.probe.test",
+            ip,
+            port,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect_err("wrong DNS SNI must fail Redis TLS probe");
+        let lower = err.to_lowercase();
+        assert!(
+            lower.contains("tls")
+                || lower.contains("cert")
+                || lower.contains("invalid")
+                || lower.contains("name"),
+            "unexpected error for wrong SNI: {err}"
+        );
+        let _ = std::fs::remove_file(&ca_path);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn redis_tls_probe_rejects_oversized_reply_without_newline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use tokio_rustls::TlsAcceptor;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let certified = rcgen::generate_simple_self_signed(vec!["redis.probe.test".to_string()])
+            .expect("generate self-signed cert");
+        let cert_pem = certified.cert.pem();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der());
+        let server_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .expect("server tls config");
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            if let Ok((tcp, _)) = listener.accept().await {
+                if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    let mut buf = [0u8; 256];
+                    if tls.read(&mut buf).await.is_ok() {
+                        let junk = vec![b'A'; 4096];
+                        let _ = tls.write_all(&junk).await;
+                        let _ = tls.flush().await;
+                    }
+                }
+            }
+        });
+
+        let ca_path = std::env::temp_dir().join(format!(
+            "indra_redis_oversized_ca_{}.pem",
+            std::process::id()
+        ));
+        std::fs::write(&ca_path, &cert_pem).expect("write ca pem");
+        let tls_opts = crate::cloud_tls::TlsClientOptions {
+            enable: true,
+            verify_peer: true,
+            ca_cert_file: Some(ca_path.clone()),
+            ..Default::default()
+        };
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let endpoint = format!("rediss://redis.probe.test:{port}/0");
+        let err = probe_redis_endpoint(
+            &endpoint,
+            "redis.probe.test",
+            ip,
+            port,
+            Some(&tls_opts),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect_err("oversized reply without newline must fail");
+        assert!(
+            err.contains("exceeded 1024 bytes"),
+            "expected bounded reply error, got: {err}"
+        );
+        let _ = std::fs::remove_file(&ca_path);
+        server.abort();
     }
 }

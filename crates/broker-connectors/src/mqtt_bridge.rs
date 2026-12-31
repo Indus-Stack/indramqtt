@@ -1,7 +1,7 @@
 //! Remote MQTT outbound bridge sink (INDRA-156).
 //!
 //! Forwards IndraMQTT events to an upstream MQTT broker (such as
-//! HiveMQ, AWS IoT Core, or another IndraMQTT cluster) with topic remapping and clean-room MQTT
+//! another MQTT broker, AWS IoT Core, or another IndraMQTT cluster) with topic remapping and clean-room MQTT
 //! 3.1.1 / 5.0 PUBLISH framing. QoS and retain flags are preserved
 //! unless overridden; packet identifiers cycle 1..=65535 per sink.
 //!
@@ -171,15 +171,8 @@ pub struct MqttBridgeSinkConfig {
 /// Render one bridge body template: `${topic}` takes the event
 /// topic, `${payload}` takes the raw event bytes as text.
 pub fn render_bridge_body(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>> {
-    let borrowed = [
-        ("topic", topic.to_string()),
-        ("payload", String::from_utf8_lossy(payload).into_owned()),
-    ];
-    let refs: Vec<(&str, String)> = borrowed
-        .iter()
-        .map(|(key, value)| (*key, value.clone()))
-        .collect();
-    render_template(template, &refs).map(String::into_bytes)
+    let vars = [("topic", topic.to_string())];
+    super::render_event_template(template, &vars, payload, None).map(String::into_bytes)
 }
 
 impl MqttBridgeSinkConfig {
@@ -1154,6 +1147,7 @@ pub struct MqttBridgeSink {
     packet_id: AtomicU32,
     sent_batches: AtomicU64,
     sent_records: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl MqttBridgeSink {
@@ -1171,7 +1165,15 @@ impl MqttBridgeSink {
             packet_id: AtomicU32::new(0),
             sent_batches: AtomicU64::new(0),
             sent_records: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &MqttBridgeSinkConfig {
@@ -1201,15 +1203,23 @@ impl MqttBridgeSink {
     /// per-ack timeouts clamped to `2*keep_alive` (bounded `2..=15s`)
     /// and a 60s batch deadline. Unhealthy remote brokers abort.
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
             return Ok(());
         }
         let mut guard = crate::BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
         let v50 = self.config.protocol == MqttBridgeProtocol::V50;
@@ -1252,17 +1262,10 @@ impl MqttBridgeSink {
         }
     }
 
-    /// Validate + buffer one event with remapping, overrides and a
-    /// fresh packet id. Errors when the inflight cap is reached.
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<BridgeRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "mqtt bridge row requires a non-empty topic".to_string(),
-            ));
-        }
-        if self.buffer.lock().len() >= self.config.effective_inflight() {
-            return Err(ConnectorError::Connection(
-                "mqtt bridge inflight limit reached".to_string(),
             ));
         }
         let millis = now_millis();
@@ -1278,23 +1281,171 @@ impl MqttBridgeSink {
         } else {
             0
         };
-        Ok(self.buffer.lock().push(BridgeRow {
+        Ok(BridgeRow {
             topic: mapped,
             payload: body,
             qos: out_qos,
             retain,
             packet_id,
-        }))
+        })
+    }
+
+    async fn send_entries_direct(&self, rows: Vec<BridgeRow>) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let v50 = self.config.protocol == MqttBridgeProtocol::V50;
+        let mut packets = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let bytes = encode_publish(
+                &row.topic,
+                row.qos,
+                row.retain,
+                row.packet_id,
+                &row.payload,
+                v50,
+            )?;
+            packets.push(SerializedMqttPacket {
+                bytes,
+                topic: row.topic.clone(),
+                qos: row.qos,
+                packet_id: row.packet_id,
+                retain: row.retain,
+                payload: row.payload.clone(),
+            });
+        }
+        let record_count = rows.len() as u64;
+        async {
+            self.transport.connect().await?;
+            self.transport.publish_batch(&packets).await?;
+            self.backoff.lock().success();
+            self.sent_batches.fetch_add(1, Ordering::Relaxed);
+            self.sent_records.fetch_add(record_count, Ordering::Relaxed);
+            Ok::<(), ConnectorError>(())
+        }
+        .await
+    }
+
+    /// Validate + buffer one event with remapping, overrides and a
+    /// fresh packet id. Errors when the inflight cap is reached.
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
+        let mut buffer = self.buffer.lock();
+        if buffer.len() >= self.config.effective_inflight() {
+            return Err(ConnectorError::Connection(
+                "mqtt bridge inflight limit reached".to_string(),
+            ));
+        }
+        Ok(buffer.push(row))
     }
 }
 
 #[async_trait]
 impl Sink for MqttBridgeSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.build_row(topic, payload, qos)?;
+            return self.send_entries_direct(vec![row]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn send_batch(&self, items: &[crate::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
+            for (index, item) in items.iter().enumerate() {
+                let built = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    self.build_row(&item.topic, &item.payload, item.qos)
+                });
+                match built {
+                    Ok(row) => {
+                        rows.push(row);
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
+            }
+            if rows.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.send_entries_direct(rows).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
+        }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
+        for (index, item) in items.iter().enumerate() {
+            let buffered = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
+            match buffered {
+                Ok(should_flush) => {
+                    valid_indices.push(index);
+                    if should_flush {
+                        self.flush().await?;
+                    }
+                }
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     /// Drain the buffer through the lifecycle entry.
@@ -1305,6 +1456,11 @@ impl Sink for MqttBridgeSink {
 
     fn pending_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

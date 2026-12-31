@@ -718,7 +718,7 @@ async fn connectors_survive_restart() {
     let (status, created) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "w023-http-conn", "type": "pgsql"}),
+            json!({"name": "w023-http-conn", "type": "console"}),
             &token,
         )
         .await;
@@ -785,7 +785,7 @@ async fn connector_delete_survives_restart() {
         let (status, _) = server
             .post_auth(
                 "/api/v1/connectors",
-                json!({"name": name, "type": "pgsql"}),
+                json!({"name": name, "type": "pgsql", "server": "1.2.3.4:5432"}),
                 &token,
             )
             .await;
@@ -874,7 +874,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     let (status, _) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "tk03-dup-conn", "type": "pgsql"}),
+            json!({"name": "tk03-dup-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -884,7 +884,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     let (status, body) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "tk03-dup-conn", "type": "pgsql"}),
+            json!({"name": "tk03-dup-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -898,7 +898,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     let (status, body) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"id": "tk03-dup-conn", "type": "pgsql"}),
+            json!({"id": "tk03-dup-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -912,7 +912,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     let (status, _) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "tk03-other-conn", "type": "pgsql"}),
+            json!({"name": "tk03-other-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -923,7 +923,7 @@ async fn connector_duplicate_create_rejected_without_poisoning() {
     let (status, _) = server
         .put_auth(
             "/api/v1/connectors/tk03-dup-conn",
-            json!({"type": "pgsql", "enable": true}),
+            json!({"type": "pgsql", "server": "1.2.3.4:5432", "enable": true}),
             &token,
         )
         .await;
@@ -995,7 +995,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     let (status, created) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "w317-list-conn", "type": "pgsql"}),
+            json!({"name": "w317-list-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -1040,7 +1040,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     let (status, body) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "w317-list-conn", "type": "pgsql"}),
+            json!({"name": "w317-list-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -1049,7 +1049,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     let (status, body) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"id": "w317-list-conn", "type": "pgsql"}),
+            json!({"id": "w317-list-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -1085,7 +1085,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     let (status, _) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "w317-exact", "type": "pgsql"}),
+            json!({"name": "w317-exact", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -1115,7 +1115,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     let (status, _) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "w317-guarded", "type": "pgsql"}),
+            json!({"name": "w317-guarded", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -1166,7 +1166,7 @@ async fn w317_connectors_list_create_delete_round_trip() {
     let (status, _) = server
         .post_auth(
             "/api/v1/connectors",
-            json!({"name": "w317-fire-conn", "type": "pgsql"}),
+            json!({"name": "w317-fire-conn", "type": "pgsql", "server": "1.2.3.4:5432"}),
             &token,
         )
         .await;
@@ -1481,7 +1481,7 @@ async fn ap05_connectors_typed_round_trip() {
         ),
         (
             "ap05-conn-pgsql",
-            json!({"type": "pgsql", "name": "ap05-conn-pgsql"}),
+            json!({"type": "pgsql", "name": "ap05-conn-pgsql", "server": "1.2.3.4:5432"}),
             "pgsql:ap05-conn-pgsql",
         ),
     ];
@@ -1502,7 +1502,7 @@ async fn ap05_connectors_typed_round_trip() {
         let (status, _) = server
                 .put_auth(
                     &format!("/api/v1/connectors/{key}"),
-                    json!({"type": created["type"].clone(), "name": bare, "description": "ap05", "url": "http://1.2.3.4:9"}),
+                    json!({"type": created["type"].clone(), "name": bare, "description": "ap05", "url": "http://1.2.3.4:9", "server": "1.2.3.4:5432"}),
                     &token,
                 )
                 .await;

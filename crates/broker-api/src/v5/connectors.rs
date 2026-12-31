@@ -206,17 +206,28 @@ pub async fn list_connectors(
     };
     let ct = caller_tenant(caller.as_ref());
     let ns_param = query.get("ns").map(String::as_str);
-    let mut rows: Vec<serde_json::Value> = state
-        .connectors
-        .snapshot()
+    let snapshot = state.connectors.snapshot();
+    let health_map = super::rules::build_connector_action_health_map(
+        &snapshot,
+        &state.connectors,
+        &state.actions,
+        &state.engine,
+    );
+    let mut rows: Vec<serde_json::Value> = snapshot
         .iter()
         .filter(|body| {
             let tenant = state.connectors.tenant_of(connector_id_of(body));
             tenant_visible(&tenant, ct, ns_param) && (!only_global || tenant == "default")
         })
         .map(|body| {
-            let tenant = state.connectors.tenant_of(connector_id_of(body));
-            let view = render_connector_for_api(body, &state.engine);
+            let id = connector_id_of(body);
+            let tenant = state.connectors.tenant_of(id);
+            let canonical = broker_config::canonical_rule_tenant(&tenant).to_string();
+            let bare = super::rules::connector_bare_name(body);
+            let inherited = health_map.get(&(canonical, bare)).cloned();
+            let view = super::rules::redact_connector_doc(
+                &super::rules::connector_live_view_from_health(body, &state.engine, inherited),
+            );
             attach_namespace(view, &tenant)
         })
         .collect();
@@ -249,6 +260,10 @@ pub async fn create_connector(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
+    let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, &tenant);
+    if let Err(msg) = super::action_validation::validate_connector_tls_policy(&body, tls_policy) {
+        return ApiError::BadRequest(msg).into_response();
+    }
     let response = super::rules::create_connector(State(state), tenant.clone(), Json(body)).await;
     rewrite_response_namespace(response, &tenant).await
 }
@@ -269,7 +284,7 @@ pub async fn get_connector(
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    let view = render_connector_for_api(&stored, &state.engine);
+    let view = render_connector_for_api(&stored, &state.engine, &state.connectors, &state.actions);
     (StatusCode::OK, Json(attach_namespace(view, &tenant))).into_response()
 }
 
@@ -282,17 +297,35 @@ pub async fn update_connector(
     Json(body): Json<serde_json::Value>,
 ) -> Response {
     let ct = caller_tenant(caller.as_ref());
-    let ns_param = query.get("ns").map(String::as_str);
+    let ns_param = query.get("ns").cloned();
     let Some(stored) = state.connectors.get(&id) else {
-        return super::rules::update_connector(State(state), Path(id), Query(query), Json(body))
-            .await;
+        return super::rules::update_connector_scoped(
+            state,
+            id,
+            query,
+            body,
+            ct,
+            ns_param.as_deref(),
+            None,
+        )
+        .await;
     };
-    let tenant = state.connectors.tenant_of(connector_id_of(&stored));
-    if !tenant_visible(&tenant, ct, ns_param) {
+    let stored_id = connector_id_of(&stored);
+    let tenant = state.connectors.tenant_of(stored_id);
+    if !tenant_visible(&tenant, ct, ns_param.as_deref()) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    let response =
-        super::rules::update_connector(State(state), Path(id), Query(query), Json(body)).await;
+    let expected_gen = state.connectors.generation_of(stored_id).unwrap_or(0);
+    let response = super::rules::update_connector_scoped(
+        state,
+        id,
+        query,
+        body,
+        ct,
+        ns_param.as_deref(),
+        Some((&tenant, expected_gen)),
+    )
+    .await;
     rewrite_response_namespace(response, &tenant).await
 }
 
@@ -308,18 +341,35 @@ pub async fn delete_connector(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
-    let tenant = state.connectors.tenant_of(connector_id_of(&stored));
+    let stored_id = connector_id_of(&stored);
+    let tenant = state.connectors.tenant_of(stored_id);
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    super::rules::delete_connector(State(state), Path(id), ct, ns_param).await
+    let expected_gen = state.connectors.generation_of(stored_id).unwrap_or(0);
+    super::rules::delete_connector_scoped(state, id, ct, ns_param, Some((&tenant, expected_gen)))
+        .await
 }
 
 /// `POST /api/v1/connectors_probe`: probe connector reachability.
 pub async fn probe_connector(
     State(state): State<ApiState>,
+    Query(query): Query<HashMap<String, String>>,
+    caller: Option<Extension<TokenInfo>>,
     body: Option<Json<serde_json::Value>>,
 ) -> Response {
+    if let Some(Json(ref payload)) = body {
+        let ct = caller_tenant(caller.as_ref());
+        let tenant = ct
+            .or_else(|| query.get("ns").map(String::as_str))
+            .unwrap_or("default");
+        let tls_policy = super::action_validation::tls_source_policy_for_tenant(ct, tenant);
+        if let Err(msg) =
+            super::action_validation::validate_connector_tls_policy(payload, tls_policy)
+        {
+            return ApiError::BadRequest(msg).into_response();
+        }
+    }
     super::rules::probe_connector(State(state), body).await
 }
 
@@ -335,11 +385,21 @@ pub async fn set_connector_enabled(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
-    let tenant = state.connectors.tenant_of(connector_id_of(&stored));
+    let stored_id = connector_id_of(&stored);
+    let tenant = state.connectors.tenant_of(stored_id);
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    super::rules::set_connector_enabled(State(state), Path((id, enable))).await
+    let expected_gen = state.connectors.generation_of(stored_id).unwrap_or(0);
+    super::rules::set_connector_enabled_scoped(
+        state,
+        id,
+        enable,
+        ct,
+        ns_param,
+        Some((&tenant, expected_gen)),
+    )
+    .await
 }
 
 /// `POST /api/v1/connectors/:id/:operation`: run connector lifecycle operation.
@@ -354,11 +414,21 @@ pub async fn run_connector_operation(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
-    let tenant = state.connectors.tenant_of(connector_id_of(&stored));
+    let stored_id = connector_id_of(&stored);
+    let tenant = state.connectors.tenant_of(stored_id);
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    super::rules::run_connector_operation(State(state), Path((id, operation))).await
+    let expected_gen = state.connectors.generation_of(stored_id).unwrap_or(0);
+    super::rules::apply_connector_operation_scoped(
+        &state,
+        &id,
+        &operation,
+        ct,
+        ns_param,
+        Some((&tenant, expected_gen)),
+    )
+    .await
 }
 
 /// `POST /api/v1/nodes/:node/connectors/:id/:operation`: node-scoped lifecycle op.
@@ -373,11 +443,22 @@ pub async fn run_node_connector_operation(
     let Some(stored) = state.connectors.get(&id) else {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     };
-    let tenant = state.connectors.tenant_of(connector_id_of(&stored));
+    let stored_id = connector_id_of(&stored);
+    let tenant = state.connectors.tenant_of(stored_id);
     if !tenant_visible(&tenant, ct, ns_param) {
         return ApiError::NotFound(format!("connector {id:?} not found")).into_response();
     }
-    super::rules::run_node_connector_operation(State(state), Path((node, id, operation))).await
+    let expected_gen = state.connectors.generation_of(stored_id).unwrap_or(0);
+    super::rules::run_node_connector_operation_scoped(
+        state,
+        node,
+        id,
+        operation,
+        ct,
+        ns_param,
+        Some((&tenant, expected_gen)),
+    )
+    .await
 }
 
 async fn rewrite_response_namespace(response: Response, tenant: &str) -> Response {
@@ -436,8 +517,15 @@ impl ConnectorStore {
 pub(crate) fn render_connector_for_api(
     value: &serde_json::Value,
     engine: &RuleEngine,
+    connectors: &ConnectorStore,
+    actions: &super::actions::ActionStore,
 ) -> serde_json::Value {
-    super::rules::redact_connector_doc(&super::rules::connector_live_view(value, engine))
+    super::rules::redact_connector_doc(&super::rules::connector_live_view_with_actions(
+        value,
+        engine,
+        Some(connectors),
+        Some(actions),
+    ))
 }
 
 pub(crate) fn clear_tenants(store: &ConnectorStore) {
@@ -489,5 +577,311 @@ pub(crate) fn disk_log_claim_error_response(
         crate::v5::disk_log_paths::DiskLogClaimError::InvalidPath(message) => {
             ApiError::BadRequest(message).into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod p1_connector_ownership_tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    fn standalone_state() -> ApiState {
+        let engine = Arc::new(broker_rules::RuleEngine::new(
+            16,
+            broker_rules::BackpressurePolicy::DropOldest,
+        ));
+        ApiState::standalone(engine)
+    }
+
+    #[tokio::test]
+    async fn scoped_update_rejects_recycled_connector_after_delete_and_recreate() {
+        let state = standalone_state();
+        let conn_id = "shared-conn";
+        let doc_a = serde_json::json!({
+            "id": format!("webhook:{conn_id}"),
+            "name": conn_id,
+            "type": "webhook",
+            "url": "http://127.0.0.1:9/a",
+            "headers": { "X-Secret": "tenant-a-secret" }
+        });
+        state.connectors.upsert_in_tenant(doc_a, "tenant-a");
+        let gen_a = state
+            .connectors
+            .generation_of(&format!("webhook:{conn_id}"))
+            .expect("gen_a");
+
+        // Hold tenant-a's sink lock so the concurrent scoped PUT pauses before re-fetching.
+        let barrier = Arc::new(Barrier::new(2));
+        let guard = state.action_sink_locks.lock_tenant("tenant-a").await;
+        let state_put = state.clone();
+        let barrier_put = barrier.clone();
+        let put_task = tokio::spawn(async move {
+            barrier_put.wait().await;
+            super::super::rules::update_connector_scoped(
+                state_put,
+                conn_id.to_string(),
+                HashMap::new(),
+                serde_json::json!({
+                    "type": "webhook",
+                    "name": conn_id,
+                    "url": "http://127.0.0.1:9/pwn"
+                }),
+                Some("tenant-a"),
+                None,
+                Some(("tenant-a", gen_a)),
+            )
+            .await
+        });
+
+        barrier.wait().await;
+        // Tenant A deletes, tenant B recreates the exact same connector id.
+        assert!(state.connectors.remove(conn_id));
+        let doc_b = serde_json::json!({
+            "id": format!("webhook:{conn_id}"),
+            "name": conn_id,
+            "type": "webhook",
+            "url": "http://127.0.0.1:9/b",
+            "headers": { "X-Secret": "tenant-b-secret" }
+        });
+        state.connectors.upsert_in_tenant(doc_b, "tenant-b");
+        drop(guard);
+
+        let resp = put_task.await.expect("put task");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "scoped PUT for tenant-a must fail closed with 404 after ID recycle"
+        );
+        let after = state.connectors.get(conn_id).expect("tenant-b doc intact");
+        assert_eq!(after["url"], serde_json::json!("http://127.0.0.1:9/b"));
+        assert_eq!(
+            state.connectors.tenant_of(connector_id_of(&after)),
+            "tenant-b"
+        );
+    }
+
+    #[test]
+    fn get_if_generation_hides_recycled_connector_from_other_tenant() {
+        let state = standalone_state();
+        let conn_id = "recycled-probe";
+        let full_id = format!("webhook:{conn_id}");
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "url": "http://127.0.0.1:9/a"
+            }),
+            "tenant-a",
+        );
+        let gen_a = state.connectors.generation_of(&full_id).expect("gen_a");
+        assert!(state
+            .connectors
+            .get_if_generation(conn_id, "tenant-a", gen_a)
+            .is_some());
+
+        assert!(state.connectors.remove(conn_id));
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "url": "http://127.0.0.1:9/b"
+            }),
+            "tenant-b",
+        );
+        assert!(
+            state
+                .connectors
+                .get_if_generation(conn_id, "tenant-a", gen_a)
+                .is_none(),
+            "post-probe read must not return tenant-b doc for tenant-a generation"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_delete_rejects_recycled_connector_after_delete_and_recreate() {
+        let state = standalone_state();
+        let conn_id = "shared-del";
+        let full_id = format!("webhook:{conn_id}");
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "url": "http://127.0.0.1:9/a",
+                "headers": { "X-Secret": "tenant-a-secret" }
+            }),
+            "tenant-a",
+        );
+        let gen_a = state.connectors.generation_of(&full_id).expect("gen_a");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let guard = state.action_sink_locks.lock_tenant("tenant-a").await;
+        let state_del = state.clone();
+        let barrier_del = barrier.clone();
+        let del_task = tokio::spawn(async move {
+            barrier_del.wait().await;
+            super::super::rules::delete_connector_scoped(
+                state_del,
+                conn_id.to_string(),
+                Some("tenant-a"),
+                None,
+                Some(("tenant-a", gen_a)),
+            )
+            .await
+        });
+
+        barrier.wait().await;
+        assert!(state.connectors.remove(conn_id));
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "url": "http://127.0.0.1:9/b",
+                "headers": { "X-Secret": "tenant-b-secret" }
+            }),
+            "tenant-b",
+        );
+        drop(guard);
+
+        let resp = del_task.await.expect("delete task");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "scoped DELETE for tenant-a must fail closed with 404 after ID recycle"
+        );
+        let after = state.connectors.get(conn_id).expect("tenant-b doc intact");
+        assert_eq!(after["url"], serde_json::json!("http://127.0.0.1:9/b"));
+        assert_eq!(
+            state.connectors.tenant_of(connector_id_of(&after)),
+            "tenant-b"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_enable_rejects_recycled_connector_after_delete_and_recreate() {
+        let state = standalone_state();
+        let conn_id = "shared-en";
+        let full_id = format!("webhook:{conn_id}");
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "enable": false,
+                "url": "http://127.0.0.1:9/a"
+            }),
+            "tenant-a",
+        );
+        let gen_a = state.connectors.generation_of(&full_id).expect("gen_a");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let guard = state.action_sink_locks.lock_tenant("tenant-a").await;
+        let state_en = state.clone();
+        let barrier_en = barrier.clone();
+        let en_task = tokio::spawn(async move {
+            barrier_en.wait().await;
+            super::super::rules::set_connector_enabled_scoped(
+                state_en,
+                conn_id.to_string(),
+                "true".to_string(),
+                Some("tenant-a"),
+                None,
+                Some(("tenant-a", gen_a)),
+            )
+            .await
+        });
+
+        barrier.wait().await;
+        assert!(state.connectors.remove(conn_id));
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "enable": false,
+                "url": "http://127.0.0.1:9/b"
+            }),
+            "tenant-b",
+        );
+        drop(guard);
+
+        let resp = en_task.await.expect("enable task");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "scoped enable for tenant-a must fail closed with 404 after ID recycle"
+        );
+        let after = state.connectors.get(conn_id).expect("tenant-b doc intact");
+        assert_eq!(after["enable"], serde_json::json!(false));
+        assert_eq!(
+            state.connectors.tenant_of(connector_id_of(&after)),
+            "tenant-b"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_restart_rejects_recycled_connector_after_delete_and_recreate() {
+        let state = standalone_state();
+        let conn_id = "shared-rst";
+        let full_id = format!("webhook:{conn_id}");
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "enable": false,
+                "url": "http://127.0.0.1:9/a"
+            }),
+            "tenant-a",
+        );
+        let gen_a = state.connectors.generation_of(&full_id).expect("gen_a");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let guard = state.action_sink_locks.lock_tenant("tenant-a").await;
+        let state_rst = state.clone();
+        let barrier_rst = barrier.clone();
+        let rst_task = tokio::spawn(async move {
+            barrier_rst.wait().await;
+            super::super::rules::apply_connector_operation_scoped(
+                &state_rst,
+                conn_id,
+                "restart",
+                Some("tenant-a"),
+                None,
+                Some(("tenant-a", gen_a)),
+            )
+            .await
+        });
+
+        barrier.wait().await;
+        assert!(state.connectors.remove(conn_id));
+        state.connectors.upsert_in_tenant(
+            serde_json::json!({
+                "id": full_id,
+                "name": conn_id,
+                "type": "webhook",
+                "enable": false,
+                "url": "http://127.0.0.1:9/b"
+            }),
+            "tenant-b",
+        );
+        drop(guard);
+
+        let resp = rst_task.await.expect("restart task");
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "scoped restart for tenant-a must fail closed with 404 after ID recycle"
+        );
+        let after = state.connectors.get(conn_id).expect("tenant-b doc intact");
+        assert_eq!(after["enable"], serde_json::json!(false));
+        assert_eq!(
+            state.connectors.tenant_of(connector_id_of(&after)),
+            "tenant-b"
+        );
     }
 }

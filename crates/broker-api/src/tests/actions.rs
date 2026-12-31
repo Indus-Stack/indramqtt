@@ -89,7 +89,7 @@ async fn actions_list_create_delete_round_trip() {
         )
         .await;
     assert_eq!(status, 400, "unknown action kind must be 400");
-    assert_eq!(body["code"], json!("ALREADY_EXISTS"));
+    assert_eq!(body["code"], json!("BAD_REQUEST"));
     // Create one action.
     let (status, body) = server
         .post_auth(
@@ -246,9 +246,13 @@ async fn sb16_action_limit_create_file_and_boot() {
         .filter_map(|row| row["name"].as_str())
         .collect();
     assert!(names.contains(&"action_limit_exceeded"), "{names:?}");
+    let (ns_status, _) = server
+        .post_auth("/api/v1/mt/ns/sb16-other", json!({}), &token)
+        .await;
+    assert!(ns_status == 200 || ns_status == 201 || ns_status == 204);
     let (status, body) = server
         .post_auth(
-            "/api/v1/actions",
+            "/api/v1/actions?ns=sb16-other",
             json!({"name": "limit-one-more", "type": "console"}),
             &token,
         )
@@ -1669,6 +1673,7 @@ async fn action_types_lists_documented_names() {
         "mysql",
         "oracle",
         "sqlserver",
+        "timescale",
         "redshift",
         "alloydb",
         "cockroachdb",
@@ -1679,14 +1684,16 @@ async fn action_types_lists_documented_names() {
             "type list holds the documented ready kind {ready}"
         );
     }
-    // New device kinds have no reference schema and stay out of the
-    // documented listing until the contract lands.
-    for unlisted in ["opc_ua", "sparkplug_b"] {
+    for ready in ["opc_ua", "sparkplug_b", "console"] {
         assert!(
-            !kinds.contains(unlisted),
-            "type list stays without the unlisted kind {unlisted}"
+            kinds.contains(ready),
+            "type list holds the ready kind {ready}"
         );
     }
+    assert!(
+        !kinds.contains("webhook"),
+        "webhook alias must not be listed alongside http"
+    );
     for name in &kinds {
         assert!(
             broker_config::is_kind_ready(name),
@@ -1756,7 +1763,7 @@ async fn ap05_http_action_typed_round_trip() {
         )
         .await;
     assert_eq!(status, 400);
-    assert_eq!(bad["code"], json!("ALREADY_EXISTS"));
+    assert_eq!(bad["code"], json!("BAD_REQUEST"));
     let (status, missing) = server
         .get_auth("/api/v1/actions/webhook:no-such", &token)
         .await;
@@ -1805,7 +1812,12 @@ async fn ap05_mqtt_kafka_actions_typed_round_trip() {
             )
             .await;
         assert_eq!(status, 400, "{kind} action must be refused: {body}");
-        assert_eq!(body["code"], json!("ALREADY_EXISTS"), "{kind}");
+        let expected_code = if kind == "s3_tables" {
+            "BAD_REQUEST"
+        } else {
+            "ALREADY_EXISTS"
+        };
+        assert_eq!(body["code"], json!(expected_code), "{kind}");
         assert!(
             body["message"]
                 .as_str()
@@ -1882,6 +1894,18 @@ async fn ap05_typed_action_fires_through_the_rule_path() {
     }
     let (server, state) = TestServer::start().await;
     let token = server.login_as_admin().await;
+    let (c_status, c_body) = server
+        .post_auth(
+            "/api/v1/connectors",
+            json!({
+                "type": "webhook",
+                "name": "ap05-up",
+                "url": "https://93.184.216.34",
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(c_status, 201, "create parent connector: {c_body}");
     let (status, _) = server
         .post_auth(
             "/api/v1/actions",

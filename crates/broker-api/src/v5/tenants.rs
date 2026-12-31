@@ -24,6 +24,10 @@ struct PutTenantLimitsRequest {
     #[serde(default)]
     max_rules: Option<u32>,
     #[serde(default)]
+    max_connectors_per_tenant: Option<u32>,
+    #[serde(default)]
+    max_actions_per_tenant: Option<u32>,
+    #[serde(default)]
     version: Option<u64>,
 }
 
@@ -58,6 +62,21 @@ fn quota_to_json(quota: TenantQuota, version: Option<u64>) -> serde_json::Value 
     );
     if let Some(max_rules) = quota.max_rules {
         obj.insert("max_rules".to_string(), serde_json::json!(max_rules));
+    }
+    if quota.max_connectors_per_tenant
+        != broker_session::tenant_limits::DEFAULT_MAX_CONNECTORS_PER_TENANT
+    {
+        obj.insert(
+            "max_connectors_per_tenant".to_string(),
+            serde_json::json!(quota.max_connectors_per_tenant),
+        );
+    }
+    if quota.max_actions_per_tenant != broker_session::tenant_limits::DEFAULT_MAX_ACTIONS_PER_TENANT
+    {
+        obj.insert(
+            "max_actions_per_tenant".to_string(),
+            serde_json::json!(quota.max_actions_per_tenant),
+        );
     }
     if let Some(v) = version {
         obj.insert("version".to_string(), serde_json::json!(v));
@@ -516,6 +535,12 @@ pub async fn put_tenant_limits(
         max_connections: req.max_connections,
         max_msg_rate: req.max_msg_rate,
         max_rules: req.max_rules,
+        max_connectors_per_tenant: req
+            .max_connectors_per_tenant
+            .unwrap_or_else(broker_session::tenant_limits::default_max_connectors_per_tenant),
+        max_actions_per_tenant: req
+            .max_actions_per_tenant
+            .unwrap_or_else(broker_session::tenant_limits::default_max_actions_per_tenant),
     };
     let _quota_tx = state
         .quota_tx_lock
@@ -738,6 +763,7 @@ mod tests {
                     max_connections: Some(10),
                     max_msg_rate: Some(20),
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
                 None,
             ))
@@ -824,6 +850,7 @@ mod tests {
                 max_connections: Some(15),
                 max_msg_rate: Some(50),
                 max_rules: None,
+                ..TenantQuota::default()
             })
         );
     }
@@ -910,6 +937,7 @@ mod tests {
                 max_connections: Some(1),
                 max_msg_rate: None,
                 max_rules: None,
+                ..TenantQuota::default()
             },
             Some(100),
         )
@@ -965,6 +993,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: Some(10),
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
                 Some(10),
             )
@@ -976,6 +1005,7 @@ mod tests {
                     max_connections: Some(50),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
                 Some(5),
             )
@@ -1072,6 +1102,7 @@ mod tests {
                     max_connections: Some(2),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
                 Some(10),
             ))
@@ -1083,6 +1114,7 @@ mod tests {
                     max_connections: Some(25),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
                 Some(5),
             ))
@@ -1122,6 +1154,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
                 Some(10),
             )
@@ -1224,6 +1257,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
                 Some(10),
             )),

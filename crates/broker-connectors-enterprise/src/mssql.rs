@@ -274,13 +274,19 @@ impl MssqlSinkConfig {
         }
         if let MssqlQueryMode::CustomUpsert { sql_template } = &self.query_mode {
             validate_mssql_sql_template(sql_template)?;
-            let mut referenced = broker_connectors::postgres::referenced_params(sql_template)?;
-            referenced.sort_unstable();
-            referenced.dedup();
-            if referenced.is_empty() || referenced.iter().any(|n| *n == 0 || *n > 5) {
-                return Err(ConnectorError::Dispatch(format!(
-                    "mssql sql_template must reference $1..$5, got {referenced:?}"
-                )));
+            let compiled = broker_connectors::postgres::compile_template_sql(
+                sql_template,
+                broker_connectors::postgres::SqlPlaceholderStyle::AtP,
+            );
+            if compiled.params.is_empty() {
+                let mut referenced = broker_connectors::postgres::referenced_params(sql_template)?;
+                referenced.sort_unstable();
+                referenced.dedup();
+                if referenced.is_empty() || referenced.iter().any(|n| *n == 0 || *n > 5) {
+                    return Err(ConnectorError::Dispatch(format!(
+                        "mssql sql_template must reference $1..$5, got {referenced:?}"
+                    )));
+                }
             }
         }
         if self.batch_size == Some(0) {
@@ -1121,8 +1127,9 @@ impl DriverMssqlTransport {
         use tokio_util::compat::TokioAsyncWriteCompatExt;
         install_mssql_tls_provider();
         let addr = driver.get_addr().to_string();
+        let connect_timeout = self.timeout.min(Duration::from_secs(3));
         let tcp = tokio::time::timeout(
-            self.timeout,
+            connect_timeout,
             tokio::net::TcpStream::connect(driver.get_addr()),
         )
         .await
@@ -1191,14 +1198,62 @@ impl MssqlTransport for DriverMssqlTransport {
             ),
             MssqlQueryMode::CustomUpsert { sql_template } => sql_template.clone(),
         };
-        let statement = driver_sql(&template);
+        let compiled = broker_connectors::postgres::compile_template_sql(
+            &template,
+            broker_connectors::postgres::SqlPlaceholderStyle::AtP,
+        );
+        let statement = if compiled.params.is_empty() {
+            driver_sql(&template)
+        } else {
+            compiled.sql.clone()
+        };
         for row in &rows {
             let mut query = tiberius::Query::new(statement.as_str());
-            query.bind(driver_datetimeoffset(row.time_ms));
-            query.bind(row.topic.as_str());
-            query.bind(row.client_id.as_str());
-            query.bind(i64::from(row.qos));
-            query.bind(row.payload_json.as_str());
+            let resolved_params = if compiled.params.is_empty() {
+                None
+            } else {
+                let topic = Topic::new(row.topic.clone())
+                    .map_err(|e| ConnectorError::Dispatch(format!("invalid mssql topic: {e}")))?;
+                let qos = match row.qos {
+                    0 => QoS::AtMostOnce,
+                    1 => QoS::AtLeastOnce,
+                    _ => QoS::ExactlyOnce,
+                };
+                let payload = Bytes::from(row.payload_json.clone());
+                Some(broker_connectors::postgres::resolve_sql_params(
+                    &compiled.params,
+                    &topic,
+                    qos,
+                    &payload,
+                ))
+            };
+            if let Some(resolved) = &resolved_params {
+                for (name, param) in compiled.params.iter().zip(resolved.iter()) {
+                    let key = name.trim();
+                    match param {
+                        broker_connectors::postgres::SqlParam::Null
+                            if key == "clientid" || key == "client_id" =>
+                        {
+                            query.bind(row.client_id.as_str());
+                        }
+                        broker_connectors::postgres::SqlParam::Null => {
+                            query.bind(Option::<&str>::None);
+                        }
+                        broker_connectors::postgres::SqlParam::Bool(b) => query.bind(*b),
+                        broker_connectors::postgres::SqlParam::Int(i) => query.bind(*i),
+                        broker_connectors::postgres::SqlParam::Float(f) => query.bind(*f),
+                        broker_connectors::postgres::SqlParam::Text(s) => {
+                            query.bind(s.as_str());
+                        }
+                    }
+                }
+            } else {
+                query.bind(driver_datetimeoffset(row.time_ms));
+                query.bind(row.topic.as_str());
+                query.bind(row.client_id.as_str());
+                query.bind(i64::from(row.qos));
+                query.bind(row.payload_json.as_str());
+            }
             match tokio::time::timeout(self.timeout, query.execute(&mut *client)).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => {
@@ -1493,7 +1548,9 @@ impl Sink for MssqlSink {
             return Ok(());
         }
         for item in items {
-            self.buffer_row(&item.topic, &item.payload, item.qos)?;
+            broker_connectors::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            })?;
         }
         self.flush().await
     }
@@ -1744,11 +1801,13 @@ mod tests {
                 topic: first,
                 payload: Bytes::from_static(br#"{"client_id":"d7","v":1}"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
             SinkBatchItem {
                 topic: second,
                 payload: Bytes::from_static(br#"{"client_id":"d7","v":2}"#),
                 qos: QoS::AtLeastOnce,
+                raw_payload: None,
             },
         ])
         .await
@@ -2361,5 +2420,25 @@ mod tests {
         let transport = Arc::new(MockMssqlTransport::default());
         let sink = MssqlSink::new(config, transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[test]
+    fn cn16_sql_template_compiles_to_at_p_binds() {
+        let mut cfg = test_config();
+        cfg.query_mode = MssqlQueryMode::CustomUpsert {
+            sql_template:
+                "INSERT INTO t(clientid, topic, temp, payload) VALUES (${clientid}, ${topic}, ${temp}, ${payload})"
+                    .to_string(),
+        };
+        assert!(cfg.validate().is_ok());
+        let compiled = broker_connectors::postgres::compile_template_sql(
+            "INSERT INTO t(clientid, topic, temp, payload) VALUES (${clientid}, ${topic}, ${temp}, ${payload})",
+            broker_connectors::postgres::SqlPlaceholderStyle::AtP,
+        );
+        assert_eq!(
+            compiled.params,
+            vec!["clientid", "topic", "temp", "payload"]
+        );
+        assert!(compiled.sql.contains("VALUES (@P1, @P2, @P3, @P4)"));
     }
 }

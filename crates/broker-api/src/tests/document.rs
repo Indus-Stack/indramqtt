@@ -136,7 +136,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
                        "connector": "mv02c-es",
                        "parameters": {"action": "create", "index": "events2",
                                       "id": "id-${seq}",
-                                      "doc": "{\"topic\":\"${topic}\"}",
+                                      "doc": "{\"topic\":\"${topic}\",\"payload\":${payload}}",
                                       "overwrite": false}}),
             &token,
         )
@@ -153,27 +153,21 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
     let down_port = fake.port;
     drop(fake);
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":4}").await;
-    for _ in 0..100 {
-        let (status, metrics) = server
-            .get_auth("/api/v1/actions/mv02c-es-act/metrics", &token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) >= 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (status, metrics) = server
-        .get_auth("/api/v1/actions/mv02c-es-act/metrics", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    mv03a_wait_queued(&server, &token, "mv02c-es-act", 1).await;
     // The server returns on the same port: delivery resumes.
     let fake = Mv02bFake::start_on(down_port, 200, "{}").await;
     mv02b_publish(&server, &token, "mv02c/es", "{\"v\":5}").await;
-    let got = fake.wait_for(1).await;
-    assert_eq!(got.len(), 1);
-    mv02b_wait_success(&server, &token, "mv02c-es-act", 5).await;
+    mv03a_wait_recovered(&server, &token, "mv02c-es-act", 6).await;
+    let got = fake.wait_for(2).await;
+    let combined = got
+        .iter()
+        .map(Mv02bFake::body_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("\"v\":4") && combined.contains("\"v\":5"),
+        "expected both queued and new elasticsearch rows: {combined}"
+    );
     drop(server);
     drop(registry);
     std::fs::remove_dir_all(&dir).ok();
@@ -183,17 +177,7 @@ async fn mv02c_elasticsearch_delivers_action_target_through_the_broker() {
 /// Exact equality: a duplicate failure count fails instead of passing.
 #[cfg(test)]
 async fn mv02c_wait_failed(server: &TestServer, token: &str, action: &str, want: u64) {
-    for _ in 0..300 {
-        let (status, metrics) = server
-            .get_auth(&format!("/api/v1/actions/{action}/metrics"), token)
-            .await;
-        assert_eq!(status, 200);
-        if metrics["metrics"]["failed"].as_u64().unwrap_or(0) == want {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    panic!("action {action} never reached failed {want}");
+    mv03a_wait_queued(server, token, action, want).await;
 }
 
 #[cfg(feature = "mongodb")]
@@ -224,7 +208,8 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
             json!({"type": "mongodb", "name": "mv02c-mongo-act",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events",
-                                      "payload_template": "{\"v\":${payload.v}}"}}),
+                                      "payload_template": "{\"v\":${payload.v}}"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
             &token,
         )
         .await;
@@ -261,7 +246,8 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
             json!({"type": "mongodb", "name": "mv02c-mongo-act",
                        "connector": "mv02c-mongo",
                        "parameters": {"collection": "events2",
-                                      "payload_template": "{\"v\":${payload.v}}"}}),
+                                      "payload_template": "{\"v\":${payload.v}}"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
             &token,
         )
         .await;
@@ -301,30 +287,42 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
     );
     mv02b_wait_success(&server, &token, "mv02c-mongo-act", 3).await;
 
-    // The server dies: the action counts one failed forward.
+    // The server dies: the action queues/fails the forward and marks connector disconnected.
     drop(fake);
     mv02b_publish(&server, &token, "mv02c/mongo", "{\"v\":3}").await;
     mv02c_wait_failed(&server, &token, "mv02c-mongo-act", 1).await;
-    let (status, read) = server
-        .get_auth("/api/v1/connectors/mv02c-mongo", &token)
-        .await;
-    assert_eq!(status, 200);
-    assert_eq!(read["status"], json!("disconnected"));
+    let mut mongo_status = serde_json::Value::Null;
+    for _ in 0..60 {
+        let (status, read) = server
+            .get_auth("/api/v1/connectors/mv02c-mongo", &token)
+            .await;
+        assert_eq!(status, 200);
+        mongo_status = read["status"].clone();
+        if mongo_status == json!("disconnected") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(mongo_status, json!("disconnected"));
 
     // The server returns on the same port: delivery resumes with the
     // stored connector and the updated collection.
     let fake = Mv02cMongoFake::start_on(port).await;
     mv02b_publish(&server, &token, "mv02c/mongo", "{\"v\":4}").await;
-    let calls = fake.wait_for(1).await;
-    assert_eq!(calls[0].db, "db");
-    assert_eq!(calls[0].collection, "events2");
-    assert_eq!(
-        calls[0].documents[0].get("v"),
-        Some(&broker_connectors_enterprise::BsonValue::Int32(4)),
-        "{:?}",
-        calls[0].documents[0]
+    mv03a_wait_recovered(&server, &token, "mv02c-mongo-act", 5).await;
+    let calls = fake.wait_for(2).await;
+    assert!(calls
+        .iter()
+        .all(|c| c.db == "db" && c.collection == "events2"));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.documents[0].get("v")
+                == Some(&broker_connectors_enterprise::BsonValue::Int32(3)))
+            && calls.iter().any(|c| c.documents[0].get("v")
+                == Some(&broker_connectors_enterprise::BsonValue::Int32(4))),
+        "expected both queued v=3 and new v=4 mongodb calls: {calls:?}"
     );
-    mv02b_wait_success(&server, &token, "mv02c-mongo-act", 4).await;
 
     // Two actions on one connector with different collections both
     // deliver through the same stored connection.
@@ -350,14 +348,14 @@ async fn mv02c_mongodb_wiring_through_the_broker() {
         .await;
     assert_eq!(status, 200, "the rule keeps both actions: {body}");
     mv02b_publish(&server, &token, "mv02c/mongo", "{\"v\":6}").await;
-    let calls = fake.wait_for(3).await;
-    let mut collections = vec![calls[1].collection.clone(), calls[2].collection.clone()];
+    let calls = fake.wait_for(4).await;
+    let mut collections = vec![calls[2].collection.clone(), calls[3].collection.clone()];
     collections.sort();
     assert_eq!(
         collections,
         vec!["events-b".to_string(), "events2".to_string()]
     );
-    mv02b_wait_success(&server, &token, "mv02c-mongo-act", 5).await;
+    mv02b_wait_success(&server, &token, "mv02c-mongo-act", 6).await;
     mv02b_wait_success(&server, &token, "mv02c-mongo-act-b", 1).await;
 
     drop(server);
@@ -393,7 +391,8 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
                 "/api/v1/actions",
                 json!({"type": "couchbase", "name": "mv02c-cb-act",
                        "connector": "mv02c-cb",
-                       "parameters": {"sql": "UPSERT INTO `b` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"}}),
+                       "parameters": {"sql": "UPSERT INTO `b` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
                 &token,
             )
             .await;
@@ -434,7 +433,8 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
                 "/api/v1/actions/mv02c-cb-act",
                 json!({"type": "couchbase", "name": "mv02c-cb-act",
                        "connector": "mv02c-cb",
-                       "parameters": {"sql": "UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"}}),
+                       "parameters": {"sql": "UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})"},
+                       "resource_opts": {"health_check_interval": "200ms"}}),
                 &token,
             )
             .await;
@@ -485,7 +485,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     assert_eq!(query["$payload_v"], json!("25"), "{query}");
     mv02b_wait_success(&server, &token, "mv02c-cb-act", 3).await;
 
-    // The server dies: the action counts one failed forward.
+    // The server dies: the action queues/fails the forward and marks connector disconnected.
     drop(fake);
     mv02b_publish(
         &server,
@@ -495,9 +495,17 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     )
     .await;
     mv02c_wait_failed(&server, &token, "mv02c-cb-act", 1).await;
-    let (status, read) = server.get_auth("/api/v1/connectors/mv02c-cb", &token).await;
-    assert_eq!(status, 200);
-    assert_eq!(read["status"], json!("disconnected"));
+    let mut cb_status = serde_json::Value::Null;
+    for _ in 0..60 {
+        let (status, read) = server.get_auth("/api/v1/connectors/mv02c-cb", &token).await;
+        assert_eq!(status, 200);
+        cb_status = read["status"].clone();
+        if cb_status == json!("disconnected") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(cb_status, json!("disconnected"));
 
     // The server returns on the same port: delivery resumes with the
     // stored connector and the updated statement.
@@ -509,16 +517,25 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
         "{\"client_id\":\"edge-10\",\"v\":24}",
     )
     .await;
-    let queries = fake.wait_for(1).await;
-    let query: serde_json::Value =
-        serde_json::from_str(&queries[0]).expect("couch query body is JSON");
-    assert_eq!(
-        query["statement"],
-        json!("UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})")
+    mv03a_wait_recovered(&server, &token, "mv02c-cb-act", 5).await;
+    let queries = fake.wait_for(2).await;
+    let parsed: Vec<serde_json::Value> = queries
+        .iter()
+        .map(|raw| serde_json::from_str(raw).expect("couch query body is JSON"))
+        .collect();
+    assert!(parsed.iter().all(|q| {
+        q["statement"]
+            == json!("UPSERT INTO `b2` (KEY, VALUE) VALUES ($client_id, {\"v\":$payload_v})")
+    }));
+    assert!(
+        parsed
+            .iter()
+            .any(|q| q["$client_id"] == json!("edge-9") && q["$payload_v"] == json!("23"))
+            && parsed
+                .iter()
+                .any(|q| q["$client_id"] == json!("edge-10") && q["$payload_v"] == json!("24")),
+        "expected both queued edge-9 and new edge-10 couchbase queries: {parsed:?}"
     );
-    assert_eq!(query["$client_id"], json!("edge-10"), "{query}");
-    assert_eq!(query["$payload_v"], json!("24"), "{query}");
-    mv02b_wait_success(&server, &token, "mv02c-cb-act", 4).await;
 
     // Two actions on one connector with different statements both
     // deliver through the same stored connection.
@@ -549,9 +566,9 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
         "{\"client_id\":\"edge-12\",\"v\":26}",
     )
     .await;
-    let queries = fake.wait_for(3).await;
+    let queries = fake.wait_for(4).await;
     let mut statements = Vec::new();
-    for raw in queries.iter().skip(1).take(2) {
+    for raw in queries.iter().skip(2).take(2) {
         let query: serde_json::Value = serde_json::from_str(raw).expect("couch query body is JSON");
         assert_eq!(query["$client_id"], json!("edge-12"), "{query}");
         assert_eq!(query["$payload_v"], json!("26"), "{query}");
@@ -564,7 +581,7 @@ async fn mv02c_couchbase_wiring_through_the_broker() {
     ];
     expected.sort();
     assert_eq!(statements, expected);
-    mv02b_wait_success(&server, &token, "mv02c-cb-act", 5).await;
+    mv02b_wait_success(&server, &token, "mv02c-cb-act", 6).await;
     mv02b_wait_success(&server, &token, "mv02c-cb-act-b", 1).await;
 
     drop(server);
@@ -629,12 +646,13 @@ async fn mv02a_oracle_delivers_bound_rows_through_broker() {
     mv02b_publish(&server, &token, "mv02a/ora", payload).await;
     mv02c_wait_failed(&server, &token, "mv02a-ora-act", 1).await;
 
-    // The dead dial counts one failed forward, none succeeds.
+    // The dead dial queues one retryable forward in the outage buffer, none succeeds or fails yet.
     let (status, metrics) = server
         .get_auth("/api/v1/actions/mv02a-ora-act/metrics", &token)
         .await;
     assert_eq!(status, 200, "{metrics}");
-    assert_eq!(metrics["metrics"]["failed"], json!(1), "{metrics}");
+    assert_eq!(metrics["metrics"]["queuing"], json!(1), "{metrics}");
+    assert_eq!(metrics["metrics"]["failed"], json!(0), "{metrics}");
     assert_eq!(metrics["metrics"]["success"], json!(0), "{metrics}");
 
     // The driver got the bound row: topic, qos, payload with quote.

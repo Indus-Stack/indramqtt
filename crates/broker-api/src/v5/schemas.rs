@@ -263,7 +263,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "username": str_prop("default"),
                 "password": pwd_prop()
             }),
-            &["name", "url", "database", "table"],
+            &["name", "url", "database"],
         ),
     );
 
@@ -271,7 +271,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "connector_mqtt.post_connector".to_string(),
         obj_schema_with_type(
-            "mqtt",
+            "mqtt_bridge",
             json!({
                 "server": str_prop("127.0.0.1:1883"),
                 "clientid_prefix": str_prop("indramqtt_bridge_"),
@@ -299,6 +299,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "username": str_prop(""),
                 "password": pwd_prop(),
                 "auth_source": str_prop(""),
+                "ssl": ssl_prop(),
                 "parameters": json!({
                     "type": "object",
                     "description": "Reference-shaped parameters: single needs server, rs and sharded need servers.",
@@ -313,7 +314,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                     }
                 })
             }),
-            &["name", "database", "parameters"],
+            &["name", "server", "database"],
         ),
     );
 
@@ -384,12 +385,12 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             "s3",
             json!({
                 "endpoint": str_prop("https://s3.amazonaws.com"),
-                "bucket": str_prop("my-bucket"),
                 "region": str_prop("us-east-1"),
                 "access_key_id": str_prop(""),
-                "secret_access_key": pwd_prop()
+                "secret_access_key": pwd_prop(),
+                "ssl": ssl_prop()
             }),
-            &["name", "bucket"],
+            &["name", "access_key_id", "secret_access_key"],
         ),
     );
 
@@ -397,7 +398,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "connector_azure_blob_storage.post_connector".to_string(),
         obj_schema_with_type(
-            "azure_blob_storage",
+            "azure_blob",
             json!({
                 "account_name": str_prop(""),
                 "account_key": pwd_prop(),
@@ -419,7 +420,7 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "token": pwd_prop(),
                 "measurement": str_prop("")
             }),
-            &["name", "server", "bucket", "org", "token", "measurement"],
+            &["name", "server", "bucket", "org", "token"],
         ),
     );
 
@@ -499,35 +500,8 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             ],
         ),
     );
-    // The driver speaks the REST API only; the thrift forms
-    // below document the reference shape. A thrift-shaped
-    // connector body is refused naming its fields: the builder
-    // needs the REST `endpoint`, `device`, `measurements` and
-    // `types`, which thrift bodies do not carry.
-    schemas.insert(
-        "iotdb.post_thrift".to_string(),
-        obj_schema_with_type(
-            "iotdb",
-            json!({
-                "server": str_prop("127.0.0.1:6667"),
-                "username": str_prop("root"),
-                "password": pwd_prop()
-            }),
-            &["name", "server"],
-        ),
-    );
-    schemas.insert(
-        "iotdb.put_thrift".to_string(),
-        obj_schema_with_type(
-            "iotdb",
-            json!({
-                "server": str_prop("127.0.0.1:6667"),
-                "username": str_prop("root"),
-                "password": pwd_prop()
-            }),
-            &["server"],
-        ),
-    );
+    // The driver speaks the REST API only; `iotdb.post_restapi` is
+    // the sole canonical IoTDB connector schema (Thrift is unsupported).
 
     // 20. GreptimeDB
     schemas.insert(
@@ -560,7 +534,8 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                         "username": str_prop(""),
                         "password": pwd_prop()
                     }
-                })
+                }),
+                "ssl": ssl_prop()
             }),
             &["name", "server"],
         ),
@@ -693,22 +668,6 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
         "bridge_mssql.post_connector".to_string(),
         obj_schema_with_type(
             "mssql",
-            json!({
-                "server": str_prop("127.0.0.1:1433"),
-                "database": str_prop("master"),
-                "username": str_prop("sa"),
-                "password": pwd_prop(),
-                "pool_size": int_prop(8),
-                "trust_server_certificate": bool_prop(false),
-                "ssl": ssl_prop()
-            }),
-            &["name", "server", "database"],
-        ),
-    );
-    schemas.insert(
-        "bridge_sqlserver.post_connector".to_string(),
-        obj_schema_with_type(
-            "sqlserver",
             json!({
                 "server": str_prop("127.0.0.1:1433"),
                 "database": str_prop("master"),
@@ -883,7 +842,9 @@ static CONNECTORS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
         obj_schema_with_type(
             "disk_log",
             json!({
-                "file": str_prop("data/disk_log.txt")
+                "file": str_prop("data/disk_log.txt"),
+                "max_file_size": str_prop("10MB"),
+                "max_file_number": int_prop(5)
             }),
             &["name", "file"],
         ),
@@ -1108,7 +1069,8 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             "clickhouse",
             json!({
                 "connector": str_prop(""),
-                "table": str_prop("")
+                "table": str_prop(""),
+                "sql": str_prop("")
             }),
             &["name", "connector"],
         ),
@@ -1134,9 +1096,12 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
             "influxdb",
             json!({
                 "connector": str_prop(""),
-                "measurement": str_prop("")
+                "measurement": str_prop(""),
+                "write_syntax": str_prop(""),
+                "fields": json!({ "type": "object", "default": {} }),
+                "tags": json!({ "type": "object", "default": {} })
             }),
-            &["name", "connector"],
+            &["name", "connector", "measurement"],
         ),
     );
 
@@ -1190,7 +1155,7 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "bridge_opents.post_bridge_v2".to_string(),
         obj_schema_with_type(
-            "opents",
+            "opentsdb",
             json!({
                 "connector": str_prop(""),
                 "metric": str_prop(""),
@@ -1233,7 +1198,7 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "action_aws_timestream.post_bridge_v2".to_string(),
         obj_schema_with_type(
-            "aws_timestream",
+            "timestream",
             json!({
                 "connector": str_prop(""),
                 "table": str_prop(""),
@@ -1299,7 +1264,7 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     schemas.insert(
         "bridge_mqtt_publisher.post_bridge_v2".to_string(),
         obj_schema_with_type(
-            "mqtt",
+            "mqtt_bridge",
             json!({
                 "connector": str_prop(""),
                 "topic": str_prop("forward/${topic}"),
@@ -1452,6 +1417,159 @@ static ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
                 "event_hub": str_prop("")
             }),
             &["name", "connector", "event_hub"],
+        ),
+    );
+
+    // S3 action
+    schemas.insert(
+        "s3.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "s3",
+            json!({
+                "connector": str_prop(""),
+                "bucket": str_prop(""),
+                "key": str_prop("${topic}/${timestamp}.json"),
+                "format": enum_prop(&["ndjson", "raw", "csv"], "ndjson"),
+                "content": str_prop("${.}")
+            }),
+            &["name", "connector", "bucket", "key"],
+        ),
+    );
+
+    // TimescaleDB action
+    schemas.insert(
+        "bridge_timescale.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "timescaledb",
+            json!({
+                "connector": str_prop(""),
+                "sql": str_prop("INSERT INTO metrics(topic, payload) VALUES (${topic}, ${payload})")
+            }),
+            &["name", "connector", "sql"],
+        ),
+    );
+
+    // Webhook action
+    schemas.insert(
+        "bridge_webhook.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "webhook",
+            json!({
+                "connector": str_prop(""),
+                "method": enum_prop(&["post", "put", "get"], "post"),
+                "path": str_prop(""),
+                "headers": json!({"type": "object", "default": {"content-type": "application/json"}}),
+                "body": str_prop("${payload}"),
+                "max_retries": int_prop(2)
+            }),
+            &["name", "connector"],
+        ),
+    );
+
+    // Console action
+    schemas.insert(
+        "action_console.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "console",
+            json!({
+                "connector": str_prop(""),
+                "payload_template": str_prop("${payload}"),
+                "level": enum_prop(&["info", "debug", "warning", "error"], "info")
+            }),
+            &["name", "connector"],
+        ),
+    );
+
+    // Disk Log action
+    schemas.insert(
+        "action_disk_log.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "disk_log",
+            json!({
+                "connector": str_prop(""),
+                "payload_template": str_prop("${payload}")
+            }),
+            &["name", "connector"],
+        ),
+    );
+
+    // Azure Blob action
+    schemas.insert(
+        "azure_blob.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "azure_blob",
+            json!({
+                "connector": str_prop(""),
+                "container": str_prop(""),
+                "blob": str_prop("${topic}/${timestamp}.json"),
+                "format": enum_prop(&["ndjson", "raw", "csv"], "ndjson"),
+                "content": str_prop("${.}")
+            }),
+            &["name", "connector", "container", "blob"],
+        ),
+    );
+
+    // BigQuery action
+    schemas.insert(
+        "bigquery.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "bigquery",
+            json!({
+                "connector": str_prop(""),
+                "dataset": str_prop(""),
+                "table": str_prop("")
+            }),
+            &["name", "connector", "dataset", "table"],
+        ),
+    );
+
+    // DynamoDB action
+    schemas.insert(
+        "dynamodb.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "dynamodb",
+            json!({
+                "connector": str_prop(""),
+                "table": str_prop(""),
+                "hash_key": str_prop("${clientid}"),
+                "hash_key_type": enum_prop(&["S", "N", "B"], "S"),
+                "range_key": str_prop(""),
+                "range_key_type": enum_prop(&["S", "N", "B"], "S"),
+                "template": str_prop("")
+            }),
+            &["name", "connector", "table", "hash_key"],
+        ),
+    );
+
+    // Snowflake action
+    schemas.insert(
+        "snowflake.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "snowflake",
+            json!({
+                "connector": str_prop(""),
+                "database": str_prop(""),
+                "schema": str_prop(""),
+                "pipe": str_prop("")
+            }),
+            &["name", "connector", "database", "schema", "pipe"],
+        ),
+    );
+
+    // Tablestore action
+    schemas.insert(
+        "tablestore.post_bridge_v2".to_string(),
+        obj_schema_with_type(
+            "tablestore",
+            json!({
+                "connector": str_prop(""),
+                "table_name": str_prop(""),
+                "measurement": str_prop(""),
+                "data_source": str_prop(""),
+                "tags": json!({"type": "object", "default": {}}),
+                "fields": json!({"type": "object", "default": {}})
+            }),
+            &["name", "connector", "table_name"],
         ),
     );
 
@@ -1641,5 +1759,87 @@ mod tests {
         const {
             assert!(4 <= MAX_DASHBOARD_OBJECTS);
         }
+    }
+
+    #[test]
+    fn iotdb_exposes_restapi_only_and_opentsdb_is_canonical() {
+        let connectors = &CONNECTORS_SCHEMA["components"]["schemas"];
+        assert!(connectors.get("iotdb.post_restapi").is_some());
+        assert!(connectors.get("iotdb.post_thrift").is_none());
+        assert!(connectors.get("iotdb.put_thrift").is_none());
+
+        assert_eq!(
+            connectors["opents_connector.post"]["properties"]["type"]["default"],
+            serde_json::json!("opentsdb")
+        );
+        let actions = &super::ACTIONS_SCHEMA["components"]["schemas"];
+        assert_eq!(
+            actions["bridge_opents.post_bridge_v2"]["properties"]["type"]["default"],
+            serde_json::json!("opentsdb")
+        );
+    }
+
+    #[test]
+    fn batch4_action_and_connector_schemas_match_contract() {
+        let actions = &super::ACTIONS_SCHEMA["components"]["schemas"];
+        assert_eq!(
+            actions["bridge_webhook.post_bridge_v2"]["properties"]["type"]["default"],
+            "webhook"
+        );
+        assert_eq!(
+            actions["bridge_webhook.post_bridge_v2"]["required"],
+            serde_json::json!(["name", "connector"])
+        );
+        assert_eq!(
+            actions["action_console.post_bridge_v2"]["properties"]["type"]["default"],
+            "console"
+        );
+        assert_eq!(
+            actions["action_console.post_bridge_v2"]["required"],
+            serde_json::json!(["name", "connector"])
+        );
+        assert_eq!(
+            actions["action_console.post_bridge_v2"]["properties"]["payload_template"]["default"],
+            "${payload}"
+        );
+        assert_eq!(
+            actions["action_disk_log.post_bridge_v2"]["properties"]["type"]["default"],
+            "disk_log"
+        );
+        assert_eq!(
+            actions["action_disk_log.post_bridge_v2"]["required"],
+            serde_json::json!(["name", "connector"])
+        );
+        assert_eq!(
+            actions["action_disk_log.post_bridge_v2"]["properties"]["payload_template"]["default"],
+            "${payload}"
+        );
+        assert!(actions["action_disk_log.post_bridge_v2"]["properties"]
+            .get("template")
+            .is_none());
+        assert_eq!(
+            actions["pulsar.post_bridge_v2"]["properties"]["type"]["default"],
+            "pulsar"
+        );
+        assert_eq!(
+            actions["opc_ua.post_bridge_v2"]["properties"]["type"]["default"],
+            "opc_ua"
+        );
+        assert_eq!(
+            actions["sparkplug_b.post_bridge_v2"]["properties"]["type"]["default"],
+            "sparkplug_b"
+        );
+
+        let connectors = &CONNECTORS_SCHEMA["components"]["schemas"];
+        assert_eq!(
+            connectors["connector_disk_log.post_connector"]["properties"]["max_file_size"]
+                ["default"],
+            "10MB"
+        );
+        assert_eq!(
+            connectors["connector_disk_log.post_connector"]["properties"]["max_file_number"]
+                ["default"],
+            5
+        );
     }
 }

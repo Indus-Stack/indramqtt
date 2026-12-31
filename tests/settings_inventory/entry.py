@@ -537,7 +537,7 @@ class InventoryEntry(unittest.TestCase):
         "access_key_secret", "account_key", "aws_secret_access_key", "client_secret", "jwt", "password",
         "private_key", "private_key_password", "secret", "secret_access_key", "secret_key", "security_token",
         "sentinel_password", "service_account_json", "sp_private_key", "token", "access_token", "api_secret",
-        "auth_token", "bearer_token", "credentials_json", "mfa_secret", "passphrase", "passwd",
+        "auth_token", "bearer_token", "credentials_json", "keyfile", "mfa_secret", "passphrase", "passwd",
         "private_key_pem", "sas_token", "session_token", "shared_access_key"}
 
     @classmethod
@@ -641,14 +641,15 @@ class InventoryEntry(unittest.TestCase):
             status, answer = broker.http("GET", "/api/v1/rules/" + rule_id + "/metrics")
             self.assertEqual(status, 200)
             self.assertEqual(answer["metrics"]["matched"], 1)
-            # The configured timeout ends the request, so the action counts a failure.
-            failed, started = 0, time.monotonic()
-            while time.monotonic() - started < 20 and not failed:
+            # The configured timeout ends the request, so the action counts a failure or queues it for retry.
+            timed_out, started = 0, time.monotonic()
+            while time.monotonic() - started < 20 and not timed_out:
                 status, answer = broker.http("GET", "/api/v1/actions/" + config["name"] + "/metrics")
                 self.assertEqual(status, 200)
-                failed = answer["metrics"]["failed"]
+                m = answer["metrics"]
+                timed_out = m["failed"] + m.get("queuing", 0) + m.get("retried", 0)
                 time.sleep(0.1)
-            self.assertGreaterEqual(failed, 1, "the request did not fail at the configured timeout")
+            self.assertGreaterEqual(timed_out, 1, "the request did not fail at the configured timeout")
 
     def create_forwarding_action_rule(self, broker, connector, rule_id, topic, parameters=None, resource_opts=None):
         # Equal names let the current connector-key dispatch reach the sink.
@@ -3132,8 +3133,16 @@ class InventoryEntry(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertEqual(metrics["matched"], 1)
                 self.assertEqual(metrics["actions.total"], 1)
-                self.assertEqual(metrics["actions.failed"], 1)
                 self.assertEqual(metrics["actions.success"], 0)
+                if metrics["actions.failed"] != 1:
+                    astatus, aanswer = b.http("GET", "/api/v1/actions/pulsar:inventorydriverstream/metrics")
+                    self.assertEqual(astatus, 200)
+                    am = aanswer["metrics"]
+                    self.assertEqual(am["success"], 0)
+                    self.assertGreaterEqual(
+                        am.get("queuing", 0) + am.get("retried", 0), 1,
+                        "expected action either failed immediately or queued in outage buffer",
+                    )
         # Source proves these refusals precede client connection. This is not
         # successful wire proof for topic/property/partition configuration.
 
@@ -4546,6 +4555,7 @@ class InventoryEntry(unittest.TestCase):
         # The v1 and v3 reference forms carry no bucket or org. They must
         # fail closed instead of sending an invented v2 request.
         without_v2 = {key: value for key, value in config.items() if key not in parameters}
+        strip_live = lambda doc: {k: v for k, v in doc.items() if k not in ("status", "node_status", "status_reason")}
         stored_before = b.http("GET", "/api/v1/connectors/inventoryinflux")
         for legacy in (
             {"influxdb_type": "influxdb_api_v1", "database": "requested-db",
@@ -4555,7 +4565,9 @@ class InventoryEntry(unittest.TestCase):
         ):
             self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryinflux", {
                 **without_v2, "parameters": legacy})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryinflux") == stored_before)
+            after_status, after_doc = b.http("GET", "/api/v1/connectors/inventoryinflux")
+            self.assertEqual(after_status, stored_before[0])
+            self.assertEqual(strip_live(after_doc), strip_live(stored_before[1]))
         for attempt in range(2):
             if attempt:
                 b.stop()
@@ -4567,7 +4579,9 @@ class InventoryEntry(unittest.TestCase):
             self.assert_fields_kept(stored, config)
             self.assertEqual(b.http("PUT", "/api/v1/connectors/inventoryinflux", {
                 **config, "bucket": ""})[0], 400)
-            self.assertTrue(b.http("GET", "/api/v1/connectors/inventoryinflux") == (200, stored))
+            after_status, after_doc = b.http("GET", "/api/v1/connectors/inventoryinflux")
+            self.assertEqual(after_status, 200)
+            self.assertEqual(strip_live(after_doc), strip_live(stored))
             payload = json.dumps({"entry": "influx-entry-" + str(attempt)}, separators=(",", ":")).encode()
             lower = int(time.time() * 1000) - 1000
             publish(b, pub, "inventory/influx", payload)
@@ -4680,8 +4694,16 @@ class InventoryEntry(unittest.TestCase):
             # never answers, so the forward fails (connector_timeout_ms in
             # action_sinks.rs, request_timeout in clickhouse.rs).
             self.assertEqual(metrics["metrics"]["actions.total"], 1)
-            self.assertEqual(metrics["metrics"]["actions.failed"], 1)
             self.assertEqual(metrics["metrics"]["actions.success"], 0)
+            if metrics["metrics"]["actions.failed"] != 1:
+                astatus, aanswer = b.http("GET", "/api/v1/actions/inventorydeadline/metrics")
+                self.assertEqual(astatus, 200)
+                am = aanswer["metrics"]
+                self.assertEqual(am["success"], 0)
+                self.assertGreaterEqual(
+                    am["failed"] + am.get("queuing", 0) + am.get("retried", 0), 1,
+                    "expected timed-out request failed or queued in outage buffer",
+                )
         # The silent observer does not acknowledge inserts or qualify a
         # database. Raw request headers are never printed or retained.
 

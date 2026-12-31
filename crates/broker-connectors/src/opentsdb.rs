@@ -675,6 +675,7 @@ pub struct OpenTsdbSink {
     queue: Mutex<BatchQueue<OpenTsdbDataPoint>>,
     backoff: Mutex<BackoffState>,
     sent: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl OpenTsdbSink {
@@ -692,6 +693,7 @@ impl OpenTsdbSink {
             queue: Mutex::new(BatchQueue::new(batch_size, Duration::from_millis(50))),
             backoff: Mutex::new(BackoffState::default()),
             sent: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -712,7 +714,15 @@ impl OpenTsdbSink {
             queue: Mutex::new(BatchQueue::new(batch_size, linger)),
             backoff: Mutex::new(BackoffState::default()),
             sent: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &OpenTsdbConfig {
@@ -727,8 +737,44 @@ impl OpenTsdbSink {
         self.queue.lock().len()
     }
 
+    async fn send_entries_direct(&self, points: Vec<OpenTsdbDataPoint>) -> Result<()> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        match self.config.protocol {
+            OpenTsdbProtocol::Http => {
+                let gzip = self.config.compression == OpenTsdbCompression::Gzip;
+                match self.transport.put_http(&points, gzip).await {
+                    Ok(summary) => {
+                        self.backoff.lock().success();
+                        self.sent
+                            .fetch_add(summary.success as u64, Ordering::Relaxed);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            OpenTsdbProtocol::Telnet => {
+                let telnet_body = serialize_telnet_lines(&points);
+                match self.transport.put_telnet(&telnet_body).await {
+                    Ok(_) => {
+                        self.backoff.lock().success();
+                        self.sent.fetch_add(points.len() as u64, Ordering::Relaxed);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.queue.lock().take_batch();
+            }
+            return Err(err);
+        }
 
         let (points, oldest) = {
             let mut q = self.queue.lock();
@@ -744,8 +790,11 @@ impl OpenTsdbSink {
 
         let mut guard = crate::BatchGuard::new(points, {
             let queue = &self.queue;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |points| {
-                queue.lock().restore(points, oldest);
+                if !external {
+                    queue.lock().restore(points, oldest);
+                }
             }
         });
 
@@ -790,6 +839,9 @@ impl OpenTsdbSink {
 impl Sink for OpenTsdbSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, _qos: QoS) -> Result<()> {
         let point = extract_opentsdb_point(payload, topic.as_str(), &self.config)?;
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            return self.send_entries_direct(vec![point]).await;
+        }
         let should_flush = {
             let mut q = self.queue.lock();
             // Backstop bound (connector send path runs behind the rule
@@ -810,12 +862,109 @@ impl Sink for OpenTsdbSink {
         Ok(())
     }
 
+    async fn send_batch(&self, items: &[crate::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut points = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
+            for (index, item) in items.iter().enumerate() {
+                let built = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    extract_opentsdb_point(&item.payload, item.topic.as_str(), &self.config)
+                });
+                match built {
+                    Ok(point) => {
+                        points.push(point);
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
+            }
+            if points.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.send_entries_direct(points).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
+        }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
+        for (index, item) in items.iter().enumerate() {
+            let res = if let Some(raw) = item.raw_payload.clone() {
+                crate::with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await
+            } else {
+                self.send(&item.topic, &item.payload, item.qos).await
+            };
+            match res {
+                Ok(()) => valid_indices.push(index),
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
+    }
+
     async fn flush(&self) -> Result<()> {
         OpenTsdbSink::flush(self).await
     }
 
     fn pending_rows(&self) -> usize {
         self.queue.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {

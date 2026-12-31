@@ -275,56 +275,71 @@ impl ElasticsearchSinkConfig {
     ) -> Result<String> {
         let millis = now_millis();
         let (year, month, day) = ymd_from_millis(millis);
+        let raw = super::current_raw_payload();
+        let raw_doc: serde_json::Value = raw
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_default();
         let doc: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
-        let field = |name: &str| match doc.get(name) {
-            Some(serde_json::Value::String(text)) => text.clone(),
-            Some(scalar) if scalar.is_number() || scalar.is_boolean() => scalar.to_string(),
-            _ => String::new(),
+        let scalar_string = |value: Option<&serde_json::Value>| match value {
+            Some(serde_json::Value::String(text)) => Some(text.clone()),
+            Some(scalar) if scalar.is_number() || scalar.is_boolean() => Some(scalar.to_string()),
+            _ => None,
         };
-        // Collect `${field:x}` / alias values by scanning the template.
-        let mut extra: Vec<(String, String)> = Vec::new();
-        let mut rest = template;
-        while let Some(start) = rest.find("${field:") {
-            let after = &rest[start + "${field:".len()..];
-            if let Some(close) = after.find('}') {
-                let name = &after[..close];
-                extra.push((format!("field:{name}"), field(name)));
-                rest = &after[close + 1..];
-            } else {
-                break;
-            }
-        }
-        if template.contains("${client_id}") {
-            extra.push(("client_id".to_string(), field("client_id")));
-        }
-        if template.contains("${device_id}") {
-            extra.push(("device_id".to_string(), field("device_id")));
-        }
-        // `${payload.<name>}` extracts one payload field, as the
-        // reference action examples do.
-        let mut rest = template;
-        while let Some(start) = rest.find("${payload.") {
-            let after = &rest[start + "${payload.".len()..];
-            if let Some(close) = after.find('}') {
-                let name = &after[..close];
-                extra.push((format!("payload.{name}"), field(name)));
-                rest = &after[close + 1..];
-            } else {
-                break;
-            }
-        }
-        let mut vars = vec![
-            ("timestamp", millis.to_string()),
-            ("seq", seq.to_string()),
-            ("topic", topic.to_string()),
-            ("YYYY", format!("{year:04}")),
-            ("MM", format!("{month:02}")),
-            ("DD", format!("{day:02}")),
+        let field = |name: &str| {
+            let clean = name.strip_prefix('.').unwrap_or(name);
+            scalar_string(doc.get(clean))
+                .or_else(|| scalar_string(raw_doc.get(clean)))
+                .unwrap_or_default()
+        };
+        let raw_field = |name: &str| {
+            let clean = name.strip_prefix('.').unwrap_or(name);
+            scalar_string(raw_doc.get(clean))
+                .or_else(|| scalar_string(doc.get(clean)))
+                .unwrap_or_default()
+        };
+        // Built-in template variables.
+        let mut vars: Vec<(String, String)> = vec![
+            ("timestamp".to_string(), millis.to_string()),
+            ("seq".to_string(), seq.to_string()),
+            ("topic".to_string(), topic.to_string()),
+            ("YYYY".to_string(), format!("{year:04}")),
+            ("MM".to_string(), format!("{month:02}")),
+            ("DD".to_string(), format!("{day:02}")),
         ];
-        for (key, value) in &extra {
-            vars.push((key.as_str(), value.clone()));
+        // Scan every `${...}` placeholder so `${id}`, `${clientid}`,
+        // `${.clientid}`, `${temp}`, `${field:x}`, and `${payload.x}`
+        // resolve deterministically without rejecting template field names.
+        let mut rest = template;
+        while let Some(start) = rest.find("${") {
+            let after = &rest[start + 2..];
+            let Some(close) = after.find('}') else {
+                return Err(ConnectorError::Dispatch(format!(
+                    "unclosed template variable in elasticsearch doc_id_template {template:?}"
+                )));
+            };
+            let name = &after[..close];
+            let already_present = vars.iter().any(|(k, _)| k == name);
+            if !already_present {
+                let value = if let Some(inner) = name.strip_prefix("field:") {
+                    field(inner)
+                } else if let Some(inner) = name.strip_prefix("payload.") {
+                    raw_field(inner)
+                } else if name == "client_id" || name == "clientid" || name == ".clientid" {
+                    scalar_string(doc.get("client_id"))
+                        .or_else(|| scalar_string(doc.get("clientid")))
+                        .or_else(|| scalar_string(raw_doc.get("client_id")))
+                        .or_else(|| scalar_string(raw_doc.get("clientid")))
+                        .unwrap_or_default()
+                } else {
+                    field(name)
+                };
+                vars.push((name.to_string(), value));
+            }
+            rest = &after[close + 1..];
         }
-        let borrowed: Vec<(&str, String)> = vars.iter().map(|(k, v)| (*k, v.clone())).collect();
+        let borrowed: Vec<(&str, String)> =
+            vars.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         let id = render_template(template, &borrowed)?;
         if id.trim().is_empty() {
             return Err(ConnectorError::Dispatch(
@@ -346,34 +361,26 @@ impl ElasticsearchSinkConfig {
         qos: u8,
         millis: i64,
     ) -> Result<serde_json::Value> {
+        self.render_doc_with_raw(template, topic, payload, None, qos, millis)
+    }
+
+    fn render_doc_with_raw(
+        &self,
+        template: &str,
+        topic: &str,
+        payload: &[u8],
+        raw_payload: Option<&[u8]>,
+        qos: u8,
+        millis: i64,
+    ) -> Result<serde_json::Value> {
         let normalized = template.replace("${.}", "${payload}").replace("${.", "${");
-        let template = normalized.as_str();
-        let doc: serde_json::Value = serde_json::from_slice(payload).unwrap_or_default();
-        let mut vars: Vec<(String, String)> = vec![
-            ("topic".to_string(), topic.to_string()),
-            ("qos".to_string(), qos.to_string()),
-            ("timestamp".to_string(), millis.to_string()),
-            (
-                "payload".to_string(),
-                String::from_utf8_lossy(payload).into_owned(),
-            ),
+        let vars = [
+            ("topic", topic.to_string()),
+            ("qos", qos.to_string()),
+            ("timestamp", millis.to_string()),
         ];
-        for (name, value) in doc.as_object().into_iter().flatten() {
-            let text = match value {
-                serde_json::Value::String(text) => text.clone(),
-                scalar if scalar.is_number() || scalar.is_boolean() => scalar.to_string(),
-                _ => continue,
-            };
-            vars.push((format!("payload.{name}"), text.clone()));
-            if !vars.iter().any(|(key, _)| key == name) {
-                vars.push((name.clone(), text));
-            }
-        }
-        let borrowed: Vec<(&str, String)> = vars
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.clone()))
-            .collect();
-        let rendered = render_template(template, &borrowed)?;
+        let rendered =
+            super::render_event_template(normalized.as_str(), &vars, payload, raw_payload)?;
         let parsed: serde_json::Value = serde_json::from_str(&rendered).map_err(|e| {
             ConnectorError::Dispatch(format!(
                 "elasticsearch doc_template must render a JSON document: {e}"
@@ -449,6 +456,7 @@ fn expand_date_shorthands(template: &str) -> String {
 struct EsRow {
     topic: String,
     payload: Vec<u8>,
+    raw_payload: Option<Vec<u8>>,
     qos: u8,
     seq: u64,
 }
@@ -667,6 +675,7 @@ pub struct ElasticsearchSink {
     sent_records: AtomicU64,
     inserted_docs: AtomicU64,
     rejected_docs: AtomicU64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 impl ElasticsearchSink {
@@ -686,7 +695,15 @@ impl ElasticsearchSink {
             sent_records: AtomicU64::new(0),
             inserted_docs: AtomicU64::new(0),
             rejected_docs: AtomicU64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
     }
 
     pub fn config(&self) -> &ElasticsearchSinkConfig {
@@ -776,10 +793,14 @@ impl ElasticsearchSink {
             return Ok(body);
         }
         let doc = match &self.config.doc_template {
-            Some(template) => {
-                self.config
-                    .render_doc(template, &row.topic, &row.payload, row.qos, now)?
-            }
+            Some(template) => self.config.render_doc_with_raw(
+                template,
+                &row.topic,
+                &row.payload,
+                row.raw_payload.as_deref(),
+                row.qos,
+                now,
+            )?,
             None => {
                 let payload: serde_json::Value = serde_json::from_slice(&row.payload)
                     .unwrap_or_else(|_| {
@@ -958,7 +979,12 @@ impl ElasticsearchSink {
     /// [`ConnectorError::Dispatch`] without restoring the buffer (the
     /// successful documents are already stored).
     pub async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let auth = self.config.auth.header_value()?;
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
@@ -1027,8 +1053,11 @@ impl ElasticsearchSink {
         });
         let mut guard = crate::BatchGuard::new(sendable, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
         let record_count = guard.len() as u64;
@@ -1108,9 +1137,7 @@ impl ElasticsearchSink {
         }
     }
 
-    /// Validate + buffer one event. Returns true when the batch is
-    /// full or stale (caller flushes).
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<EsRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "elasticsearch row requires a non-empty topic".to_string(),
@@ -1119,22 +1146,289 @@ impl ElasticsearchSink {
         std::str::from_utf8(payload).map_err(|_| {
             ConnectorError::Dispatch("elasticsearch payload must be UTF-8".to_string())
         })?;
-        Ok(self.buffer.lock().push(EsRow {
+        Ok(EsRow {
             topic: topic.as_str().to_string(),
             payload: payload.to_vec(),
+            raw_payload: super::current_raw_payload().map(|b| b.to_vec()),
             qos: u8::from(qos),
             seq: self.seq.fetch_add(1, Ordering::SeqCst),
-        }))
+        })
+    }
+
+    async fn send_entries_direct(&self, rows: Vec<EsRow>) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let auth = self.config.auth.header_value()?;
+        let now = now_millis();
+        let total = rows.len() as u64;
+        let mut sendable: Vec<EsRow> = Vec::with_capacity(rows.len());
+        let mut sendable_indices: Vec<usize> = Vec::with_capacity(rows.len());
+        let mut rejected_indices: Vec<usize> = Vec::new();
+        let mut body = Vec::new();
+        let mut rejected: u64 = 0;
+        let mut first_reason: Option<String> = None;
+        for (position, row) in rows.into_iter().enumerate() {
+            let index = match self
+                .config
+                .resolve_index_with_payload(&row.topic, &row.payload, now)
+            {
+                Ok(index) => index,
+                Err(e) => {
+                    let reason = e.to_string();
+                    tracing::warn!(
+                        position,
+                        topic = row.topic.as_str(),
+                        reason = truncate_reason(&reason).as_str(),
+                        "elasticsearch document could not be rendered"
+                    );
+                    rejected += 1;
+                    rejected_indices.push(position);
+                    if first_reason.is_none() {
+                        first_reason = Some(reason);
+                    }
+                    continue;
+                }
+            };
+            match self.render_row(&row, &index, now) {
+                Ok(pair) => {
+                    body.extend_from_slice(&pair);
+                    sendable.push(row);
+                    sendable_indices.push(position);
+                }
+                Err(e) => {
+                    let reason = e.to_string();
+                    tracing::warn!(
+                        position,
+                        topic = row.topic.as_str(),
+                        reason = truncate_reason(&reason).as_str(),
+                        "elasticsearch document could not be rendered"
+                    );
+                    rejected += 1;
+                    rejected_indices.push(position);
+                    if first_reason.is_none() {
+                        first_reason = Some(reason);
+                    }
+                }
+            }
+        }
+        if rejected > 0 {
+            self.rejected_docs.fetch_add(rejected, Ordering::Relaxed);
+        }
+        if sendable.is_empty() {
+            let reason = first_reason.unwrap_or_else(|| "no documents".to_string());
+            return Err(ConnectorError::Dispatch(format!(
+                "elasticsearch: {rejected} of {total} documents could not be rendered: {reason}"
+            )));
+        }
+        let render_error = first_reason.map(|reason| {
+            ConnectorError::Dispatch(format!(
+                "elasticsearch: {rejected} of {total} documents could not be rendered: {reason}"
+            ))
+        });
+        let record_count = sendable.len() as u64;
+        let mut attempt = 0usize;
+        loop {
+            match self.transport.bulk_post(body.clone(), auth.clone()).await {
+                Ok(BulkOutcome::Indexed {
+                    body: response_body,
+                }) => match self.account_bulk_body(&response_body, record_count) {
+                    Ok(()) => {
+                        self.backoff.lock().success();
+                        self.sent_batches.fetch_add(1, Ordering::Relaxed);
+                        self.sent_records.fetch_add(record_count, Ordering::Relaxed);
+                        if let Some(render_error) = render_error {
+                            return Err(ConnectorError::BatchPartialOutcome {
+                                succeeded: sendable_indices,
+                                failed: rejected_indices,
+                                retryable: Vec::new(),
+                                source: Box::new(render_error),
+                            });
+                        }
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        self.backoff.lock().success();
+                        return Err(e);
+                    }
+                },
+                Ok(BulkOutcome::IndexedUnverified(reason)) => {
+                    self.backoff.lock().success();
+                    tracing::warn!(
+                        reason = truncate_reason(&reason).as_str(),
+                        "elasticsearch bulk response body could not be read"
+                    );
+                    return Err(ConnectorError::Dispatch(format!(
+                        "elasticsearch bulk response body could not be read: {reason}"
+                    )));
+                }
+                Ok(BulkOutcome::Retryable(status)) if attempt < self.config.max_retries => {
+                    attempt += 1;
+                    let wait =
+                        Duration::from_secs(2u64.saturating_pow(attempt.min(5) as u32).min(30));
+                    tokio::time::sleep(wait).await;
+                    tracing::warn!(
+                        status,
+                        attempt,
+                        "elasticsearch bulk backpressure; retrying in place"
+                    );
+                }
+                Ok(BulkOutcome::Retryable(status)) => {
+                    return Err(ConnectorError::Connection(format!(
+                        "elasticsearch bulk backpressure ({status}) after {attempt} retries"
+                    )));
+                }
+                Ok(BulkOutcome::Failed(status)) => {
+                    return Err(ConnectorError::Dispatch(format!(
+                        "elasticsearch bulk failed with {status}"
+                    )));
+                }
+                Err(e) => {
+                    self.backoff.lock().success();
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    /// Validate + buffer one event. Returns true when the batch is
+    /// full or stale (caller flushes).
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
+        Ok(self.buffer.lock().push(row))
     }
 }
 
 #[async_trait]
 impl Sink for ElasticsearchSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.build_row(topic, payload, qos)?;
+            return self.send_entries_direct(vec![row]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn send_batch(&self, items: &[super::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
+            for (index, item) in items.iter().enumerate() {
+                let built = super::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    self.build_row(&item.topic, &item.payload, item.qos)
+                });
+                match built {
+                    Ok(row) => {
+                        rows.push(row);
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
+            }
+            if rows.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.send_entries_direct(rows).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(ConnectorError::BatchPartialOutcome {
+                    succeeded: inner_ok,
+                    failed: inner_fail,
+                    retryable: inner_retry,
+                    source,
+                }) => {
+                    let succeeded: Vec<usize> = inner_ok
+                        .into_iter()
+                        .filter_map(|i| valid_indices.get(i).copied())
+                        .collect();
+                    let mut failed = failed_indices;
+                    failed.extend(
+                        inner_fail
+                            .into_iter()
+                            .filter_map(|i| valid_indices.get(i).copied()),
+                    );
+                    let retryable: Vec<usize> = inner_retry
+                        .into_iter()
+                        .filter_map(|i| valid_indices.get(i).copied())
+                        .collect();
+                    Err(ConnectorError::BatchPartialOutcome {
+                        succeeded,
+                        failed,
+                        retryable,
+                        source,
+                    })
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
+        }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
+        for (index, item) in items.iter().enumerate() {
+            let res = if let Some(raw) = item.raw_payload.clone() {
+                super::with_raw_payload(raw, self.send(&item.topic, &item.payload, item.qos)).await
+            } else {
+                self.send(&item.topic, &item.payload, item.qos).await
+            };
+            match res {
+                Ok(()) => valid_indices.push(index),
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     async fn flush(&self) -> Result<()> {
@@ -1143,6 +1437,11 @@ impl Sink for ElasticsearchSink {
 
     fn pending_rows(&self) -> usize {
         self.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     fn kind(&self) -> &'static str {
@@ -1239,7 +1538,7 @@ mod tests {
         config.index_template = test_config().index_template;
 
         config.doc_id_template = Some("${unclosed".to_string());
-        assert!(config.validate().is_ok());
+        assert!(config.validate().is_err());
         config.doc_id_template = Some("${client_id}_${timestamp}".to_string());
         assert!(config.validate().is_ok());
 
@@ -1300,6 +1599,36 @@ mod tests {
             .resolve_doc_id("auto-${seq}", "t", b"not json", 4)
             .unwrap();
         assert_eq!(id, "auto-4");
+    }
+
+    #[test]
+    fn test_doc_id_accepts_id_clientid_and_rule_fields() {
+        let config = test_config();
+        let payload = br#"{"id":"abc-123","clientid":"dev-42","temp":23.5}"#;
+        assert_eq!(
+            config
+                .resolve_doc_id("${id}", "sensors/1", payload, 1)
+                .unwrap(),
+            "abc-123"
+        );
+        assert_eq!(
+            config
+                .resolve_doc_id("${clientid}-${temp}", "sensors/1", payload, 1)
+                .unwrap(),
+            "dev-42-23.5"
+        );
+        assert_eq!(
+            config
+                .resolve_doc_id("${.clientid}", "sensors/1", payload, 1)
+                .unwrap(),
+            "dev-42"
+        );
+        assert_eq!(
+            config
+                .resolve_doc_id("prefix-${missing_var}", "sensors/1", payload, 1)
+                .unwrap(),
+            "prefix-"
+        );
     }
 
     #[tokio::test]

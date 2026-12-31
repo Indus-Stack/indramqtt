@@ -601,10 +601,34 @@ impl MongoDbSinkConfig {
                 ));
             }
             if !template.contains("${payload.") && !template.contains("${.") {
+                let mut sample = serde_json::Map::new();
+                sample.insert("id".to_string(), serde_json::json!("dummy-id"));
+                sample.insert("v".to_string(), serde_json::json!(1));
+                let normalized = Self::normalize_dotted(template);
+                let mut rest = normalized.as_str();
+                while let Some(pos) = rest.find("${") {
+                    let after = &rest[pos + 2..];
+                    let Some(close) = after.find('}') else {
+                        break;
+                    };
+                    let var = &after[..close];
+                    let field = var.strip_prefix("payload.").unwrap_or(var);
+                    if !matches!(
+                        field,
+                        "topic" | "client_id" | "qos" | "timestamp" | "payload"
+                    ) && !field.is_empty()
+                    {
+                        sample
+                            .entry(field.to_string())
+                            .or_insert_with(|| serde_json::json!(1));
+                    }
+                    rest = &after[close + 1..];
+                }
+                let sample_bytes = serde_json::to_vec(&sample).unwrap_or_else(|_| b"{}".to_vec());
                 self.render_document_template(
                     template,
                     "dummy/topic",
-                    br#"{"id":"dummy-id","v":1}"#,
+                    &sample_bytes,
                     QoS::AtMostOnce,
                     0,
                 )?;
@@ -1048,6 +1072,9 @@ impl NativeMongoDbTransport {
         hello
             .fields
             .push(("hello".to_string(), BsonValue::Int32(1)));
+        hello
+            .fields
+            .push(("$db".to_string(), BsonValue::String("admin".to_string())));
         let reply = self.roundtrip(&hello).await?;
         check_ok(&reply, "hello")?;
         // SCRAM-SHA-256 when credentials are configured.
@@ -1696,18 +1723,17 @@ impl MongoDbSink {
                 filter_template,
                 upsert,
             } => {
-                // Filter templates render over the raw payload text.
-                let rendered = render_template(
+                let vars = [
+                    ("topic", topic.as_str().to_string()),
+                    ("client_id", client_id),
+                    ("qos", u8::from(qos).to_string()),
+                    ("timestamp", millis.to_string()),
+                ];
+                let rendered = broker_connectors::render_event_template(
                     filter_template,
-                    &[
-                        ("topic", topic.as_str().to_string()),
-                        ("client_id", client_id),
-                        ("qos", u8::from(qos).to_string()),
-                        ("timestamp", millis.to_string()),
-                    ]
-                    .iter()
-                    .map(|(k, v)| (*k, v.clone()))
-                    .collect::<Vec<_>>(),
+                    &vars,
+                    payload,
+                    None,
                 )?;
                 let filter_json: serde_json::Value =
                     serde_json::from_str(&rendered).map_err(|e| {
@@ -2450,5 +2476,50 @@ mod tests {
         let transport = Arc::new(MockMongoDbTransport::new());
         let sink = MongoDbSink::new(config, transport).unwrap();
         assert_eq!(sink.buffer.lock().queue.capacity(), 10_000);
+    }
+
+    #[tokio::test]
+    async fn test_connect_hello_includes_admin_db() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = [0u8; 16];
+            socket.read_exact(&mut header).await.unwrap();
+            let total = i32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+            let request_id = i32::from_le_bytes(header[4..8].try_into().unwrap());
+            let mut full = Vec::with_capacity(total);
+            full.extend_from_slice(&header);
+            full.resize(total, 0);
+            socket.read_exact(&mut full[16..]).await.unwrap();
+            let (_, doc) = decode_op_msg(&full).unwrap();
+            assert_eq!(doc.get("hello"), Some(&BsonValue::Int32(1)));
+            assert_eq!(
+                doc.get("$db"),
+                Some(&BsonValue::String("admin".to_string()))
+            );
+
+            let mut reply = BsonDocument::new();
+            reply
+                .fields
+                .push(("ok".to_string(), BsonValue::Double(1.0)));
+            let body_bytes = encode_op_msg(&reply, request_id + 1);
+            let mut resp = body_bytes;
+            resp[8..12].copy_from_slice(&request_id.to_le_bytes());
+            socket.write_all(&resp).await.unwrap();
+        });
+
+        let endpoint = parse_connection_string(&format!("mongodb://{addr}/telemetry")).unwrap();
+        let client = NativeMongoDbTransport {
+            endpoint,
+            stream: tokio::sync::Mutex::new(None),
+            request_id: AtomicU32::new(1),
+            timeout: Duration::from_secs(2),
+        };
+        client
+            .connect()
+            .await
+            .expect("hello with $db=admin succeeds");
+        server.await.unwrap();
     }
 }

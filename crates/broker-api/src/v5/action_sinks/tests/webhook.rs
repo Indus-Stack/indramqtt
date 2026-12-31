@@ -10,8 +10,8 @@ fn webhook_record(id: &str, connector: &str, parameters: serde_json::Value) -> A
 #[tokio::test]
 async fn stage_non_owned_kind_wires_nothing() {
     let connectors = ConnectorStore::new();
-    let stage = stage_action_sink(&connectors, &record("act", "no-such-kind", "no-such:up"))
-        .expect("staging a kind with no runtime stages nothing");
+    let stage = stage_action_sink(&connectors, &record("act", "no-such-kind", ""))
+        .expect("staging a kind with no runtime and no connector stages nothing");
     assert!(stage.sink.is_none());
     assert_eq!(stage.wiring, ActionWiring::None);
 }

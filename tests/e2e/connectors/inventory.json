@@ -1,7 +1,7 @@
 {
   "generated_by": "tools/connector_inventory.py",
   "connector_count": 47,
-  "item_count": 798,
+  "item_count": 799,
   "connectors": [
     {
       "kind": "alloydb",
@@ -3579,6 +3579,14 @@
           "id": "kafka.key_template",
           "field": "key_template",
           "path": "key_template",
+          "type": "Option<String>",
+          "category": "mapping",
+          "origin": "config"
+        },
+        {
+          "id": "kafka.value_template",
+          "field": "value_template",
+          "path": "value_template",
           "type": "Option<String>",
           "category": "mapping",
           "origin": "config"

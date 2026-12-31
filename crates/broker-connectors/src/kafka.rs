@@ -52,6 +52,11 @@ pub struct KafkaSinkConfig {
     /// `message.key` action field.
     #[serde(default)]
     pub key_template: Option<String>,
+    /// Value template rendered per event via `render_event_template`.
+    /// When `None`, `${.}`, or `${payload}`, the raw event payload bytes
+    /// are sent unchanged.
+    #[serde(default)]
+    pub value_template: Option<String>,
     #[serde(default)]
     pub partitions: Option<u32>,
     pub client_id: String,
@@ -134,6 +139,9 @@ impl KafkaSinkConfig {
         }
         if let Some(template) = &self.key_template {
             render_key_template(template, "dummy/topic", b"{}").map(|_| ())?;
+        }
+        if let Some(template) = &self.value_template {
+            validate_value_template_syntax(template)?;
         }
         if let Some(template) = &self.headers_template {
             let rendered = render_header_template(template, "dummy/topic", b"{}");
@@ -223,12 +231,48 @@ pub fn partition_for_key(key: Option<&[u8]>, partitions: u32) -> i32 {
     }
 }
 
+/// Render a Kafka message value template. Whole-message sentinels
+/// (`${.}` and `${payload}`) pass the payload bytes through unchanged;
+/// any other template renders via `render_event_template`.
+fn validate_value_template_syntax(template: &str) -> Result<()> {
+    let mut rest = template;
+    while let Some(pos) = rest.find("${") {
+        let after = &rest[pos + 2..];
+        let Some(close) = after.find('}') else {
+            return Err(ConnectorError::Dispatch(format!(
+                "unclosed template variable in kafka value template {template:?}"
+            )));
+        };
+        rest = &after[close + 1..];
+    }
+    Ok(())
+}
+
+pub fn render_value_template(template: &str, topic: &str, payload: &[u8]) -> Result<Vec<u8>> {
+    if matches!(template, "${.}" | "${payload}") {
+        return Ok(payload.to_vec());
+    }
+    validate_value_template_syntax(template)?;
+    let raw = super::current_raw_payload();
+    let effective_raw = raw.as_deref().unwrap_or(payload);
+    let vars = [("topic", topic.to_string())];
+    super::render_event_template(template, &vars, payload, Some(effective_raw))
+        .map(String::into_bytes)
+}
+
 /// Render one header value template: `${topic}` takes the event
 /// topic, `${payload}` takes the raw event bytes as text.
 pub fn render_header_template(template: &str, topic: &str, payload: &[u8]) -> String {
-    template
-        .replace("${topic}", topic)
-        .replace("${payload}", &String::from_utf8_lossy(payload))
+    let raw = super::current_raw_payload();
+    let effective_raw = raw.as_deref().unwrap_or(payload);
+    let vars = [("topic", topic.to_string())];
+    super::render_event_template(template, &vars, payload, Some(effective_raw)).unwrap_or_else(
+        |_| {
+            template
+                .replace("${topic}", topic)
+                .replace("${payload}", &String::from_utf8_lossy(effective_raw))
+        },
+    )
 }
 
 /// Encode one rendered header value: `none` sends raw bytes, `json`
@@ -304,18 +348,26 @@ pub fn render_key_template(template: &str, topic: &str, payload: &[u8]) -> Resul
             )));
         };
         let name = &after[..end];
+        let raw = super::current_raw_payload();
+        let effective_raw = raw.as_deref().unwrap_or(payload);
         let value = if name == "topic" {
             topic.to_string()
         } else if name == "payload" {
-            String::from_utf8_lossy(payload).into_owned()
-        } else if name == "client_id" || name == ".clientid" {
+            String::from_utf8_lossy(effective_raw).into_owned()
+        } else if name == "client_id" || name == "clientid" || name == ".clientid" {
             extract_json_field(payload, "client_id")
+                .or_else(|| extract_json_field(payload, "clientid"))
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .unwrap_or_default()
         } else if let Some(field) = name.strip_prefix("payload.") {
-            extract_json_field(payload, field)
+            extract_json_field(effective_raw, field)
+                .or_else(|| extract_json_field(payload, field))
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 .unwrap_or_default()
+        } else if let Some(bytes) =
+            extract_json_field(payload, name.strip_prefix('.').unwrap_or(name))
+        {
+            String::from_utf8_lossy(&bytes).into_owned()
         } else {
             return Err(ConnectorError::Dispatch(format!(
                 "unknown template variable {name:?} in key template {template:?}"
@@ -800,11 +852,17 @@ impl KafkaSink {
                 ));
             }
         }
+        let value = match &self.config.value_template {
+            Some(template) => {
+                Bytes::from(render_value_template(template, topic.as_str(), payload)?)
+            }
+            None => payload.clone(),
+        };
         Ok(KafkaRecord {
             topic: rendered,
             partition,
             key,
-            value: payload.clone(),
+            value,
             headers,
             timestamp_ms: now_millis(),
         })
@@ -926,6 +984,7 @@ mod tests {
             topic_template: "kafka-telemetry-${topic}".to_string(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
+            value_template: None,
             partitions: Some(12),
             client_id: "indra-test".to_string(),
             acks: "all".to_string(),
@@ -1285,6 +1344,7 @@ mod tests {
             topic_template: topic.clone(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
+            value_template: None,
             partitions: Some(PARTITIONS),
             client_id: "indra-qual-b324-admin".to_string(),
             acks: "all".to_string(),
@@ -1333,6 +1393,7 @@ mod tests {
             topic_template: topic.clone(),
             partition_key_field: Some("device_id".to_string()),
             key_template: None,
+            value_template: None,
             partitions: Some(PARTITIONS),
             client_id: "indra-qual-b324".to_string(),
             acks: "all".to_string(),
@@ -1539,5 +1600,35 @@ mod tests {
             Err(error) => eprintln!("qual delete topic rpc failed: {error}"),
         }
         eprintln!("qual cleanup: deleted topic {topic}");
+    }
+
+    #[test]
+    fn test_value_template_rendering() {
+        let row = br#"{"clientid":"dev-1","temp":20.5,"note":"ok"}"#;
+        assert_eq!(
+            render_value_template("${.}", "e2e/t", row).unwrap(),
+            row.to_vec()
+        );
+        assert_eq!(
+            render_value_template("${payload}", "e2e/t", row).unwrap(),
+            row.to_vec()
+        );
+        let rendered = render_value_template(
+            r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#,
+            "e2e/t",
+            row,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(rendered).unwrap(),
+            r#"{"clientid":"dev-1","temp":20.5,"note":"ok"}"#
+        );
+        assert!(render_value_template("bad-${clientid", "e2e/t", row).is_err());
+
+        let mut cfg = test_config();
+        cfg.value_template = Some("bad-${clientid".to_string());
+        assert!(cfg.validate().is_err());
+        cfg.value_template = Some(r#"{"temp":${temp}}"#.to_string());
+        assert!(cfg.validate().is_ok());
     }
 }

@@ -588,7 +588,7 @@ success=1
 
 ### `failed`
 
-Type: integer. Rows that the driver refused or failed to send.
+Type: integer. Rows that hit a non-retryable error (for example HTTP `400`, `401`, `403`, a bad template, or a data/constraint error). Temporary faults (HTTP `408`, `429`, `5xx`, or a lost connection) wait in the outage buffer and are retried instead of incrementing `failed` right away.
 
 ```sh test
 python3 - <<'PY'
@@ -598,7 +598,7 @@ api_port, mqtt_port, key = os.environ.get("API_PORT", "18083"), int(os.environ.g
 class H(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        self.send_response(500); self.send_header("Content-Length", "0"); self.end_headers()
+        self.send_response(400); self.send_header("Content-Length", "0"); self.end_headers()
     def log_message(self, *a): pass
 srv = HTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -866,7 +866,26 @@ PY
 inflight=1
 ```
 
-The broker does not measure a retry count, so the answer has no `retried` field.
+### `retried`
+
+Type: integer. Retry attempts performed from the action outage buffer after a temporary fault.
+
+### Outage buffer and retries
+
+When an action hits a temporary fault, the broker stores the row in the action outage buffer and sends it again later:
+
+- **Retried faults:** lost or reset connections, timeouts, RabbitMQ broker nacks (`Basic.Nack`), HTTP `408`, HTTP `429`, and HTTP `5xx` answers. While a row waits, `queuing` includes it and each replay attempt increments `retried`.
+- **Non-retryable faults:** other HTTP `4xx` answers, authentication/permission failures, SSRF policy denials, and template/schema/constraint errors. These increment `failed` immediately and are not retried.
+- **Retention and size limits:** `max_buffer_bytes` limits only the queue before the first send. The outage buffer has its own limits:
+  - In memory: at most **4 MiB** and **1024** rows per action (oldest rows drop when full).
+  - On disk: at most **32 MiB** and **65,536** rows per action, and **128 MiB** across all actions of one tenant.
+  - Rows expire after `request_ttl` (which increments `dropped`).
+- **Outage buffer options** (under `resource_opts`):
+  - `buffer_memory_limit` (default `4MB`, maximum `4MB`). Higher values are clamped to `4MB`.
+  - `buffer_disk_limit` (default `32MB`, maximum `32MB`). Higher values are clamped to `32MB`.
+  - `resend_interval_ms` (default `2000`, minimum `500`). Lower values are clamped to `500`. Exponential backoff caps at `15000` ms while the target stays down.
+- **Restarts:** a clean stop flushes all waiting rows to disk and replays them after restart. After a crash or loss of power, only full pages written to disk are recovered, so rows still in memory can be lost.
+- **Delivery guarantee:** delivery is at-least-once. If a target stores a row and drops the connection before sending the acknowledgment, the target can receive that row two times.
 
 `PUT /api/v1/actions/{id}/metrics/reset` sets every counter to zero. A restart also starts every counter at zero.
 
@@ -931,6 +950,8 @@ status, _ = call("POST", "/api/v1/actions", {
         "batch_size": 2, "batch_time": "1s", "inflight_window": 3,
         "worker_pool_size": 2, "max_buffer_bytes": "1MB",
         "request_ttl": "30s", "query_mode": "async",
+        "buffer_memory_limit": "2MB", "buffer_disk_limit": "16MB",
+        "resend_interval_ms": 1000,
         "health_check_interval": "1h"}})
 assert status == 201, status
 status, rule = call("POST", "/api/v1/rules", {
@@ -951,7 +972,7 @@ assert len(hits) == 2, hits
 status, metrics = call("GET", "/api/v1/actions/docs-ro-action/metrics")
 assert status == 200 and metrics["metrics"]["matched"] == 2, metrics
 assert metrics["metrics"]["success"] == 2, metrics
-assert "retried" not in metrics["metrics"], metrics
+assert metrics["metrics"]["retried"] == 0, metrics
 status, _ = call("PUT", "/api/v1/actions/docs-ro-action/metrics/reset", {})
 assert status == 204, status
 status, metrics = call("GET", "/api/v1/actions/docs-ro-action/metrics")

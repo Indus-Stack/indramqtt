@@ -845,6 +845,7 @@ struct DiskLogState {
 /// timestamp, so tests drive time synthetically.
 pub struct DiskLogSink {
     config: DiskLogSinkConfig,
+    payload_template: Option<String>,
     writer: Arc<dyn DiskLogWriter>,
     state: parking_lot::Mutex<DiskLogState>,
     written_records: AtomicU64,
@@ -856,6 +857,7 @@ impl DiskLogSink {
         config.validate()?;
         Ok(Self {
             config,
+            payload_template: None,
             writer,
             state: parking_lot::Mutex::new(DiskLogState {
                 current_bytes: 0,
@@ -878,6 +880,7 @@ impl DiskLogSink {
         let backups = writer.list_backups().await?;
         Ok(Self {
             config,
+            payload_template: None,
             writer,
             state: parking_lot::Mutex::new(DiskLogState {
                 current_bytes: 0,
@@ -892,6 +895,12 @@ impl DiskLogSink {
 
     pub fn config(&self) -> &DiskLogSinkConfig {
         &self.config
+    }
+
+    pub fn with_payload_template(mut self, template: Option<String>) -> Self {
+        self.payload_template =
+            template.filter(|t| !t.is_empty() && t != "${payload}" && t != "${.}");
+        self
     }
 
     pub fn written_records(&self) -> u64 {
@@ -1068,7 +1077,20 @@ impl DiskLogSink {
 #[async_trait]
 impl Sink for DiskLogSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
-        self.append_at(topic, payload, qos, now_millis()).await
+        let now = now_millis();
+        if let Some(template) = &self.payload_template {
+            let vars = [
+                ("topic", topic.as_str().to_string()),
+                ("qos", u8::from(qos).to_string()),
+                ("timestamp", now.to_string()),
+            ];
+            let rendered =
+                super::render_event_template(template, &vars, payload, None)?.into_bytes();
+            return self
+                .append_at(topic, &Bytes::from(rendered), qos, now)
+                .await;
+        }
+        self.append_at(topic, payload, qos, now).await
     }
 
     fn kind(&self) -> &'static str {
@@ -1731,6 +1753,36 @@ mod tests {
         assert_eq!(
             std::fs::read(&real_active).unwrap(),
             b"{\"v\":1}\n{\"v\":2}\n"
+        );
+    }
+    #[tokio::test]
+    async fn disk_log_payload_template_renders_fields() {
+        let cfg = DiskLogSinkConfig {
+            directory: "logs".to_string(),
+            filename_prefix: "tpl".to_string(),
+            filename_extension: "log".to_string(),
+            format: DiskLogFormat::Raw,
+            max_file_size_bytes: Some(1024 * 1024),
+            max_file_age_secs: None,
+            compression: DiskLogCompression::None,
+            max_backup_files: Some(2),
+            max_retention_days: None,
+            max_retention_ms: None,
+            sync_mode: DiskSyncMode::OsDefault,
+            timeout_ms: None,
+        };
+        let writer = Arc::new(MemoryDiskLogWriter::new(&cfg).expect("writer"));
+        let sink = DiskLogSink::new(cfg, writer.clone())
+            .expect("sink")
+            .with_payload_template(Some("c=${clientid} t=${temp} msg=${text}".to_string()));
+        let topic = Topic::new("sensors/t1").unwrap();
+        let payload = Bytes::from_static(br#"{"clientid":"dev-1","temp":22.5,"text":"it's ok"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect("send");
+        assert_eq!(
+            String::from_utf8(writer.current_bytes()).unwrap(),
+            "c=dev-1 t=22.5 msg=it's ok\n"
         );
     }
 }

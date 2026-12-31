@@ -312,6 +312,7 @@ mod tests {
                     max_connections: None,
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("set tenant quota");
@@ -341,6 +342,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("set tenant quota");
@@ -372,6 +374,7 @@ mod tests {
                     max_connections: Some(5),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("set tenant quota");
@@ -426,6 +429,7 @@ mod tests {
                     max_connections: Some(5),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("set tenant quota");
@@ -471,6 +475,7 @@ mod tests {
                     max_connections: None,
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("set tenant quota");
@@ -501,6 +506,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..broker_session::tenant_limits::TenantQuota::default()
                 },
             )
             .expect("set tenant quota");

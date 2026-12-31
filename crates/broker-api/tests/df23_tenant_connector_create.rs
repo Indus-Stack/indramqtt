@@ -1100,23 +1100,39 @@ async fn boot_replay_enforces_persisted_ssrf_before_connector_replay_and_probe()
     // Reset trap counter before restart.
     trap_tcp_accepts.store(0, Ordering::Relaxed);
 
-    // Boot #2: reload persisted state from disk; ConnectorStore::from_registry replays
-    // connectors and runs boot sink.probe() before serving traffic.
-    let (base2, state2, _reg2) = start_api_with_dir(&dir).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(
-        trap_tcp_accepts.load(Ordering::Relaxed),
-        0,
-        "boot sink.probe() on persisted boot_blocked_wh must enforce persisted SSRF and never dial 127.0.0.2"
+    // Boot #2: reload persisted state from disk and spawn startup probes with
+    // the persisted SSRF settings, matching broker-node startup.
+    let (base2, state2, reg2) = start_api_with_dir(&dir).await;
+    let boot_ssrf = reg2.snapshot().rule_engine.ssrf.clone();
+    broker_api::v5::action_sinks::spawn_startup_probes(
+        Arc::clone(&state2.engine),
+        Arc::clone(&state2.connectors),
+        Arc::clone(&state2.actions),
+        Arc::clone(&state2.action_sink_locks),
+        boot_ssrf,
     );
     let boot_sink = state2
         .engine
         .connectors()
         .get("boot_blocked_wh")
         .expect("boot_blocked_wh must be replayed on restart");
-    let health = boot_sink
-        .health()
-        .expect("boot_blocked_wh must record boot probe health");
+    let mut health = boot_sink.health();
+    for _ in 0..150 {
+        if health
+            .as_ref()
+            .is_some_and(|h| h.reason.as_deref() != Some("health check pending"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        health = boot_sink.health();
+    }
+    let health = health.expect("boot_blocked_wh must record boot probe health");
+    assert_eq!(
+        trap_tcp_accepts.load(Ordering::Relaxed),
+        0,
+        "boot sink.probe() on persisted boot_blocked_wh must enforce persisted SSRF and never dial 127.0.0.2"
+    );
     assert!(
         !health.healthy,
         "boot_blocked_wh must fail its boot probe under persisted SSRF"

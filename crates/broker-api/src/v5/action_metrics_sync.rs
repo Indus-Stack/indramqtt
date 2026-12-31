@@ -27,7 +27,7 @@ pub(crate) fn claim_current_rule_counters() -> Option<RuleActionCounters> {
     Some(counters)
 }
 
-/// Split queued messages into driver batch items and their rule counter handles.
+/// Split queued messages into driver batch items (with per-item raw payload) and rule counter handles.
 pub(super) fn split_batch(
     rows: Vec<QueuedMessage>,
 ) -> (Vec<SinkBatchItem>, Vec<Option<RuleActionCounters>>) {
@@ -38,6 +38,7 @@ pub(super) fn split_batch(
             topic: row.topic,
             payload: row.payload,
             qos: row.qos,
+            raw_payload: row.raw_payload,
         });
         counters.push(row.rule_counters);
     }
@@ -192,14 +193,26 @@ impl DeferredInnerCounters {
     }
 
     /// Send one batch through `inner` and settle deferred and live counters.
-    pub(crate) async fn send_and_settle(
+    ///
+    /// When `defer_retryable` is true and `inner.send_batch` fails with a retryable
+    /// error (and no inner-buffered deferred rows are pending), the live counters are
+    /// returned unsettled inside `Err((error, Some(live_counters)))` so the caller can
+    /// enqueue the batch into the outage buffer without crediting `failed`.
+    pub(crate) async fn send_and_settle_or_retry(
         &self,
         inner: &dyn Sink,
         live: &[SinkBatchItem],
-        live_counters: Vec<Option<RuleActionCounters>>,
+        mut live_counters: Vec<Option<RuleActionCounters>>,
         action_batch_enabled: bool,
         metrics: &ActionMetrics,
-    ) -> broker_connectors::Result<()> {
+        defer_retryable: bool,
+    ) -> Result<
+        (),
+        (
+            broker_connectors::ConnectorError,
+            Option<Vec<(usize, Option<RuleActionCounters>)>>,
+        ),
+    > {
         let (_exclusive, _shared) = if Self::inner_buffers_batches(inner, action_batch_enabled)
             || inner.pending_rows() > 0
             || self.has_deferred()
@@ -210,8 +223,91 @@ impl DeferredInnerCounters {
         };
         let outcome = inner.send_batch(live).await;
         let pending_after = inner.pending_rows();
-        self.settle_send_outcome(outcome.is_ok(), pending_after, live_counters, metrics);
-        outcome
+        match outcome {
+            Ok(()) => {
+                self.settle_send_outcome(true, pending_after, live_counters, metrics);
+                Ok(())
+            }
+            Err(broker_connectors::ConnectorError::BatchPartialOutcome {
+                succeeded,
+                failed,
+                retryable,
+                source,
+            }) => {
+                let mut slots: Vec<Option<Option<RuleActionCounters>>> =
+                    live_counters.into_iter().map(Some).collect();
+                let mut ok_counters = Vec::with_capacity(succeeded.len());
+                for idx in succeeded {
+                    if let Some(c) = slots.get_mut(idx).and_then(Option::take) {
+                        ok_counters.push(c);
+                    }
+                }
+                if !ok_counters.is_empty() {
+                    record_batch_outcome(&ok_counters, true);
+                    metrics
+                        .success
+                        .fetch_add(ok_counters.len() as u64, Ordering::Relaxed);
+                }
+
+                let mut fail_counters = Vec::with_capacity(failed.len());
+                for idx in failed {
+                    if let Some(c) = slots.get_mut(idx).and_then(Option::take) {
+                        fail_counters.push(c);
+                    }
+                }
+                if !fail_counters.is_empty() {
+                    record_batch_outcome(&fail_counters, false);
+                    metrics
+                        .failed
+                        .fetch_add(fail_counters.len() as u64, Ordering::Relaxed);
+                }
+
+                let mut retry_items = Vec::with_capacity(retryable.len());
+                for idx in retryable {
+                    if let Some(c) = slots.get_mut(idx).and_then(Option::take) {
+                        retry_items.push((idx, c));
+                    }
+                }
+                if !retry_items.is_empty()
+                    && defer_retryable
+                    && !self.has_deferred()
+                    && super::action_sinks::outage_buffer::is_retryable_error(&source)
+                {
+                    return Err((*source, Some(retry_items)));
+                }
+                if !retry_items.is_empty() {
+                    let retry_counters: Vec<Option<RuleActionCounters>> =
+                        retry_items.into_iter().map(|(_, c)| c).collect();
+                    self.settle_send_outcome(false, pending_after, retry_counters, metrics);
+                }
+                Err((*source, None))
+            }
+            Err(err) => {
+                let (processed, inner_err) = err.into_partial();
+                let processed = processed.min(live_counters.len());
+                let remaining_counters = live_counters.split_off(processed);
+                let finished_counters = live_counters;
+                if processed > 0 {
+                    record_batch_outcome(&finished_counters, true);
+                    metrics
+                        .success
+                        .fetch_add(processed as u64, Ordering::Relaxed);
+                }
+                if defer_retryable
+                    && !self.has_deferred()
+                    && super::action_sinks::outage_buffer::is_retryable_error(&inner_err)
+                {
+                    let retry_items = remaining_counters
+                        .into_iter()
+                        .enumerate()
+                        .map(|(offset, c)| (processed + offset, c))
+                        .collect();
+                    return Err((inner_err, Some(retry_items)));
+                }
+                self.settle_send_outcome(false, pending_after, remaining_counters, metrics);
+                Err((inner_err, None))
+            }
+        }
     }
 
     /// Flush `inner` unconditionally and settle deferred counters.

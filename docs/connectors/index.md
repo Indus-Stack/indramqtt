@@ -137,7 +137,7 @@ Direction `out` means the broker writes to the system. State `implemented` means
 
 ## Lifecycle
 
-Each connector reports `status` from its live sink state. The webhook kind reports its last connection test. `connected` means the last test reached the target. `disconnected` means the last test failed. Kinds without a probe report registration presence. A registered sink reads `connected`. A missing sink reads `disconnected`. A pending or refused kind reads `disconnected` with a reason. Each action reports its own status. A connector never sets the status of its actions.
+Each connector reports `status` from its live sink health check when one is registered. Connectors without a live sink of their own inherit the latest health check result of their enabled actions (reporting `disconnected` with a reason if an enabled action fails its probe), and otherwise fall back to the status stored by the last create, update, restart, or broker startup probe. `connected` means the latest probe reached the target. `disconnected` means the latest probe failed or the connector is disabled. A pending or refused kind reads `disconnected` with a reason. Each action reports its own status. A connector never sets the status of its actions.
 
 `start` enables a connector. `stop` disables it and stops its actions. `restart` runs a fresh connection test and enables it. All three keep the stored settings. All three answer 204.
 
@@ -179,7 +179,7 @@ req = urllib.request.Request(
     headers={"Authorization": f"Bearer {key}"})
 with urllib.request.urlopen(req, timeout=5) as res:
     names = set(json.load(res))
-assert names == {"alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery", "clickhouse", "cockroachdb", "couchbase", "datalayers", "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http",     "influxdb", "iotdb", "kinesis", "mongodb", "mqtt", "kafka_producer", "redis", "rabbitmq", "pulsar", "confluent_producer", "mysql", "opents", "oracle", "pgsql", "redshift", "s3", "snowflake", "snowflake_streaming", "sqlserver", "tablestore", "tdengine", "timescale"}, names
+assert names == {"alloydb", "aws_timestream", "azure_blob_storage", "azure_event_hub_producer", "bigquery", "clickhouse", "cockroachdb", "confluent_producer", "console", "couchbase", "datalayers", "disk_log", "doris", "dynamo", "elasticsearch", "gcp_pubsub_producer", "greptimedb", "http", "influxdb", "iotdb", "kafka_producer", "kinesis", "mongodb", "mqtt", "mysql", "opc_ua", "opents", "oracle", "pgsql", "pulsar", "rabbitmq", "redis", "redshift", "s3", "snowflake", "sparkplug_b", "sqlserver", "tablestore", "tdengine", "timescale"}, names
 for pending in ("aws_iot", "azure_iot", "oci_streaming", "cassandra"):
     assert pending not in names, pending
 print("ok")

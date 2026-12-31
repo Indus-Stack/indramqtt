@@ -197,6 +197,9 @@ fn render_line_at(
 /// InfluxDB sink: buffers validated rows, POSTs line-protocol batches.
 struct InfluxDbSinkInner {
     config: InfluxDbSinkConfig,
+    write_syntax: parking_lot::Mutex<Option<String>>,
+    tags: parking_lot::Mutex<Vec<(String, String)>>,
+    fields: parking_lot::Mutex<Vec<(String, String)>>,
     client: reqwest::Client,
     ssrf: broker_config::SsrfConf,
     probe_client: reqwest::Client,
@@ -211,6 +214,7 @@ struct InfluxDbSinkInner {
     /// increasing timestamps (bumping by one unit on collision) so every
     /// buffered row survives the round trip.
     last_timestamp: AtomicI64,
+    external_outage_buffer: std::sync::atomic::AtomicBool,
 }
 
 /// InfluxDB sink: buffers validated rows, POSTs line-protocol batches.
@@ -219,6 +223,14 @@ pub struct InfluxDbSink {
 }
 
 impl InfluxDbSink {
+    /// Control whether an outer outage buffer owns retryable failures.
+    pub fn with_external_outage_buffer(self, enabled: bool) -> Self {
+        self.inner
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
+        self
+    }
+
     pub fn new(config: InfluxDbSinkConfig, client: reqwest::Client) -> Result<Self> {
         Self::with_client_and_ssrf(config, client, broker_config::SsrfConf::default())
     }
@@ -250,6 +262,9 @@ impl InfluxDbSink {
         let inner = Arc::new(InfluxDbSinkInner {
             buffer: parking_lot::Mutex::new(BatchQueue::new(config.batch_size, linger)),
             config,
+            write_syntax: parking_lot::Mutex::new(None),
+            tags: parking_lot::Mutex::new(Vec::new()),
+            fields: parking_lot::Mutex::new(Vec::new()),
             client,
             ssrf,
             probe_client,
@@ -260,6 +275,7 @@ impl InfluxDbSink {
                 reason: Some("health check pending".to_string()),
             })),
             last_timestamp: AtomicI64::new(0),
+            external_outage_buffer: std::sync::atomic::AtomicBool::new(false),
         });
         // A stale partial batch must flush without a new publish.
         // The sweep holds the inner weakly, so a dropped sink stops it.
@@ -291,6 +307,39 @@ impl InfluxDbSink {
 
     pub fn config(&self) -> &InfluxDbSinkConfig {
         &self.inner.config
+    }
+
+    /// Configure an optional InfluxDB line-protocol `write_syntax` template
+    /// supporting `${clientid}`, `${topic}`, `${qos}`, `${payload}`, `${temp}`,
+    /// `${note}`, and `${payload.<field>}`.
+    pub fn with_write_syntax(self, syntax: impl Into<String>) -> Self {
+        let s = syntax.into();
+        if !s.trim().is_empty() {
+            *self.inner.write_syntax.lock() = Some(s);
+        }
+        self
+    }
+
+    /// Configure optional line-protocol tag key/template-value pairs.
+    pub fn with_tags(self, tags: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut items: Vec<(String, String)> = tags
+            .into_iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        *self.inner.tags.lock() = items;
+        self
+    }
+
+    /// Configure optional line-protocol field key/template-value pairs.
+    pub fn with_fields(self, fields: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut items: Vec<(String, String)> = fields
+            .into_iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        *self.inner.fields.lock() = items;
+        self
     }
 
     pub fn sent_batches(&self) -> u64 {
@@ -355,7 +404,12 @@ impl InfluxDbSinkInner {
     /// backing off, fails fast without touching the transport. Any
     /// failure restores the buffer, engages backoff, and propagates.
     async fn flush(&self) -> Result<()> {
-        self.backoff.lock().check()?;
+        if let Err(err) = self.backoff.lock().check() {
+            if self.external_outage_buffer.load(Ordering::Acquire) {
+                let _ = self.buffer.lock().take_batch();
+            }
+            return Err(err);
+        }
         let (rows, oldest) = self.buffer.lock().take_batch();
         if rows.is_empty() {
             *self.health.lock() = Some(crate::SinkHealth {
@@ -366,8 +420,11 @@ impl InfluxDbSinkInner {
         }
         let mut guard = crate::BatchGuard::new(rows, {
             let buffer = &self.buffer;
+            let external = self.external_outage_buffer.load(Ordering::Acquire);
             move |rows| {
-                buffer.lock().restore(rows, oldest);
+                if !external {
+                    buffer.lock().restore(rows, oldest);
+                }
             }
         });
         let mut body = String::new();
@@ -443,12 +500,7 @@ impl InfluxDbSinkInner {
         Ok(())
     }
 
-    /// Validate one event into a buffered line. Returns true when the
-    /// batch is full (caller flushes). Rejects empty topics and
-    /// non-UTF-8 payloads (string field values must be UTF-8). Fails
-    /// closed with a connection error once `MAX_BUFFERED_ROWS` rows are
-    /// buffered instead of growing without bound.
-    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+    fn build_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<InfluxRow> {
         if topic.as_str().is_empty() {
             return Err(ConnectorError::Dispatch(
                 "influxdb row requires a non-empty topic".to_string(),
@@ -456,25 +508,163 @@ impl InfluxDbSinkInner {
         }
         let payload = std::str::from_utf8(payload)
             .map_err(|_| ConnectorError::Dispatch("influxdb payload must be UTF-8".to_string()))?;
-        // Render through the shared line builder so measurement/tag/field
-        // escaping lives in one place, then swap in a strictly increasing
-        // timestamp: the server overwrites points that share measurement,
-        // tag set, field key and timestamp, so rapid writes at coarse
-        // precisions would otherwise collapse into one stored point.
-        let rendered = render_line(&self.config, topic, payload, qos);
-        let prefix = rendered
-            .rsplit_once(' ')
-            .map(|(prefix, _)| prefix.to_string())
-            .unwrap_or(rendered);
         let timestamp = self.next_timestamp();
-        let line = format!("{prefix} {timestamp}");
+        let custom = self.write_syntax.lock().clone();
+        let custom_tags = self.tags.lock().clone();
+        let custom_fields = self.fields.lock().clone();
+        let vars = vec![
+            ("topic", topic.as_str().to_string()),
+            ("qos", u8::from(qos).to_string()),
+            ("timestamp", timestamp.to_string()),
+        ];
+        let raw_owned = crate::current_raw_payload();
+        let raw_ref = raw_owned.as_deref();
+        let line = if let Some(template) = custom {
+            crate::render_event_template(&template, &vars, payload.as_bytes(), raw_ref)?
+        } else if !custom_tags.is_empty() || !custom_fields.is_empty() {
+            let measurement = self.config.measurement_for(topic.as_str());
+            let mut tag_parts = Vec::with_capacity(custom_tags.len() + 1);
+            if !custom_tags.iter().any(|(k, _)| k == "topic") {
+                tag_parts.push(format!("topic={}", escape_tag(topic.as_str())));
+            }
+            for (k, v_tmpl) in &custom_tags {
+                let v = crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), raw_ref)?;
+                tag_parts.push(format!("{}={}", escape_tag(k), escape_tag(&v)));
+            }
+            let field_set = if custom_fields.is_empty() {
+                format!(
+                    "qos={}i,payload=\"{}\"",
+                    u8::from(qos),
+                    escape_field_string(payload)
+                )
+            } else {
+                let mut field_parts = Vec::with_capacity(custom_fields.len());
+                for (k, v_tmpl) in &custom_fields {
+                    let v =
+                        crate::render_event_template(v_tmpl, &vars, payload.as_bytes(), raw_ref)?;
+                    let formatted = if let Ok(i) = v.parse::<i64>() {
+                        format!("{i}i")
+                    } else if let Ok(f) = v.parse::<f64>() {
+                        if f.is_finite() {
+                            v
+                        } else {
+                            format!("\"{}\"", escape_field_string(&v))
+                        }
+                    } else if v == "true" || v == "false" {
+                        v
+                    } else {
+                        format!("\"{}\"", escape_field_string(&v))
+                    };
+                    field_parts.push(format!("{}={formatted}", escape_tag(k)));
+                }
+                field_parts.join(",")
+            };
+            format!(
+                "{measurement},{} {field_set} {timestamp}",
+                tag_parts.join(",")
+            )
+        } else {
+            let rendered = render_line(&self.config, topic, payload, qos);
+            let prefix = rendered
+                .rsplit_once(' ')
+                .map(|(prefix, _)| prefix.to_string())
+                .unwrap_or(rendered);
+            format!("{prefix} {timestamp}")
+        };
+        Ok(InfluxRow { line })
+    }
+
+    async fn send_entries_direct(&self, rows: Vec<InfluxRow>) -> Result<()> {
+        if rows.is_empty() {
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: true,
+                reason: None,
+            });
+            return Ok(());
+        }
+        let mut body = String::new();
+        for row in &rows {
+            body.push_str(&row.line);
+            body.push('\n');
+        }
+        let write_url = self.write_url();
+        if let Err(reason) = crate::http_ssrf::validate_http_url(&write_url, &self.ssrf) {
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: false,
+                reason: Some("influxdb write failed: SSRF refusal".to_string()),
+            });
+            return Err(ConnectorError::Connection(format!(
+                "influxdb write failed: {reason}"
+            )));
+        }
+        let response = match self
+            .client
+            .post(write_url)
+            .query(&[
+                ("org", self.config.org.as_str()),
+                ("bucket", self.config.bucket.as_str()),
+                ("precision", self.config.precision.as_str()),
+            ])
+            .header("Authorization", format!("Token {}", self.config.token))
+            .header(reqwest::header::CONTENT_TYPE, "text/plain")
+            .body(body)
+            .timeout(self.config.request_timeout())
+            .send()
+            .await
+        {
+            Ok(res) => res,
+            Err(e) => {
+                *self.health.lock() = Some(crate::SinkHealth {
+                    healthy: false,
+                    reason: Some("influxdb write failed".to_string()),
+                });
+                return Err(ConnectorError::Connection(format!(
+                    "influxdb write failed: {e}"
+                )));
+            }
+        };
+        if !response.status().is_success() {
+            let reason = match response.status().as_u16() {
+                401 | 403 => format!(
+                    "influxdb authentication failed: {} answered {}",
+                    self.config.endpoint,
+                    response.status()
+                ),
+                _ => format!(
+                    "influxdb {} answered {}",
+                    self.config.endpoint,
+                    response.status()
+                ),
+            };
+            *self.health.lock() = Some(crate::SinkHealth {
+                healthy: false,
+                reason: Some(reason.clone()),
+            });
+            return Err(ConnectorError::Dispatch(reason));
+        }
+        self.backoff.lock().success();
+        self.sent_batches.fetch_add(1, Ordering::Relaxed);
+        *self.health.lock() = Some(crate::SinkHealth {
+            healthy: true,
+            reason: None,
+        });
+        Ok(())
+    }
+
+    /// Validate one event into a buffered line. Returns true when the
+    /// batch is full (caller flushes). Rejects empty topics and
+    /// non-UTF-8 payloads (string field values must be UTF-8). Fails
+    /// closed with a connection error once `MAX_BUFFERED_ROWS` rows are
+    /// buffered instead of growing without bound.
+    fn buffer_row(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<bool> {
+        let row = self.build_row(topic, payload, qos)?;
         let mut queue = self.buffer.lock();
         if queue.len() >= MAX_BUFFERED_ROWS {
             return Err(ConnectorError::Connection(format!(
                 "influxdb buffer full ({MAX_BUFFERED_ROWS} rows): failing closed"
             )));
         }
-        Ok(queue.push(InfluxRow { line }))
+        Ok(queue.push(row))
     }
 
     /// Run one authenticated health check against the live InfluxDB target.
@@ -500,10 +690,109 @@ impl InfluxDbSinkInner {
 #[async_trait]
 impl Sink for InfluxDbSink {
     async fn send(&self, topic: &Topic, payload: &Bytes, qos: QoS) -> Result<()> {
+        if self.inner.external_outage_buffer.load(Ordering::Acquire) {
+            let row = self.inner.build_row(topic, payload, qos)?;
+            return self.inner.send_entries_direct(vec![row]).await;
+        }
         if self.buffer_row(topic, payload, qos)? {
             self.flush().await?;
         }
         Ok(())
+    }
+
+    async fn send_batch(&self, items: &[crate::SinkBatchItem]) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        if self.inner.external_outage_buffer.load(Ordering::Acquire) {
+            let mut rows = Vec::with_capacity(items.len());
+            let mut valid_indices = Vec::with_capacity(items.len());
+            let mut failed_indices = Vec::new();
+            let mut first_invalid: Option<ConnectorError> = None;
+            for (index, item) in items.iter().enumerate() {
+                let built = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                    self.inner.build_row(&item.topic, &item.payload, item.qos)
+                });
+                match built {
+                    Ok(row) => {
+                        rows.push(row);
+                        valid_indices.push(index);
+                    }
+                    Err(err) => {
+                        failed_indices.push(index);
+                        if first_invalid.is_none() {
+                            first_invalid = Some(err);
+                        }
+                    }
+                }
+            }
+            if rows.is_empty() {
+                return Err(first_invalid
+                    .unwrap_or_else(|| ConnectorError::Dispatch("no valid rows".to_string())));
+            }
+            return match self.inner.send_entries_direct(rows).await {
+                Ok(()) => {
+                    if let Some(err) = first_invalid {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded: valid_indices,
+                            failed: failed_indices,
+                            retryable: Vec::new(),
+                            source: Box::new(err),
+                        })
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(send_err) => {
+                    let (processed, root_err) = send_err.into_partial();
+                    let p = processed.min(valid_indices.len());
+                    let succeeded = valid_indices[..p].to_vec();
+                    let retryable = valid_indices[p..].to_vec();
+                    if succeeded.is_empty() && failed_indices.is_empty() {
+                        Err(root_err)
+                    } else {
+                        Err(ConnectorError::BatchPartialOutcome {
+                            succeeded,
+                            failed: failed_indices,
+                            retryable,
+                            source: Box::new(root_err),
+                        })
+                    }
+                }
+            };
+        }
+        let mut valid_indices = Vec::with_capacity(items.len());
+        let mut failed_indices = Vec::new();
+        let mut first_invalid: Option<ConnectorError> = None;
+        for (index, item) in items.iter().enumerate() {
+            let buffered = crate::with_raw_payload_sync(item.raw_payload.as_ref(), || {
+                self.buffer_row(&item.topic, &item.payload, item.qos)
+            });
+            match buffered {
+                Ok(should_flush) => {
+                    valid_indices.push(index);
+                    if should_flush {
+                        self.flush().await?;
+                    }
+                }
+                Err(err) => {
+                    failed_indices.push(index);
+                    if first_invalid.is_none() {
+                        first_invalid = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = first_invalid {
+            Err(ConnectorError::BatchPartialOutcome {
+                succeeded: valid_indices,
+                failed: failed_indices,
+                retryable: Vec::new(),
+                source: Box::new(err),
+            })
+        } else {
+            Ok(())
+        }
     }
 
     async fn flush(&self) -> Result<()> {
@@ -512,6 +801,12 @@ impl Sink for InfluxDbSink {
 
     fn pending_rows(&self) -> usize {
         self.inner.buffer.lock().len()
+    }
+
+    fn set_external_outage_buffer(&self, enabled: bool) {
+        self.inner
+            .external_outage_buffer
+            .store(enabled, Ordering::Release);
     }
 
     async fn probe(&self) -> std::result::Result<(), String> {
@@ -1574,5 +1869,58 @@ mod tests {
         )
         .await;
         assert!(result.is_ok(), "expected healthy probe, got {result:?}");
+    }
+
+    #[tokio::test]
+    async fn cn08_write_syntax_templates_numeric_apostrophe_and_clientid() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 204u16;
+        let port = serve_captured(captured.clone()).await;
+        let mut cfg = test_config(&format!("http://127.0.0.1:{port}"));
+        cfg.batch_size = 1;
+        let sink = InfluxDbSink::with_client_and_ssrf(cfg, test_client(), loopback_ssrf())
+            .unwrap()
+            .with_write_syntax(r#"telemetry,clientid=${clientid} temp=${temp},note="${note}""#);
+        let topic = Topic::new("sensors/t1").unwrap();
+        let payload = Bytes::from(r#"{"clientid":"i-1","temp":20.5,"note":"O'Reilly"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect("send succeeds");
+        let body = captured.body.lock().unwrap().clone();
+        assert!(
+            body.contains(r#"telemetry,clientid=i-1 temp=20.5,note="O'Reilly""#),
+            "unexpected line protocol body: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cn08_tags_and_fields_render_line_protocol() {
+        let captured = Arc::new(Captured::default());
+        *captured.status.lock().unwrap() = 204u16;
+        let port = serve_captured(captured.clone()).await;
+        let mut cfg = test_config(&format!("http://127.0.0.1:{port}"));
+        cfg.batch_size = 1;
+        let sink = InfluxDbSink::with_client_and_ssrf(cfg, test_client(), loopback_ssrf())
+            .unwrap()
+            .with_tags([("device".to_string(), "${clientid}".to_string())])
+            .with_fields([
+                ("temp".to_string(), "${temp}".to_string()),
+                ("count".to_string(), "${count}".to_string()),
+                ("note".to_string(), "${note}".to_string()),
+            ]);
+        let topic = Topic::new("sensors/t1").unwrap();
+        let payload = Bytes::from(r#"{"clientid":"d-9","temp":20.5,"count":7,"note":"O'Reilly"}"#);
+        sink.send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect("send succeeds");
+        let body = captured.body.lock().unwrap().clone();
+        assert!(
+            body.contains("topic=sensors/t1,device=d-9"),
+            "missing tags in line protocol: {body}"
+        );
+        assert!(
+            body.contains(r#"count=7i,note="O'Reilly",temp=20.5"#),
+            "missing typed fields in line protocol: {body}"
+        );
     }
 }

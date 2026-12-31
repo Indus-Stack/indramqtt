@@ -273,8 +273,38 @@ pub const MAX_TENANT_QUOTA_MSG_RATE: u64 = 10_000_000;
 /// Reason: matches `broker_config::MAX_RULES` (1024).
 pub const MAX_TENANT_QUOTA_RULES: u32 = 1024;
 
-/// Per-tenant connection, publish-rate, and rule quota (`0` means block all / fail closed).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Default maximum connectors allowed per tenant.
+pub const DEFAULT_MAX_CONNECTORS_PER_TENANT: u32 = 50;
+
+/// Default maximum actions allowed per tenant.
+pub const DEFAULT_MAX_ACTIONS_PER_TENANT: u32 = 100;
+
+/// Upper bound for `TenantQuota::max_connectors_per_tenant`.
+pub const MAX_TENANT_QUOTA_CONNECTORS: u32 = 1024;
+
+/// Upper bound for `TenantQuota::max_actions_per_tenant`.
+pub const MAX_TENANT_QUOTA_ACTIONS: u32 = 1024;
+
+/// Resolve the default per-tenant connector cap (env override or `50`).
+pub fn default_max_connectors_per_tenant() -> u32 {
+    std::env::var("INDRA_MAX_CONNECTORS_PER_TENANT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|v| v.min(MAX_TENANT_QUOTA_CONNECTORS))
+        .unwrap_or(DEFAULT_MAX_CONNECTORS_PER_TENANT)
+}
+
+/// Resolve the default per-tenant action cap (env override or `100`).
+pub fn default_max_actions_per_tenant() -> u32 {
+    std::env::var("INDRA_MAX_ACTIONS_PER_TENANT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|v| v.min(MAX_TENANT_QUOTA_ACTIONS))
+        .unwrap_or(DEFAULT_MAX_ACTIONS_PER_TENANT)
+}
+
+/// Per-tenant connection, publish-rate, rule, connector, and action quota (`0` means block all / fail closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TenantQuota {
     /// Maximum concurrent connections allowed for this tenant (`None` falls back to
     /// `QuotaStore::default_max_connections()`, default `10,000`; `0` in config enables
@@ -285,6 +315,24 @@ pub struct TenantQuota {
     /// Maximum rules allowed for this tenant (`None` = unlimited/global cap, `Some(0)` blocks rule creation).
     #[serde(default)]
     pub max_rules: Option<u32>,
+    /// Maximum connectors allowed for this tenant (default `50`).
+    #[serde(default = "default_max_connectors_per_tenant")]
+    pub max_connectors_per_tenant: u32,
+    /// Maximum actions allowed for this tenant (default `100`).
+    #[serde(default = "default_max_actions_per_tenant")]
+    pub max_actions_per_tenant: u32,
+}
+
+impl Default for TenantQuota {
+    fn default() -> Self {
+        Self {
+            max_connections: None,
+            max_msg_rate: None,
+            max_rules: None,
+            max_connectors_per_tenant: default_max_connectors_per_tenant(),
+            max_actions_per_tenant: default_max_actions_per_tenant(),
+        }
+    }
 }
 
 impl TenantQuota {
@@ -310,6 +358,18 @@ impl TenantQuota {
                     "field `max_rules` holds {max_rules}, at most {MAX_TENANT_QUOTA_RULES}"
                 ));
             }
+        }
+        if self.max_connectors_per_tenant > MAX_TENANT_QUOTA_CONNECTORS {
+            return Err(format!(
+                "field `max_connectors_per_tenant` holds {}, at most {MAX_TENANT_QUOTA_CONNECTORS}",
+                self.max_connectors_per_tenant
+            ));
+        }
+        if self.max_actions_per_tenant > MAX_TENANT_QUOTA_ACTIONS {
+            return Err(format!(
+                "field `max_actions_per_tenant` holds {}, at most {MAX_TENANT_QUOTA_ACTIONS}",
+                self.max_actions_per_tenant
+            ));
         }
         Ok(())
     }
@@ -502,6 +562,20 @@ impl TenantQuotaStore {
         self.entries.write().remove(tenant).is_some()
     }
 
+    /// Return the effective maximum connectors allowed for `tenant`.
+    pub fn effective_max_connectors(&self, tenant: &str) -> u32 {
+        self.get_quota(tenant)
+            .map(|q| q.max_connectors_per_tenant)
+            .unwrap_or_else(default_max_connectors_per_tenant)
+    }
+
+    /// Return the effective maximum actions allowed for `tenant`.
+    pub fn effective_max_actions(&self, tenant: &str) -> u32 {
+        self.get_quota(tenant)
+            .map(|q| q.max_actions_per_tenant)
+            .unwrap_or_else(default_max_actions_per_tenant)
+    }
+
     /// Return the configured quota for `tenant`, if any.
     pub fn get_quota(&self, tenant: &str) -> Option<TenantQuota> {
         self.entries.read().get(tenant).map(|entry| entry.quota)
@@ -676,6 +750,7 @@ mod tests {
                     max_connections: Some(0),
                     max_msg_rate: Some(0),
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
             )
             .expect("zero quota stores");
@@ -700,6 +775,7 @@ mod tests {
                     max_connections: Some(5),
                     max_msg_rate: Some(100),
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
             )
             .expect("quota stores");
@@ -743,6 +819,7 @@ mod tests {
                     max_connections: Some(10),
                     max_msg_rate: Some(3),
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
             )
             .expect("quota stores");
@@ -753,6 +830,7 @@ mod tests {
                     max_connections: Some(10),
                     max_msg_rate: Some(10),
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
             )
             .expect("quota stores");
@@ -771,6 +849,7 @@ mod tests {
             max_connections: Some(1),
             max_msg_rate: Some(1),
             max_rules: None,
+            ..TenantQuota::default()
         };
         for idx in 0..MAX_TENANT_QUOTA_ENTRIES {
             store
@@ -789,6 +868,7 @@ mod tests {
                     max_connections: Some(2),
                     max_msg_rate: Some(2),
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
             )
             .expect("existing entry updates");
@@ -803,6 +883,7 @@ mod tests {
                     max_connections: None,
                     max_msg_rate: None,
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
             )
             .unwrap();
@@ -818,6 +899,7 @@ mod tests {
                     max_connections: Some(1),
                     max_msg_rate: None,
                     max_rules: None,
+                    ..TenantQuota::default()
                 },
             )
             .unwrap();
@@ -838,11 +920,13 @@ mod tests {
             max_connections: Some(5),
             max_msg_rate: Some(10),
             max_rules: None,
+            ..TenantQuota::default()
         };
         let q2 = TenantQuota {
             max_connections: Some(1),
             max_msg_rate: Some(2),
             max_rules: None,
+            ..TenantQuota::default()
         };
         store.set_quota_versioned("acme", q1, Some(1)).unwrap();
         store.set_quota_versioned("acme", q2, Some(2)).unwrap();
@@ -868,6 +952,7 @@ mod tests {
             max_connections: None,
             max_msg_rate: None,
             max_rules: Some(MAX_TENANT_QUOTA_RULES),
+            ..TenantQuota::default()
         };
         assert_eq!(MAX_TENANT_QUOTA_RULES, 1024);
         assert!(ok_quota.validate().is_ok());
@@ -876,6 +961,7 @@ mod tests {
             max_connections: None,
             max_msg_rate: None,
             max_rules: Some(MAX_TENANT_QUOTA_RULES + 1),
+            ..TenantQuota::default()
         };
         let err = over_quota
             .validate()

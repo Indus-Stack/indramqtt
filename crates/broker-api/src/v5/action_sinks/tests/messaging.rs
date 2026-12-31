@@ -1394,3 +1394,98 @@ async fn cx06_operator_http_api_mqtt_tls_connectors_actions_and_sources() {
 
     let _ = std::fs::remove_file(&tmp_ca);
 }
+
+#[cfg(feature = "rabbitmq")]
+#[test]
+fn cn10_rabbitmq_accepts_separate_and_combined_port() {
+    let rec = mv02d_record(
+        "rmq-act",
+        "rabbitmq",
+        "rabbitmq:rmq1",
+        serde_json::json!({"routing_key": "telemetry"}),
+    );
+    let separate = serde_json::json!({
+        "server": "127.0.0.1",
+        "port": 15672,
+        "username": "u",
+        "password": "p",
+        "virtual_host": "/"
+    });
+    let cfg = rabbitmq_sink_config(&rec, &separate).expect("separate server + port succeeds");
+    assert!(
+        cfg.endpoint.contains("@127.0.0.1:15672/"),
+        "{}",
+        cfg.endpoint
+    );
+
+    let combined = serde_json::json!({
+        "server": "127.0.0.1:15672",
+        "port": 15672,
+        "username": "u",
+        "password": "p",
+        "virtual_host": "/"
+    });
+    let cfg = rabbitmq_sink_config(&rec, &combined).expect("combined server:port + port succeeds");
+    assert!(
+        cfg.endpoint.contains("@127.0.0.1:15672/"),
+        "{}",
+        cfg.endpoint
+    );
+    assert!(!cfg.endpoint.contains("15672:15672"), "{}", cfg.endpoint);
+
+    let bad_port = serde_json::json!({
+        "server": "127.0.0.1",
+        "port": 0,
+        "username": "u",
+        "password": "p"
+    });
+    let err = rabbitmq_sink_config(&rec, &bad_port).expect_err("port 0 must fail");
+    assert!(err.contains("port"), "{err}");
+}
+
+#[test]
+fn cn02_kafka_accepts_templated_message_value() {
+    let ok = mv02d_record(
+        "kafka-tpl",
+        "kafka",
+        "kafka:k1",
+        serde_json::json!({
+            "topic": "events",
+            "message": {
+                "key": "${clientid}",
+                "value": r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#
+            }
+        }),
+    );
+    required_action_parameters(&ok).expect("templated kafka message.value should pass");
+
+    let bad = mv02d_record(
+        "kafka-tpl-bad",
+        "kafka",
+        "kafka:k1",
+        serde_json::json!({
+            "topic": "events",
+            "message": {
+                "value": "bad-${clientid"
+            }
+        }),
+    );
+    let err = required_action_parameters(&bad).expect_err("unclosed template must fail");
+    assert!(err.contains("message.value"), "{err}");
+    assert!(err.contains("unclosed"), "{err}");
+
+    let non_string = mv02d_record(
+        "kafka-tpl-num",
+        "kafka",
+        "kafka:k1",
+        serde_json::json!({
+            "topic": "events",
+            "message": {
+                "value": 123
+            }
+        }),
+    );
+    let err =
+        required_action_parameters(&non_string).expect_err("non-string message.value must fail");
+    assert!(err.contains("must be a string"), "{err}");
+}

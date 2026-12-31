@@ -5,7 +5,7 @@ Run `python3 tools/connector_inventory.py --write` to update it.
 The drift test fails when this file differs from the source.
 
 Connectors: 47.
-Items: 798.
+Items: 799.
 
 | Kind | Crate | Direction | Status | Config type | Items |
 |---|---|---|---|---|---|
@@ -32,7 +32,7 @@ Items: 798.
 | `greptimedb` | broker-connectors | sink | mvp | `GreptimeDbConfig` | 18 |
 | `influxdb` | broker-connectors | sink | mvp | `InfluxDbSinkConfig` | 10 |
 | `iotdb` | broker-connectors-enterprise | sink | mvp | `IotDbSinkConfig` | 22 |
-| `kafka` | broker-connectors | sink | mvp | `KafkaSinkConfig` | 23 |
+| `kafka` | broker-connectors | sink | mvp | `KafkaSinkConfig` | 24 |
 | `kinesis` | broker-connectors-enterprise | sink | mvp | `KinesisSinkConfig` | 16 |
 | `mongodb` | broker-connectors-enterprise | sink | mvp | `MongoDbSinkConfig` | 15 |
 | `mqtt_bridge` | broker-connectors | sink | mvp | `MqttBridgeSinkConfig` | 18 |
@@ -662,6 +662,7 @@ Direction: sink. Status: mvp.
 | `kafka.topic_template` | `topic_template` | `String` | mapping |
 | `kafka.partition_key_field` | `partition_key_field` | `Option<String>` | mapping |
 | `kafka.key_template` | `key_template` | `Option<String>` | mapping |
+| `kafka.value_template` | `value_template` | `Option<String>` | mapping |
 | `kafka.partitions` | `partitions` | `Option<u32>` | other |
 | `kafka.client_id` | `client_id` | `String` | mapping |
 | `kafka.acks` | `acks` | `String` | other |

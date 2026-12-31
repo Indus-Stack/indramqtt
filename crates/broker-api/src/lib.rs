@@ -60,6 +60,106 @@ pub type WillDelayCancelTenantFn = Arc<dyn Fn(&str) + Send + Sync>;
 /// router, delivery directory (shared with the BrokerLink plane so the
 /// dashboard WebSocket console receives the same fan-out), and node
 /// metrics.
+/// Process-wide monotonic generation counter for runtime-only connector and
+/// action fencing tokens (starts at `1` on boot; never persisted to disk).
+static NEXT_SINK_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Allocate the next monotonic runtime generation token for a connector or action.
+pub fn next_sink_generation() -> u64 {
+    NEXT_SINK_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// RAII guard for a per-tenant connector/action mutation.
+///
+/// Field drop order releases the per-tenant mutex before the global read guard.
+pub struct TenantSinkGuard<'a> {
+    _tenant: tokio::sync::OwnedMutexGuard<()>,
+    _global: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+/// 2-level lock hierarchy for connector and action sink mutations.
+///
+/// Strict lock order (never inverted):
+/// 1. `global` (`tokio::sync::RwLock<()>`): read guard for per-tenant CRUD/purge;
+///    write guard exclusively for full backup import (`backup.rs`) and
+///    whole-config commit / version restore (`config_runtime.rs`).
+/// 2. Per-tenant `tokio::sync::Mutex<()>` from `tenants`: serializes mutations
+///    within one tenant without blocking unrelated tenants.
+/// 3. `ApiState::quota_tx_lock` (`std::sync::Mutex<()>`).
+/// 4. Store locks (`ConnectorStore`, `ActionStore`, `NamespaceStore`, etc.).
+///
+/// Cross-fence order: tenant sink lock -> delayed-dispatch gate (code holding
+/// the delayed-dispatch gate must NOT take the sink lock).
+///
+/// Invariant: never hold any guard from levels 1-4 across `.await` network I/O.
+pub struct ActionSinkLocks {
+    global: tokio::sync::RwLock<()>,
+    tenants: std::sync::RwLock<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl ActionSinkLocks {
+    pub fn new() -> Self {
+        Self {
+            global: tokio::sync::RwLock::new(()),
+            tenants: std::sync::RwLock::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Acquire the global write guard (exclusive to full backup import and whole-config commit/restore).
+    pub async fn write_global(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.global.write().await
+    }
+
+    /// Acquire the global read guard followed by the per-tenant mutex for `tenant`.
+    pub async fn lock_tenant(&self, tenant: &str) -> TenantSinkGuard<'_> {
+        let canonical = broker_config::canonical_rule_tenant(tenant);
+        let global = self.global.read().await;
+        let tenant_mutex = {
+            let existing = self
+                .tenants
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&canonical)
+                .cloned();
+            match existing {
+                Some(m) => m,
+                None => {
+                    let mut map = self.tenants.write().unwrap_or_else(|p| p.into_inner());
+                    Arc::clone(
+                        map.entry(canonical)
+                            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+                    )
+                }
+            }
+        };
+        let tenant_guard = tenant_mutex.lock_owned().await;
+        TenantSinkGuard {
+            _tenant: tenant_guard,
+            _global: global,
+        }
+    }
+
+    /// Prune the per-tenant mutex entry for a purged tenant when no other holder
+    /// references it (`Arc::strong_count == 1`). Must be called after dropping
+    /// the caller's [`TenantSinkGuard`].
+    pub fn prune_tenant(&self, tenant: &str) {
+        let canonical = broker_config::canonical_rule_tenant(tenant);
+        let mut map = self.tenants.write().unwrap_or_else(|p| p.into_inner());
+        if map
+            .get(&canonical)
+            .is_some_and(|arc| Arc::strong_count(arc) == 1)
+        {
+            map.remove(&canonical);
+        }
+    }
+}
+
+impl Default for ActionSinkLocks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Coordinates delayed-message driver batches against tenant deletion.
 ///
 /// `claim_lock` orders `tick_due` and delete-epoch capture against the
@@ -371,7 +471,7 @@ pub struct ApiState {
     /// create/update/delete, connector create/update/delete, and the
     /// config reload/restore replay. It makes one staged generation
     /// (build, persist, swap, drain) atomic with respect to the others.
-    pub action_sink_lock: Arc<tokio::sync::Mutex<()>>,
+    pub action_sink_locks: Arc<ActionSinkLocks>,
     /// Connector instance directory for `GET /api/v1/connectors`,
     /// `POST /api/v1/connectors`, `DELETE /api/v1/connectors/{id}`,
     /// `GET`/`PUT /api/v1/connectors/{id}`, the enable flip and the
@@ -590,7 +690,7 @@ impl ApiState {
         // (today's empty behaviour: an empty store lists as an empty
         // page).
         let actions = Arc::new(crate::v5::actions::ActionStore::from_registry(&config));
-        let action_sink_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let action_sink_locks = Arc::new(ActionSinkLocks::new());
         // The alarm directory hoisted here so the action-sink boot replay
         // can raise build failures (W1-16 owns the endpoint).
         let alarms = Arc::new(crate::v5::alarms::AlarmStore::new());
@@ -775,7 +875,7 @@ impl ApiState {
             sso_backends,
             sources,
             actions,
-            action_sink_lock,
+            action_sink_locks,
             connectors,
             rule_engine_config,
             operator_api_keys: Arc::new(crate::api_keys::ApiKeyStore::from_env()),
@@ -901,7 +1001,7 @@ impl ApiState {
             sso_backends: Arc::new(crate::v5::sso::SsoStore::new()),
             sources: Arc::new(crate::v5::sources::SourceStore::new()),
             actions: Arc::new(crate::v5::actions::ActionStore::new()),
-            action_sink_lock: Arc::new(tokio::sync::Mutex::new(())),
+            action_sink_locks: Arc::new(ActionSinkLocks::new()),
             connectors,
             rule_engine_config,
             operator_api_keys: Arc::new(crate::api_keys::ApiKeyStore::from_env()),

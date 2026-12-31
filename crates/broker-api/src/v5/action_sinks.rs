@@ -271,6 +271,12 @@ pub(crate) struct ActionResourceOpts {
     pub health_check_interval: Duration,
     pub health_check_interval_jitter: Duration,
     pub health_check_timeout: Option<Duration>,
+    /// Bounded RAM limit for the 3-tier outage buffer (server-clamped `<= 4 MiB`).
+    pub buffer_memory_limit: usize,
+    /// Bounded disk limit for the 3-tier outage buffer (server-clamped `<= 32 MiB`).
+    pub buffer_disk_limit: usize,
+    /// Background resend worker interval in ms (server-clamped `>= 500`).
+    pub resend_interval_ms: u64,
 }
 
 impl Default for ActionResourceOpts {
@@ -287,6 +293,9 @@ impl Default for ActionResourceOpts {
             health_check_interval: DEFAULT_HEALTH_CHECK_INTERVAL,
             health_check_interval_jitter: Duration::ZERO,
             health_check_timeout: Some(DEFAULT_HEALTH_CHECK_TIMEOUT),
+            buffer_memory_limit: outage_buffer::MAX_MEMORY_BYTES,
+            buffer_disk_limit: outage_buffer::MAX_DISK_BYTES,
+            resend_interval_ms: outage_buffer::DEFAULT_RESEND_INTERVAL_MS,
         }
     }
 }
@@ -383,6 +392,18 @@ impl ActionResourceOpts {
                 "health_check_timeout" => {
                     opts.health_check_timeout = parse_duration(id, key, value)?
                 }
+                "buffer_memory_limit" => {
+                    let bytes = parse_bytes(id, key, value)?;
+                    opts.buffer_memory_limit = bytes.clamp(1, outage_buffer::MAX_MEMORY_BYTES);
+                }
+                "buffer_disk_limit" => {
+                    let bytes = parse_bytes(id, key, value)?;
+                    opts.buffer_disk_limit = bytes.min(outage_buffer::MAX_DISK_BYTES);
+                }
+                "resend_interval_ms" => {
+                    let ms = parse_millis(id, key, value)?.as_millis() as u64;
+                    opts.resend_interval_ms = ms.max(outage_buffer::MIN_RESEND_INTERVAL_MS);
+                }
                 // TODO(parity): the reference may add action resource
                 // fields after 6.3.0. The rulebook does not decide. Refuse
                 // an unknown field instead of ignoring it.
@@ -438,6 +459,12 @@ impl ActionResourceOpts {
             Some("health_check_interval")
         } else if self.health_check_interval_jitter != Duration::ZERO {
             Some("health_check_interval_jitter")
+        } else if self.buffer_memory_limit != outage_buffer::MAX_MEMORY_BYTES {
+            Some("buffer_memory_limit")
+        } else if self.buffer_disk_limit != outage_buffer::MAX_DISK_BYTES {
+            Some("buffer_disk_limit")
+        } else if self.resend_interval_ms != outage_buffer::DEFAULT_RESEND_INTERVAL_MS {
+            Some("resend_interval_ms")
         } else {
             None
         }
@@ -637,6 +664,7 @@ pub(crate) fn action_owned_kind(kind: &str) -> bool {
             | "doris"
             | "datalayers"
             | "influxdb"
+            | "timescaledb"
             | "timestream"
             | "cassandra"
             | "mysql"
@@ -721,6 +749,7 @@ pub(super) struct QueuedMessage {
     pub(super) topic: Topic,
     pub(super) payload: Bytes,
     pub(super) qos: QoS,
+    pub(super) raw_payload: Option<Bytes>,
     enqueued: Instant,
     pub(super) rule_counters: Option<broker_rules::action_counters::RuleActionCounters>,
 }
@@ -845,6 +874,7 @@ struct ActionRuntimeState {
     health_target: Option<String>,
     health_timeout: Option<Duration>,
     ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
+    outage: Option<Arc<outage_buffer::OutageBufferHandle>>,
 }
 
 /// Action-owned runtime sink. It applies `resource_opts` for one action:
@@ -873,6 +903,7 @@ impl ActionRuntimeSink {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn with_ssrf_reader(
         inner: Arc<dyn Sink>,
         opts: ActionResourceOpts,
@@ -880,9 +911,40 @@ impl ActionRuntimeSink {
         health_target: Option<String>,
         ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
     ) -> Self {
+        Self::with_outage_context(inner, opts, metrics, health_target, ssrf_reader, None)
+    }
+
+    pub(crate) fn with_outage_context(
+        inner: Arc<dyn Sink>,
+        opts: ActionResourceOpts,
+        metrics: Arc<ActionMetrics>,
+        health_target: Option<String>,
+        ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
+        outage_ctx: Option<(&std::path::Path, &str, &str)>,
+    ) -> Self {
         let batch_time = opts.batch_time;
         let health_interval = opts.health_check_interval;
         let health_timeout = opts.health_check_timeout;
+        let outage = outage_ctx.map(|(data_dir, tenant, action_id)| {
+            inner.set_external_outage_buffer(true);
+            let cfg = outage_buffer::OutageBufferConfig::from_clamped_opts(
+                opts.buffer_memory_limit,
+                opts.buffer_disk_limit,
+                opts.resend_interval_ms,
+            )
+            .with_request_ttl(opts.request_ttl);
+            let dir = outage_buffer::action_cache_dir(data_dir, tenant, action_id);
+            let quota = outage_buffer::global_tenant_disk_quotas().tracker_for(tenant);
+            outage_buffer::OutageBufferHandle::spawn(
+                cfg,
+                tenant.to_string(),
+                action_id.to_string(),
+                dir,
+                Arc::clone(&inner),
+                Arc::clone(&metrics),
+                quota,
+            )
+        });
         let state = Arc::new(ActionRuntimeState {
             inner,
             inflight: Arc::new(tokio::sync::Semaphore::new(opts.inflight_window)),
@@ -893,6 +955,7 @@ impl ActionRuntimeSink {
             health_target: health_target.clone(),
             health_timeout,
             ssrf_reader,
+            outage,
         });
         let (wake, receiver) = tokio::sync::mpsc::channel(1);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1184,16 +1247,36 @@ impl ActionRuntimeState {
                 state.metrics.inflight.fetch_add(rows, Ordering::Relaxed);
                 let outcome = state
                     .deferred()
-                    .send_and_settle(
+                    .send_and_settle_or_retry(
                         state.inner.as_ref(),
                         &live,
                         live_counters,
                         state.opts.batch_size > 1,
                         &state.metrics,
+                        state.outage.is_some(),
                     )
                     .await;
                 sub_saturating(&state.metrics.inflight, rows);
-                outcome.err()
+                match outcome {
+                    Ok(()) => None,
+                    Err((err, Some(retry_items))) => {
+                        if let Some(outage) = &state.outage {
+                            for (idx, counter) in retry_items {
+                                if let Some(item) = live.get(idx) {
+                                    outage.enqueue_failed(
+                                        &item.topic,
+                                        &item.payload,
+                                        item.qos,
+                                        item.raw_payload.as_ref(),
+                                        counter,
+                                    );
+                                }
+                            }
+                        }
+                        Some(err)
+                    }
+                    Err((err, None)) => Some(err),
+                }
             });
         }
         let mut first_error = None;
@@ -1241,6 +1324,9 @@ impl Drop for ActionRuntimeState {
                 .fetch_add(count, Ordering::Relaxed);
         }
         deferred.drop_remaining(&self.metrics);
+        if let Some(outage) = &self.outage {
+            outage.signal_shutdown();
+        }
     }
 }
 
@@ -1328,6 +1414,7 @@ impl Sink for ActionRuntimeSink {
                 topic: topic.clone(),
                 payload: payload.clone(),
                 qos,
+                raw_payload: broker_connectors::current_raw_payload(),
                 enqueued: now,
                 rule_counters: rule_counters.clone(),
             });
@@ -1377,6 +1464,12 @@ impl Sink for ActionRuntimeSink {
         self.state.discard_buffered();
     }
 
+    async fn shutdown_outage_buffer(&self, purge_cache: bool) {
+        if let Some(outage) = &self.state.outage {
+            outage.shutdown(purge_cache).await;
+        }
+    }
+
     fn health(&self) -> Option<SinkHealth> {
         Some(self.state.health.snapshot())
     }
@@ -1404,17 +1497,19 @@ pub(crate) fn wrap_action_runtime(
     sink: Arc<dyn Sink>,
     opts: ActionResourceOpts,
     health_target: Option<String>,
+    outage_ctx: Option<(&std::path::Path, &str, &str)>,
 ) -> Arc<dyn Sink> {
     engine.ensure_action_metrics(key);
     let metrics = engine
         .action_metrics_record(key)
         .unwrap_or_else(|| Arc::new(ActionMetrics::new()));
-    Arc::new(ActionRuntimeSink::with_ssrf_reader(
+    Arc::new(ActionRuntimeSink::with_outage_context(
         sink,
         opts,
         metrics,
         health_target,
         engine.ssrf_reader(),
+        outage_ctx,
     ))
 }
 
@@ -1505,7 +1600,9 @@ pub(crate) fn stage_action_sink(
                 record.id
             )
         })?;
-    let Some((_, doc)) = super::rules::resolve_action_connector(connectors, &reference) else {
+    let Some((_, doc)) =
+        super::rules::resolve_action_connector_in_tenant(connectors, &reference, &record.tenant)
+    else {
         // A dangling connector does not accept an action that is
         // missing its own required field.
         required_action_parameters(record)?;
@@ -1585,6 +1682,7 @@ pub(crate) fn build_action_sink_with_dir(
         "alloydb" => build_pg_family_sink("alloydb", record, connector_doc).map(Some),
         "cockroachdb" => build_pg_family_sink("cockroachdb", record, connector_doc).map(Some),
         "redshift" => build_pg_family_sink("redshift", record, connector_doc).map(Some),
+        "timescaledb" => build_pg_family_sink("timescaledb", record, connector_doc).map(Some),
         "webhook" | "http" => build_webhook_sink(record, connector_doc, opts, ssrf).map(Some),
         "clickhouse" => build_clickhouse_sink(record, connector_doc, ssrf).map(Some),
         "influxdb" => build_influxdb_sink(record, connector_doc, ssrf).map(Some),
@@ -1758,10 +1856,29 @@ fn param_string_map(record: &ActionRecord, key: &str) -> std::collections::HashM
 /// Check the action-owned value shapes before the sink is built.
 /// Presence is checked against the merged view (the action parameter,
 /// else the connector document).
+fn has_balanced_template_braces(template: &str) -> Result<(), String> {
+    let mut rest = template;
+    while let Some(start) = rest.find("${") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            return Err(format!("unclosed template variable in {template:?}"));
+        };
+        rest = &after[end + 1..];
+    }
+    Ok(())
+}
+
 pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), String> {
     if matches!(
         canonical_action_kind(record.action_type.as_str()),
-        "pgsql" | "mysql" | "mssql" | "oracle" | "alloydb" | "cockroachdb" | "redshift"
+        "pgsql"
+            | "mysql"
+            | "mssql"
+            | "oracle"
+            | "alloydb"
+            | "cockroachdb"
+            | "redshift"
+            | "timescaledb"
     ) && param_string(record, "sql").is_none()
     {
         return Err(format!(
@@ -2117,8 +2234,14 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
                     return Err(bad("message", "must be an object".to_string()));
                 }
                 if let Some(value) = message.get("value").filter(|v| !v.is_null()) {
-                    let text = value.as_str().unwrap_or("");
-                    if !["${.}", "${payload}"].contains(&text) {
+                    let Some(text) = value.as_str() else {
+                        return Err(bad("message.value", "must be a string".to_string()));
+                    };
+                    if canonical_action_kind(record.action_type.as_str()) == "kafka" {
+                        if let Err(err) = has_balanced_template_braces(text) {
+                            return Err(bad("message.value", err));
+                        }
+                    } else if !["${.}", "${payload}"].contains(&text) {
                         return Err(bad(
                             "message.value",
                             "only the whole-message value is supported: omit it or use ${.}"
@@ -2385,7 +2508,7 @@ pub(crate) fn required_action_parameters(record: &ActionRecord) -> Result<(), St
 /// accepted and ignored.
 fn refuse_object_upload_overrides(record: &ActionRecord) -> Result<(), String> {
     if let Some(content) = param_string(record, "content") {
-        if content != "${.}" {
+        if content != "${.}" && content != "${payload}" {
             return Err(format!(
                 "action {:?} field `parameters.content` value {content:?} is not supported: the driver writes the projected event body",
                 record.id
@@ -3248,8 +3371,11 @@ pub(crate) fn build_webhook_sink(
                 record.id
             )
         })?;
+    let body_template = param_string(record, "body");
     Ok(Arc::new(
-        broker_connectors::HttpWebhookSink::new(target, headers, client).with_ssrf(ssrf.clone()),
+        broker_connectors::HttpWebhookSink::new(target, headers, client)
+            .with_ssrf(ssrf.clone())
+            .with_body_template(body_template),
     ))
 }
 
@@ -3468,9 +3594,11 @@ pub(crate) fn build_sparkplug_b_sink(
 pub(crate) fn build_console_sink(
     record: &ActionRecord,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
-    Ok(Arc::new(broker_connectors::ConsoleLoggerSink::new(
-        record.id.clone(),
-    )))
+    let payload_template = param_string(record, "payload_template");
+    Ok(Arc::new(
+        broker_connectors::ConsoleLoggerSink::new(record.id.clone())
+            .with_payload_template(payload_template),
+    ))
 }
 
 /// Read one required connector field through its accepted key aliases.
@@ -3852,13 +3980,18 @@ pub(crate) fn build_clickhouse_sink(
         .unwrap_or_else(|| "default".to_string());
     // A `file:` or `env:` password is resolved here; its text is never sent.
     let password = connector_password(&record.id, &connector, connector_doc)?;
-    let table = merged_field(
+    let sql_template = param_string(record, "sql");
+    let table = match merged_field(
         record,
         connector_doc,
         "table",
         &["table", "table_template"],
         "table",
-    )?;
+    ) {
+        Ok(t) => t,
+        Err(_) if sql_template.is_some() => "_".to_string(),
+        Err(e) => return Err(e),
+    };
     let format = param_string(record, "format").unwrap_or_else(|| "JSONEachRow".to_string());
     let config = broker_connectors::clickhouse::ClickHouseSinkConfig {
         endpoint: http_endpoint(&raw_url),
@@ -3871,15 +4004,19 @@ pub(crate) fn build_clickhouse_sink(
         password,
         request_timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let transport: std::sync::Arc<dyn broker_connectors::ClickHouseTransport> = std::sync::Arc::new(
+    let mut http_transport =
         broker_connectors::clickhouse::HttpClickHouseTransport::new_with_ssrf(&config, ssrf)
             .map_err(|error| {
                 format!(
                     "action {:?} cannot build its clickhouse transport: {error}",
                     record.id
                 )
-            })?,
-    );
+            })?;
+    if let Some(sql) = sql_template {
+        http_transport = http_transport.with_sql_template(sql);
+    }
+    let transport: std::sync::Arc<dyn broker_connectors::ClickHouseTransport> =
+        std::sync::Arc::new(http_transport);
     let sink =
         broker_connectors::clickhouse::ClickHouseSink::new(config, transport).map_err(|error| {
             format!(
@@ -3959,12 +4096,32 @@ pub(crate) fn build_influxdb_sink(
         batch_timeout_ms: 10,
         request_timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let sink = broker_connectors::InfluxDbSink::new_with_ssrf(config, ssrf).map_err(|error| {
-        format!(
-            "action {:?} cannot build its influxdb sink: {error}",
-            record.id
-        )
-    })?;
+    let mut sink =
+        broker_connectors::InfluxDbSink::new_with_ssrf(config, ssrf).map_err(|error| {
+            format!(
+                "action {:?} cannot build its influxdb sink: {error}",
+                record.id
+            )
+        })?;
+    if let Some(write_syntax) = param_string(record, "write_syntax") {
+        sink = sink.with_write_syntax(write_syntax);
+    }
+    if let Some(serde_json::Value::Object(map)) = param_value(record, "tags") {
+        let tags = map.iter().filter_map(|(k, v)| match v {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => Some((k.clone(), s.clone())),
+            other => Some((k.clone(), other.to_string())),
+        });
+        sink = sink.with_tags(tags);
+    }
+    if let Some(serde_json::Value::Object(map)) = param_value(record, "fields") {
+        let fields = map.iter().filter_map(|(k, v)| match v {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => Some((k.clone(), s.clone())),
+            other => Some((k.clone(), other.to_string())),
+        });
+        sink = sink.with_fields(fields);
+    }
     Ok(Arc::new(sink))
 }
 
@@ -4574,6 +4731,7 @@ pub(crate) fn build_doris_sink(
     // itself on the FE-to-BE hop (a stock client strips the
     // authorization header when the back-end is another origin).
     let client = reqwest::Client::builder()
+        .connect_timeout(config.timeout().min(std::time::Duration::from_secs(3)))
         .timeout(config.timeout())
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -5224,12 +5382,17 @@ pub(crate) fn build_s3_object_sink(
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::s3::{S3Compression, S3Sink, S3SinkConfig, SdkS3Transport};
     let connector = record.connector.trim().to_string();
-    let endpoint = object_endpoint(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["endpoint", "url", "server", "host"],
-    )?;
+    let endpoint = if first_string(connector_doc, &["endpoint", "url", "server", "host"]).is_some()
+    {
+        object_endpoint(
+            connector_doc,
+            &connector,
+            &record.id,
+            &["endpoint", "url", "server", "host"],
+        )?
+    } else {
+        "https://s3.amazonaws.com".to_string()
+    };
     let bucket = param_string(record, "bucket")
         .ok_or_else(|| format!("action {:?} is missing required field: bucket", record.id))?;
     let key = param_string(record, "key")
@@ -5244,8 +5407,8 @@ pub(crate) fn build_s3_object_sink(
             ));
         }
     };
-    // The bucket and key belong to the action. The driver sends no session
-    // token. These connector fields would be ignored, so they are refused.
+    // S3 connector does not apply `bucket`, `key_template`, or `session_token`;
+    // the action carries `bucket` and `key`, so refuse them on the connector.
     refuse_connector_fields(
         connector_doc,
         &connector,
@@ -6315,29 +6478,29 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
     );
     let (directory, filename_prefix, filename_extension) =
         disk_log_parts_in_managed_dir(&filepath, &record.id, data_dir, &managed_root)?;
-    let max_file_size = connector_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["max_file_size"],
-        "max_file_size",
-    )?;
-    let max_file_size_bytes = parse_size(&max_file_size).ok_or_else(|| {
-        format!(
-            "connector {connector:?} field `max_file_size` value {max_file_size:?} is not a byte size (action {:?})",
-            record.id
-        )
-    })?;
-    let max_file_number = connector_doc
-        .get("max_file_number")
-        .and_then(|value| value.as_u64())
-        .filter(|value| *value > 0)
-        .ok_or_else(|| {
+    const DEFAULT_DISK_LOG_MAX_FILE_SIZE: &str = "10MB";
+    const DEFAULT_DISK_LOG_MAX_FILE_NUMBER: usize = 5;
+    let max_file_size_bytes = match first_string(connector_doc, &["max_file_size"]) {
+        Some(max_file_size) => parse_size(&max_file_size).ok_or_else(|| {
             format!(
-                "connector {connector:?} is missing required field: max_file_number (action {:?})",
+                "connector {connector:?} field `max_file_size` value {max_file_size:?} is not a byte size (action {:?})",
                 record.id
             )
-        })? as usize;
+        })?,
+        None => parse_size(DEFAULT_DISK_LOG_MAX_FILE_SIZE).unwrap_or(10 * 1024 * 1024),
+    };
+    let max_file_number = match connector_doc.get("max_file_number") {
+        None | Some(serde_json::Value::Null) => DEFAULT_DISK_LOG_MAX_FILE_NUMBER,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                format!(
+                    "connector {connector:?} field `max_file_number` must be a positive integer (action {:?})",
+                    record.id
+                )
+            })? as usize,
+    };
     let rotation = connector_doc.get("rotation");
     let max_file_age_secs = rotation
         .and_then(|value| value.get("period"))
@@ -6380,12 +6543,15 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
             record.id
         )
     })?;
-    let sink = DiskLogSink::new(config, Arc::new(writer)).map_err(|error| {
-        format!(
-            "action {:?} cannot open its disk_log sink: {error}",
-            record.id
-        )
-    })?;
+    let payload_template = param_string(record, "payload_template");
+    let sink = DiskLogSink::new(config, Arc::new(writer))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot open its disk_log sink: {error}",
+                record.id
+            )
+        })?
+        .with_payload_template(payload_template);
     Ok(Arc::new(sink))
 }
 
@@ -6620,10 +6786,9 @@ pub(crate) fn rabbitmq_sink_config(
         &connector,
         &format!("action {:?}", record.id),
     )?;
-    // The driver derives the port from `servers` and has no heartbeat
-    // or timeout knob. A present value is refused instead of stored
-    // as an ignored setting.
-    for field in ["port", "heartbeat", "timeout"] {
+    // The driver has no heartbeat or timeout knob. A present value is
+    // refused instead of stored as an ignored setting.
+    for field in ["heartbeat", "timeout"] {
         let present = connector_doc.get(field).or_else(|| {
             connector_doc
                 .get("parameters")
@@ -6636,6 +6801,30 @@ pub(crate) fn rabbitmq_sink_config(
             ));
         }
     }
+    let explicit_port = match connector_doc.get("port").or_else(|| {
+        connector_doc
+            .get("parameters")
+            .and_then(|params| params.get("port"))
+    }) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let parsed = value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+            match parsed
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0)
+            {
+                Some(port) => Some(port),
+                None => {
+                    return Err(format!(
+                        "connector {connector:?} field `port` must be an integer between 1 and 65535 (action {:?})",
+                        record.id
+                    ));
+                }
+            }
+        }
+    };
     let servers = required_nested_field(
         connector_doc,
         &connector,
@@ -6660,7 +6849,20 @@ pub(crate) fn rabbitmq_sink_config(
     let virtual_host = nested_field(connector_doc, &["virtual_host", "vhost"])
         .map(|value| value.into_owned())
         .unwrap_or_else(|| "/".to_string());
-    let host = servers.trim().trim_start_matches("amqp://");
+    let raw_host = servers
+        .trim()
+        .trim_start_matches("amqp://")
+        .trim_start_matches("amqps://")
+        .trim_end_matches('/');
+    let has_port = if let Some((_, rest)) = raw_host.rsplit_once(']') {
+        rest.starts_with(':')
+    } else {
+        raw_host.contains(':')
+    };
+    let host = match (has_port, explicit_port) {
+        (false, Some(port)) => format!("{raw_host}:{port}"),
+        _ => raw_host.to_string(),
+    };
     let endpoint = format!(
         "amqp://{username}:{password}@{host}{vhost}",
         vhost = virtual_host_for_url(&virtual_host)
@@ -8083,24 +8285,188 @@ pub(crate) fn rebuild_connector_action_sinks(
     })
 }
 
-/// Probe the registered runtime sinks of the selected actions. Boot,
-/// reload, restore and write paths await this before they answer.
-/// A down target then reads `disconnected` from a real attempt.
-/// No action without a registered sink is dialled.
+/// Maximum number of connector/action probes that run concurrently.
+pub const MAX_CONCURRENT_PROBES: usize = 8;
+
+/// Hard upper bound for a single connector or action probe attempt.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Probe one action sink outside all locks with a bounded timeout and
+/// `(tenant, id, generation)` fencing so stale results are discarded.
+pub async fn probe_action_sink_fenced(
+    sink: Arc<dyn broker_connectors::Sink>,
+    actions: &ActionStore,
+    tenant: &str,
+    id: &str,
+    expected_gen: u64,
+) {
+    let _ = tokio::time::timeout(PROBE_TIMEOUT, sink.probe()).await;
+    if !actions.is_generation_current(id, tenant, expected_gen) {
+        tracing::debug!(
+            tenant = %tenant,
+            action_id = %id,
+            generation = expected_gen,
+            "discarding stale action probe result after mutation or purge"
+        );
+    }
+}
+
+/// Probe the registered runtime sinks of the selected actions concurrently
+/// with bounded concurrency (`MAX_CONCURRENT_PROBES = 8`), a hard `5s` timeout
+/// per probe, and `(tenant, id, generation)` fencing. Never holds any store or
+/// tenant lock across network I/O.
 pub async fn probe_action_sinks(
     engine: &broker_rules::RuleEngine,
     actions: &ActionStore,
     include: impl Fn(&ActionRecord) -> bool,
 ) {
-    for record in actions.snapshot() {
-        if !include(&record) {
-            continue;
-        }
-        let key = broker_config::v5_action_sink_key(&record.id);
-        if let Some(sink) = engine.connectors().get(&key) {
-            let _ = sink.probe().await;
+    let targets: Vec<(String, String, u64, Arc<dyn broker_connectors::Sink>)> = actions
+        .snapshot()
+        .into_iter()
+        .filter(|record| include(record))
+        .filter_map(|record| {
+            let key = broker_config::v5_action_sink_key(&record.id);
+            let sink = engine.connectors().get(&key)?;
+            let gen = actions.generation_of(&record.id)?;
+            Some((record.tenant, record.id, gen, sink))
+        })
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
+    let mut join_set = tokio::task::JoinSet::new();
+    for (tenant, id, expected_gen, sink) in targets {
+        let sem = Arc::clone(&semaphore);
+        join_set.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return (tenant, id, expected_gen);
+            };
+            let _ = tokio::time::timeout(PROBE_TIMEOUT, sink.probe()).await;
+            (tenant, id, expected_gen)
+        });
+    }
+    while let Some(res) = join_set.join_next().await {
+        if let Ok((tenant, id, expected_gen)) = res {
+            if !actions.is_generation_current(&id, &tenant, expected_gen) {
+                tracing::debug!(
+                    tenant = %tenant,
+                    action_id = %id,
+                    generation = expected_gen,
+                    "discarding stale batch action probe result"
+                );
+            }
         }
     }
+}
+
+/// Spawn a non-blocking background task to probe all persisted connectors and
+/// action sinks after listeners are bound or config reconciliation completes.
+/// Bounded to `MAX_CONCURRENT_PROBES = 8` with a `5s` timeout per probe and
+/// `(tenant, id, generation)` fencing so stale results never overwrite newer
+/// mutations or resurrect deleted/purged resources.
+pub fn spawn_startup_probes(
+    engine: Arc<broker_rules::RuleEngine>,
+    connectors: Arc<ConnectorStore>,
+    actions: Arc<ActionStore>,
+    action_sink_locks: Arc<crate::ActionSinkLocks>,
+    ssrf: broker_config::SsrfConf,
+) {
+    tokio::spawn(async move {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROBES));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        // 1. Probe persisted connectors concurrently.
+        for doc in connectors.snapshot() {
+            let id = super::connectors::connector_id_of(&doc).to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let conn_type = doc
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let unavailable = broker_config::is_removed_connector_type(&conn_type)
+                || super::rules::kind_refusal(&conn_type).is_some();
+            if unavailable {
+                continue;
+            }
+            if canonical_action_kind(&conn_type) == "pgsql"
+                && !doc
+                    .get("server")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                continue;
+            }
+            let enabled = doc.get("enable").and_then(|v| v.as_bool()).unwrap_or(true);
+            if !enabled {
+                continue;
+            }
+            let Some(expected_gen) = connectors.generation_of(&id) else {
+                continue;
+            };
+            let tenant = connectors.tenant_of(&id);
+            let sink = engine.connectors().get(&id);
+            let sem = Arc::clone(&semaphore);
+            let ssrf = ssrf.clone();
+            let connectors = Arc::clone(&connectors);
+            let locks = Arc::clone(&action_sink_locks);
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                let reachable = if let Some(sink) = sink {
+                    matches!(
+                        tokio::time::timeout(PROBE_TIMEOUT, sink.probe()).await,
+                        Ok(Ok(()))
+                    )
+                } else {
+                    matches!(
+                        tokio::time::timeout(
+                            PROBE_TIMEOUT,
+                            crate::v5::action_validation::probe_connector_reachable_with_ssrf(
+                                &doc, &ssrf,
+                            ),
+                        )
+                        .await,
+                        Ok(true)
+                    )
+                };
+                let status = if reachable {
+                    "connected"
+                } else {
+                    "disconnected"
+                };
+                let _guard = locks.lock_tenant(&tenant).await;
+                let _ = connectors.update_status_if_generation(&id, &tenant, expected_gen, status);
+            });
+        }
+
+        // 2. Probe persisted action sinks concurrently.
+        for record in actions.snapshot() {
+            let key = broker_config::v5_action_sink_key(&record.id);
+            let Some(sink) = engine.connectors().get(&key) else {
+                continue;
+            };
+            let Some(expected_gen) = actions.generation_of(&record.id) else {
+                continue;
+            };
+            let tenant = record.tenant;
+            let id = record.id;
+            let sem = Arc::clone(&semaphore);
+            let actions = Arc::clone(&actions);
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                probe_action_sink_fenced(sink, &actions, &tenant, &id, expected_gen).await;
+            });
+        }
+
+        while join_set.join_next().await.is_some() {}
+    });
 }
 
 fn rebuild_action_sinks(
@@ -8151,12 +8517,14 @@ fn rebuild_action_sinks(
             ActionWiring::Live => {
                 // Live wiring always carries its sink by construction.
                 if let Some(sink) = stage.sink {
+                    let data_dir = connectors.data_dir();
                     let sink = wrap_action_runtime(
                         engine,
                         &key,
                         sink,
                         stage.resource_opts,
                         stage.health_target,
+                        Some((&data_dir, &record.tenant, &record.id)),
                     );
                     // A console action shares its captured output with
                     // the connector read path. Register the same runtime
@@ -8220,6 +8588,8 @@ fn set_failed_wiring(
         }),
     );
 }
+
+pub(crate) mod outage_buffer;
 
 #[cfg(test)]
 mod tests;

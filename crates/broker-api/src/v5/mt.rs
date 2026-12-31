@@ -452,6 +452,8 @@ pub(crate) fn parse_quota_object(
         if qkey != "max_connections"
             && qkey != "max_msg_rate"
             && qkey != "max_rules"
+            && qkey != "max_connectors_per_tenant"
+            && qkey != "max_actions_per_tenant"
             && qkey != "version"
         {
             return Err(format!("unknown field `quota.{qkey}`"));
@@ -492,10 +494,44 @@ pub(crate) fn parse_quota_object(
             Some(n)
         }
     };
+    let max_connectors_per_tenant = match qmap.get("max_connectors_per_tenant") {
+        None | Some(serde_json::Value::Null) => {
+            broker_session::tenant_limits::default_max_connectors_per_tenant()
+        }
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| {
+                "field `quota.max_connectors_per_tenant` must be an integer or null".to_string()
+            })?;
+            u32::try_from(n).map_err(|_| {
+                format!(
+                    "field `quota.max_connectors_per_tenant` holds {n}, at most {}",
+                    broker_session::tenant_limits::MAX_TENANT_QUOTA_CONNECTORS
+                )
+            })?
+        }
+    };
+    let max_actions_per_tenant = match qmap.get("max_actions_per_tenant") {
+        None | Some(serde_json::Value::Null) => {
+            broker_session::tenant_limits::default_max_actions_per_tenant()
+        }
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| {
+                "field `quota.max_actions_per_tenant` must be an integer or null".to_string()
+            })?;
+            u32::try_from(n).map_err(|_| {
+                format!(
+                    "field `quota.max_actions_per_tenant` holds {n}, at most {}",
+                    broker_session::tenant_limits::MAX_TENANT_QUOTA_ACTIONS
+                )
+            })?
+        }
+    };
     let quota = broker_session::tenant_limits::TenantQuota {
         max_connections: max_c,
         max_msg_rate: max_r,
         max_rules,
+        max_connectors_per_tenant,
+        max_actions_per_tenant,
     };
     quota.validate()?;
     Ok((quota, version))
@@ -858,12 +894,16 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
             })?;
         }
     }
-    let _sink_guard = state.action_sink_lock.lock().await;
+    let sink_guard = state.action_sink_locks.lock_tenant(tenant).await;
     let mut actions_changed = false;
     for action in state.actions.snapshot() {
         if action.tenant == tenant {
             let key = broker_config::v5_action_sink_key(&action.id);
+            let previous = state.engine.connectors().get(&key);
             state.engine.connectors().unregister(&key);
+            if let Some(old) = previous {
+                old.shutdown_outage_buffer(true).await;
+            }
             state
                 .actions
                 .set_wiring(&action.id, super::actions::ActionWiring::None);
@@ -872,6 +912,7 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
             }
         }
     }
+    super::action_sinks::outage_buffer::purge_tenant_cache(&state.connectors.data_dir(), tenant);
     if actions_changed {
         state
             .actions
@@ -928,16 +969,20 @@ async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
         .clear_tenant(tenant)
         .await
         .map_err(|error| format!("cannot drop retained messages of tenant {tenant:?}: {error}"))?;
-    let _quota_tx = state
-        .quota_tx_lock
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    state.tenant_quotas.remove(tenant);
-    state.metrics.remove_tenant_counters(tenant);
-    state.namespaces.remove(tenant)?;
+    {
+        let _quota_tx = state
+            .quota_tx_lock
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.tenant_quotas.remove(tenant);
+        state.metrics.remove_tenant_counters(tenant);
+        state.namespaces.remove(tenant)?;
+    }
     drop(_delayed_dispatch_guard);
     drop(delayed_tenant_gate);
     state.delayed_dispatch_fence.prune_tenant_gate(tenant);
+    drop(sink_guard);
+    state.action_sink_locks.prune_tenant(tenant);
     Ok(())
 }
 
@@ -1405,9 +1450,14 @@ pub async fn bulk_export_ns_configs(State(state): State<ApiState>, body: bytes::
                     serde_json::Value::Object(map) => map,
                     _ => serde_json::Map::new(),
                 };
-                let connectors: Vec<serde_json::Value> = state
-                    .connectors
-                    .snapshot()
+                let all_connectors = state.connectors.snapshot();
+                let conn_health_map = super::rules::build_connector_action_health_map(
+                    &all_connectors,
+                    &state.connectors,
+                    &state.actions,
+                    &state.engine,
+                );
+                let connectors: Vec<serde_json::Value> = all_connectors
                     .iter()
                     .filter(|c| {
                         state
@@ -1415,7 +1465,19 @@ pub async fn bulk_export_ns_configs(State(state): State<ApiState>, body: bytes::
                             .tenant_of(super::connectors::connector_id_of(c))
                             == *ns
                     })
-                    .map(|c| super::connectors::render_connector_for_api(c, &state.engine))
+                    .map(|c| {
+                        let canonical =
+                            broker_config::canonical_rule_tenant(ns.as_str()).to_string();
+                        let bare = super::rules::connector_bare_name(c);
+                        let inherited = conn_health_map.get(&(canonical, bare)).cloned();
+                        super::rules::redact_connector_doc(
+                            &super::rules::connector_live_view_from_health(
+                                c,
+                                &state.engine,
+                                inherited,
+                            ),
+                        )
+                    })
                     .collect();
                 let actions: Vec<serde_json::Value> = state
                     .actions
