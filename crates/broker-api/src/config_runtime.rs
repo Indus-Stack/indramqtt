@@ -338,6 +338,7 @@ async fn apply_restore(
             ))))
         }
     };
+    let _sink_guard = state.action_sink_locks.write_global().await;
     let previous = state.config.snapshot();
     let mut candidate = version.snapshot.clone();
     // Preserve live tenant/state-only roots so restoring an operator snapshot
@@ -365,7 +366,6 @@ async fn apply_restore(
     }
     let diff = state.config.diff(&previous, &candidate);
     let history_len_before = state.config.history_list().len();
-    let _sink_guard = state.action_sink_locks.write_global().await;
     let mut guard =
         match crate::snapshot_reconcile::stage_pre_commit(state, &previous, &candidate).await {
             Ok(guard) => guard,
@@ -415,6 +415,22 @@ async fn apply_restore(
             let pending_live = guard
                 .finish_post_commit(state, &post_commit_candidate)
                 .await;
+            // Ensure the live rule engine cannot retain rules for any tenant
+            // pruned from the committed snapshot.
+            let live_ns: std::collections::HashSet<&str> = committed
+                .namespaces
+                .namespaces
+                .iter()
+                .map(|ns| ns.name.as_str())
+                .collect();
+            for rule in state.engine.list_rules() {
+                if !rule.tenant.is_empty()
+                    && rule.tenant != crate::v5::mt::default_tenant_id()
+                    && !live_ns.contains(rule.tenant.as_str())
+                {
+                    let _ = state.engine.remove_rule(&rule.id);
+                }
+            }
             state.sessions.quota().configure(
                 committed.quotas.default_max_connections,
                 committed.quotas.default_max_publish_rate,
@@ -3583,6 +3599,106 @@ mod tests {
                 .iter()
                 .any(|a| a.id == "recent-console-action"),
             "restoring before-restore snapshot must recover the recent action"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_blocked_on_tenant_delete_prunes_both_registry_and_engine() {
+        let harness = Harness::start().await;
+        let token = harness.login_as_admin().await;
+
+        let (status, _) = harness
+            .post_auth("/api/v1/mt/ns/acme", json!({}), &token)
+            .await;
+        assert_eq!(status, 204);
+
+        let mut snap = (*harness.state.config.snapshot()).clone();
+        snap.rules.rules.push(broker_config::RuleEntry {
+            id: "acme-rule".to_string(),
+            name: "acme-rule".to_string(),
+            description: String::new(),
+            metadata: serde_json::json!({}),
+            enabled: true,
+            sql_query: Some("SELECT * FROM \"acme/#\"".to_string()),
+            tenant: "acme".to_string(),
+            topic_filter: "acme/#".to_string(),
+            actions: vec![],
+        });
+        let (status, body) = harness
+            .post_auth("/api/v1/config/reload", json!({"snapshot": snap}), &token)
+            .await;
+        assert_eq!(status, 200, "seed snapshot with acme rule: {body}");
+        let v1_id = body["version"].as_u64().expect("version id");
+
+        // Hold the tenant sink guard to simulate an in-flight delete of `acme`
+        // while the namespace still exists in the registry.
+        let tenant_guard = harness.state.action_sink_locks.lock_tenant("acme").await;
+
+        let state_clone = harness.state.clone();
+        let restore_task =
+            tokio::spawn(async move { apply_restore(&state_clone, v1_id, "admin", true).await });
+
+        // Give restore time to block on `write_global()`.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // Complete the tenant rule and namespace removal under the guard.
+        let _ = harness.state.engine.remove_rule("acme-rule");
+        assert!(harness
+            .state
+            .namespaces
+            .remove("acme")
+            .expect("remove acme"));
+        drop(tenant_guard);
+
+        let res = restore_task.await.expect("restore task joined");
+        assert!(res.is_ok(), "restore should succeed: {res:?}");
+
+        assert!(
+            !harness
+                .state
+                .config
+                .snapshot()
+                .rules
+                .rules
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "registry must not contain deleted tenant rules after restore"
+        );
+        assert!(
+            !harness
+                .state
+                .engine
+                .list_rules()
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "live engine must not contain deleted tenant rules after restore"
+        );
+
+        // Recreating the tenant must not resurrect historical rules.
+        harness
+            .state
+            .namespaces
+            .create("acme")
+            .expect("recreate acme");
+        assert!(
+            !harness
+                .state
+                .config
+                .snapshot()
+                .rules
+                .rules
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "registry must stay free of old acme rules after recreating acme"
+        );
+        assert!(
+            !harness
+                .state
+                .engine
+                .list_rules()
+                .iter()
+                .any(|r| r.id == "acme-rule" || r.tenant == "acme"),
+            "live engine must stay free of old acme rules after recreating acme"
         );
     }
 }
