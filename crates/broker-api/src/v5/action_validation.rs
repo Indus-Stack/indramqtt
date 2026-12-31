@@ -479,6 +479,13 @@ pub(crate) fn s3_connection_from_doc(
     let Some(raw_url) = field(&["endpoint", "url", "server", "host"]) else {
         return Err("missing required field: endpoint for connector type s3".to_string());
     };
+    let ssl_disabled = doc
+        .get("ssl")
+        .or_else(|| doc.get("parameters").and_then(|p| p.get("ssl")))
+        .and_then(|ssl| ssl.get("enable"))
+        .and_then(|v| v.as_bool())
+        == Some(false);
+    let scheme = if ssl_disabled { "http" } else { "https" };
     let base = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
         raw_url
     } else if let Some(port) = port_opt {
@@ -487,16 +494,13 @@ pub(crate) fn s3_connection_from_doc(
         } else {
             raw_url.matches(':').count() == 1
         };
-        let scheme = if port == 443 { "https" } else { "http" };
         if has_port {
             format!("{scheme}://{raw_url}")
         } else {
             format!("{scheme}://{raw_url}:{port}")
         }
-    } else if raw_url.contains(':') {
-        format!("http://{raw_url}")
     } else {
-        format!("https://{raw_url}")
+        format!("{scheme}://{raw_url}")
     };
     let region = field(&["region"]).unwrap_or_else(|| "us-east-1".to_string());
     let access_key_id = field(&["access_key_id", "access_key"]).unwrap_or_default();
@@ -1293,5 +1297,40 @@ KEY
             "file:/run/secrets/old_blob_key"
         );
         assert_eq!(file_ordinary_edit["container"], "data-2");
+    }
+
+    #[test]
+    fn s3_connection_from_doc_defaults_to_https_unless_http_or_ssl_false() {
+        let (ep, _, _, _) =
+            s3_connection_from_doc(&serde_json::json!({"host": "example.com", "port": 443}))
+                .expect("port 443");
+        assert_eq!(ep, "https://example.com:443");
+
+        let (ep, _, _, _) =
+            s3_connection_from_doc(&serde_json::json!({"host": "example.com", "port": 9000}))
+                .expect("port 9000 default");
+        assert_eq!(ep, "https://example.com:9000");
+
+        let (ep, _, _, _) = s3_connection_from_doc(&serde_json::json!({
+            "host": "example.com",
+            "port": 9000,
+            "ssl": {"enable": true}
+        }))
+        .expect("ssl enable true");
+        assert_eq!(ep, "https://example.com:9000");
+
+        let (ep, _, _, _) = s3_connection_from_doc(&serde_json::json!({
+            "host": "example.com",
+            "port": 9000,
+            "ssl": {"enable": false}
+        }))
+        .expect("ssl enable false");
+        assert_eq!(ep, "http://example.com:9000");
+
+        let (ep, _, _, _) = s3_connection_from_doc(&serde_json::json!({
+            "endpoint": "http://127.0.0.1:9000"
+        }))
+        .expect("explicit http scheme");
+        assert_eq!(ep, "http://127.0.0.1:9000");
     }
 }

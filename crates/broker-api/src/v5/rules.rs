@@ -6094,25 +6094,8 @@ pub async fn register_live_sink_with_tenant(
         }
         #[cfg(feature = "s3")]
         "s3" | "minio" => {
-            let Some(endpoint) = body
-                .get("endpoint")
-                .or_else(|| body.get("url"))
-                .or_else(|| body.get("server"))
-                .or_else(|| body.get("host"))
-                .and_then(|v| v.as_str())
-                .map(|value| {
-                    if value.starts_with("http://") || value.starts_with("https://") {
-                        value.to_string()
-                    } else if value.contains(':') {
-                        format!("http://{value}")
-                    } else {
-                        let port = body
-                            .get("port")
-                            .and_then(|port| port.as_u64())
-                            .unwrap_or(443);
-                        format!("https://{value}:{port}")
-                    }
-                })
+            let Ok((endpoint, region, access_key_id, secret_access_key)) =
+                crate::v5::action_validation::s3_connection_from_doc(body)
             else {
                 return Ok(());
             };
@@ -6124,18 +6107,6 @@ pub async fn register_live_sink_with_tenant(
             let Some(key_template) = body.get("key_template").and_then(|v| v.as_str()) else {
                 return Ok(());
             };
-            let region = body
-                .get("region")
-                .and_then(|v| v.as_str())
-                .unwrap_or("us-east-1");
-            let access_key_id = body
-                .get("access_key_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let secret_access_key = body
-                .get("secret_access_key")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
             let timeout_ms = body
                 .get("timeout_ms")
                 .or_else(|| body.get("timeout"))
@@ -10924,18 +10895,23 @@ pub async fn probe_action(
     }
     // Fail closed: the probe tests the action's delivery path. A named
     // connector that resolves to nothing has no path to test.
-    if let Some(reference) = body
+    let resolved_connector = if let Some(reference) = body
         .get("connector")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|reference| !reference.is_empty())
     {
-        if resolve_action_connector_in_tenant(&state.connectors, reference, probe_tenant).is_none()
-        {
-            return ApiError::BadRequest(format!("connector '{reference}' not found"))
-                .into_response();
+        match resolve_action_connector_in_tenant(&state.connectors, reference, probe_tenant) {
+            Some((_, doc)) => Some(doc),
+            None => {
+                return ApiError::BadRequest(format!("connector '{reference}' not found"))
+                    .into_response();
+            }
         }
-    }
+    } else {
+        None
+    };
+    let probe_doc = resolved_connector.as_ref().unwrap_or(&body);
     // Document kinds fail without their required fields, never read
     // connected on a bare port.
     if let Some(field) = probe_document_missing_field(&kind, &body) {
@@ -10950,14 +10926,14 @@ pub async fn probe_action(
     // background task survives the return.
     if crate::v5::action_sinks::canonical_action_kind(&kind) == "rabbitmq" {
         let ssrf = state.rule_engine_config.get().ssrf;
-        return match probe_rabbitmq_endpoint_ssrf(&body, &ssrf, CONNECTOR_PROBE_TIMEOUT).await {
+        return match probe_rabbitmq_endpoint_ssrf(probe_doc, &ssrf, CONNECTOR_PROBE_TIMEOUT).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(error) => probe_failed(error),
         };
     }
     if let Some(resp) = crate::v5::action_validation::maybe_probe_s3_response(
         &kind,
-        &body,
+        probe_doc,
         &state.rule_engine_config.get().ssrf,
         CONNECTOR_PROBE_TIMEOUT,
     )

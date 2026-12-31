@@ -1118,6 +1118,37 @@ async fn probe_rabbitmq_bounds_shutdown_when_close_ok_withheld() {
         "direct helper must bound CloseOk wait, took {elapsed:?}"
     );
 
+    // actions_probe must use the stored RabbitMQ connector document.
+    let (st, conn_body) = server
+        .post_auth(
+            "/api/v1/connectors",
+            json!({
+                "name": "rmq-probe-act-conn",
+                "type": "rabbitmq",
+                "server": format!("127.0.0.1:{port}"),
+                "username": "guest",
+                "password": "guest"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(st, 201, "create rabbitmq connector: {conn_body:?}");
+    let (st, body) = server
+        .post_auth(
+            "/api/v1/actions_probe",
+            json!({
+                "type": "rabbitmq",
+                "connector": "rmq-probe-act-conn",
+                "routing_key": "telemetry"
+            }),
+            &token,
+        )
+        .await;
+    assert_eq!(
+        st, 204,
+        "actions_probe rabbitmq via stored connector must pass: {body:?}"
+    );
+
     server_task.abort();
 }
 
@@ -1232,12 +1263,13 @@ async fn probe_s3_auth_aliases_access_denied_host_port_and_body_cap() {
         .await;
     assert_eq!(st, 200, "allow loopback: {cfg_body}");
 
-    // 1. access_key/secret_key aliases + host + separate port -> signed 204.
+    // 1. access_key/secret_key aliases + host + separate port (ssl.enable=false) -> signed 204.
     mode.store(0, std::sync::atomic::Ordering::SeqCst);
     let aliased = json!({
         "type": "s3",
         "host": "127.0.0.1",
         "port": port,
+        "ssl": {"enable": false},
         "region": "us-east-1",
         "access_key": "AKIAEXAMPLE",
         "secret_key": "SECRETEXAMPLE"
@@ -1259,7 +1291,8 @@ async fn probe_s3_auth_aliases_access_denied_host_port_and_body_cap() {
     assert_eq!(st, 204, "signed AccessDenied must pass: {body:?}");
 
     // 3. Unsigned 403 AccessDenied -> 400 TEST_FAILED.
-    let unsigned = json!({"type": "s3", "host": "127.0.0.1", "port": port});
+    let unsigned =
+        json!({"type": "s3", "host": "127.0.0.1", "port": port, "ssl": {"enable": false}});
     let (st, body) = server
         .post_auth("/api/v1/connectors_probe", unsigned, &token)
         .await;
@@ -1298,6 +1331,50 @@ async fn probe_s3_auth_aliases_access_denied_host_port_and_body_cap() {
         body.to_string().contains("16 KiB"),
         "must report capped body overflow: {body:?}"
     );
+
+    // 6. actions_probe uses the stored S3 connector document when the body names only `connector`.
+    #[cfg(feature = "s3")]
+    {
+        let (st, conn_body) = server
+            .post_auth(
+                "/api/v1/connectors",
+                json!({
+                    "name": "s3-probe-act-conn",
+                    "type": "s3",
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "ssl": {"enable": false},
+                    "region": "us-east-1",
+                    "access_key": "AKIAEXAMPLE",
+                    "secret_key": "SECRETEXAMPLE"
+                }),
+                &token,
+            )
+            .await;
+        assert_eq!(st, 201, "create s3 connector: {conn_body:?}");
+        let act_probe = json!({
+            "type": "s3",
+            "connector": "s3-probe-act-conn",
+            "bucket": "telemetry",
+            "key": "cn12/${seq}.json"
+        });
+        mode.store(0, std::sync::atomic::Ordering::SeqCst);
+        let (st, body) = server
+            .post_auth("/api/v1/actions_probe", act_probe.clone(), &token)
+            .await;
+        assert_eq!(
+            st, 204,
+            "actions_probe valid s3 connector must pass: {body:?}"
+        );
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        let (st, body) = server
+            .post_auth("/api/v1/actions_probe", act_probe, &token)
+            .await;
+        assert_eq!(
+            st, 400,
+            "actions_probe wrong-key s3 connector must fail: {body:?}"
+        );
+    }
 
     srv.abort();
 }

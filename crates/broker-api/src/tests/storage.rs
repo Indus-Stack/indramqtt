@@ -44,20 +44,25 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
     assert_eq!(status, 201);
 
     mv02b_publish(&server, &token, "mv02d/ch", "{\"v\":1}").await;
-    let got = fake.wait_for(1).await;
-    assert_eq!(got[0].method, "PUT");
-    assert_eq!(got[0].path, "/telemetry/events/sb09/mv02d/ch.ndjson");
+    mv02b_wait_success(&server, &token, "mv02d-s3-act", 1).await;
+    let puts: Vec<_> = fake
+        .wait_for(1)
+        .await
+        .into_iter()
+        .filter(|r| r.method == "PUT")
+        .collect();
+    assert_eq!(puts.len(), 1, "expected 1 PUT upload after first publish");
+    assert_eq!(puts[0].path, "/telemetry/events/sb09/mv02d/ch.ndjson");
     assert_eq!(
-        got[0].content_type.as_deref(),
+        puts[0].content_type.as_deref(),
         Some("application/x-ndjson"),
         "the object upload carries the driver content type"
     );
     assert!(
-        Mv02bFake::body_text(&got[0]).contains("\"v\":1"),
+        Mv02bFake::body_text(&puts[0]).contains("\"v\":1"),
         "the projected event body must travel: {}",
-        Mv02bFake::body_text(&got[0])
+        Mv02bFake::body_text(&puts[0])
     );
-    mv02b_wait_success(&server, &token, "mv02d-s3-act", 1).await;
 
     let (status, _) = server
         .put_auth(
@@ -71,12 +76,18 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
         .await;
     assert_eq!(status, 200);
     mv02b_publish(&server, &token, "mv02d/ch", "{\"v\":2}").await;
-    let got = fake.wait_for(2).await;
+    mv02b_wait_success(&server, &token, "mv02d-s3-act", 2).await;
+    let puts: Vec<_> = fake
+        .wait_for(2)
+        .await
+        .into_iter()
+        .filter(|r| r.method == "PUT")
+        .collect();
+    assert_eq!(puts.len(), 2, "expected 2 PUT uploads after second publish");
     assert_eq!(
-        got[1].path,
+        puts[1].path,
         "/telemetry/events/sb09/updated/mv02d/ch.ndjson"
     );
-    mv02b_wait_success(&server, &token, "mv02d-s3-act", 2).await;
 
     let down_port = fake.port;
     drop(fake);
@@ -84,9 +95,15 @@ async fn mv02d_s3_action_delivers_updates_and_counts_a_dead_server_through_the_b
     mv03a_wait_queued(&server, &token, "mv02d-s3-act", 1).await;
     let fake = Mv02bFake::start_on(down_port, 200, "").await;
     mv03a_wait_recovered(&server, &token, "mv02d-s3-act", 3).await;
-    let got = fake.wait_for(1).await;
+    let puts: Vec<_> = fake
+        .wait_for(1)
+        .await
+        .into_iter()
+        .filter(|r| r.method == "PUT")
+        .collect();
     assert!(
-        Mv02bFake::body_text(&got[0]).contains("\"v\":3"),
+        puts.iter()
+            .any(|r| Mv02bFake::body_text(r).contains("\"v\":3")),
         "expected queued S3 object to be delivered after recovery"
     );
 }
