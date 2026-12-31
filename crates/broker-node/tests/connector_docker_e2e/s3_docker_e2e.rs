@@ -106,7 +106,7 @@ async fn cn12_s3_minio_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_MINIO_PORT", 19000);
     let port_map = format!("{port}:9000");
-    let _guard = DockerGuard::start(
+    let _guard = DockerGuard::start_with_cmd(
         "indra-e2e-minio",
         IMAGE,
         &[
@@ -116,10 +116,8 @@ async fn cn12_s3_minio_docker_e2e() {
             "MINIO_ROOT_USER=indraadmin",
             "-e",
             "MINIO_ROOT_PASSWORD=indrapass",
-            "--",
-            "server",
-            "/data",
         ],
+        &["server", "/data"],
     );
     wait_for_tcp(&host, port, READY_TIMEOUT).await;
 

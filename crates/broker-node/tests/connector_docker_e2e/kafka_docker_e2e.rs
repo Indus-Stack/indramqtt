@@ -142,7 +142,7 @@ async fn cn02_kafka_docker_e2e() {
         received
             .iter()
             .any(|(k, v)| k == "cn02-pub" && v.contains("20.5") && v.contains("O'Reilly")),
-        "expected key=cn02-pub and templated value in Kafka records"
+        "expected key=cn02-pub and templated value in Kafka records, received={received:?}"
     );
 
     broker.stop();

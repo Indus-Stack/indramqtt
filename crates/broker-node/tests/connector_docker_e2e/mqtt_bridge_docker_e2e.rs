@@ -20,17 +20,11 @@ async fn cn11_mqtt_bridge_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_MOSQUITTO_PORT", 11883);
     let port_map = format!("{port}:1883");
-    let _guard = DockerGuard::start(
+    let _guard = DockerGuard::start_with_cmd(
         "indra-e2e-mosquitto",
         IMAGE,
-        &[
-            "-p",
-            &port_map,
-            "--",
-            "mosquitto",
-            "-c",
-            "/mosquitto-no-auth.conf",
-        ],
+        &["-p", &port_map],
+        &["mosquitto", "-c", "/mosquitto-no-auth.conf"],
     );
     wait_for_tcp(&host, port, READY_TIMEOUT).await;
 

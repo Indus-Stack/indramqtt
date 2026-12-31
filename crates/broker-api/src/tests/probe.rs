@@ -895,3 +895,55 @@ async fn probe_pgsql_missing_fields_and_ipv6_ssrf_denial() {
         "must mention verify_none: {body:?}"
     );
 }
+
+#[tokio::test]
+async fn probe_rabbitmq_rejects_tcp_listener_without_valid_amqp_auth() {
+    let _guard = CONNECTOR_TEST_SERIAL.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake amqp listener");
+    let port = listener.local_addr().expect("local addr").port();
+    // Accept TCP connections and immediately drop them without an AMQP handshake.
+    let fake_server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+
+    let (server, _state) = TestServer::start().await;
+    let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
+
+    let probe_body = json!({
+        "type": "rabbitmq",
+        "server": format!("127.0.0.1:{port}"),
+        "username": "guest",
+        "password": "wrong-password",
+        "virtual_host": "/"
+    });
+
+    let (status, body) = server
+        .post_auth("/api/v1/connectors_probe", probe_body.clone(), &token)
+        .await;
+    assert_eq!(
+        status, 400,
+        "rabbitmq probe must fail when AMQP handshake fails, got {status}: {body:?}"
+    );
+    assert_eq!(body["code"], json!("TEST_FAILED"));
+    assert!(
+        !body.to_string().contains("wrong-password"),
+        "probe error must redact password: {body:?}"
+    );
+
+    let ssrf = broker_config::SsrfConf {
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        ..broker_config::SsrfConf::default()
+    };
+    assert!(
+        !crate::v5::action_validation::probe_connector_reachable_with_ssrf(&probe_body, &ssrf)
+            .await,
+        "live status probe must return false when AMQP handshake fails"
+    );
+
+    fake_server.abort();
+}

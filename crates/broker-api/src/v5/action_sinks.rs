@@ -6749,6 +6749,93 @@ pub(crate) use super::kafka_builder::kafka_sink_config;
 /// - Batching belongs to the action runtime, not this driver. The
 pub(crate) use super::kafka_builder::{build_confluent_sink, build_kafka_sink};
 
+/// Build an AMQP 0-9-1 endpoint URL from a RabbitMQ connector document.
+/// Reused by both sink creation and credentialed AMQP probes.
+#[cfg(feature = "rabbitmq")]
+pub(crate) fn rabbitmq_endpoint_from_doc(
+    connector_doc: &serde_json::Value,
+    connector: &str,
+    context: &str,
+) -> Result<String, String> {
+    let explicit_port = match connector_doc.get("port").or_else(|| {
+        connector_doc
+            .get("parameters")
+            .and_then(|params| params.get("port"))
+    }) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let parsed = value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+            match parsed
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0)
+            {
+                Some(port) => Some(port),
+                None => {
+                    return Err(format!(
+                        "connector {connector:?} field `port` must be an integer between 1 and 65535 ({context})"
+                    ));
+                }
+            }
+        }
+    };
+    let servers = required_nested_field(
+        connector_doc,
+        connector,
+        context,
+        &["servers", "server"],
+        "servers",
+    )?;
+    let username = required_nested_field(
+        connector_doc,
+        connector,
+        context,
+        &["username", "user"],
+        "username",
+    )?;
+    let password = required_nested_field(
+        connector_doc,
+        connector,
+        context,
+        &["password", "pass"],
+        "password",
+    )?;
+    let virtual_host = nested_field(connector_doc, &["virtual_host", "vhost"])
+        .map(|value| value.into_owned())
+        .unwrap_or_else(|| "/".to_string());
+    let use_tls = connector_doc
+        .get("ssl")
+        .or_else(|| {
+            connector_doc
+                .get("parameters")
+                .and_then(|params| params.get("ssl"))
+        })
+        .and_then(|ssl| ssl.get("enable"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || servers.trim().starts_with("amqps://");
+    let scheme = if use_tls { "amqps" } else { "amqp" };
+    let raw_host = servers
+        .trim()
+        .trim_start_matches("amqp://")
+        .trim_start_matches("amqps://")
+        .trim_end_matches('/');
+    let has_port = if let Some((_, rest)) = raw_host.rsplit_once(']') {
+        rest.starts_with(':')
+    } else {
+        raw_host.contains(':')
+    };
+    let host = match (has_port, explicit_port) {
+        (false, Some(port)) => format!("{raw_host}:{port}"),
+        _ => raw_host.to_string(),
+    };
+    Ok(format!(
+        "{scheme}://{username}:{password}@{host}{vhost}",
+        vhost = virtual_host_for_url(&virtual_host)
+    ))
+}
+
 /// Build the action's `rabbitmq` sink: the connection comes from the
 /// connector; the exchange, routing key, headers and body come from
 /// the action.
@@ -6801,72 +6888,8 @@ pub(crate) fn rabbitmq_sink_config(
             ));
         }
     }
-    let explicit_port = match connector_doc.get("port").or_else(|| {
-        connector_doc
-            .get("parameters")
-            .and_then(|params| params.get("port"))
-    }) {
-        None | Some(serde_json::Value::Null) => None,
-        Some(value) => {
-            let parsed = value
-                .as_u64()
-                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
-            match parsed
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|&p| p > 0)
-            {
-                Some(port) => Some(port),
-                None => {
-                    return Err(format!(
-                        "connector {connector:?} field `port` must be an integer between 1 and 65535 (action {:?})",
-                        record.id
-                    ));
-                }
-            }
-        }
-    };
-    let servers = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["servers", "server"],
-        "servers",
-    )?;
-    let username = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["username", "user"],
-        "username",
-    )?;
-    let password = required_nested_field(
-        connector_doc,
-        &connector,
-        &record.id,
-        &["password", "pass"],
-        "password",
-    )?;
-    let virtual_host = nested_field(connector_doc, &["virtual_host", "vhost"])
-        .map(|value| value.into_owned())
-        .unwrap_or_else(|| "/".to_string());
-    let raw_host = servers
-        .trim()
-        .trim_start_matches("amqp://")
-        .trim_start_matches("amqps://")
-        .trim_end_matches('/');
-    let has_port = if let Some((_, rest)) = raw_host.rsplit_once(']') {
-        rest.starts_with(':')
-    } else {
-        raw_host.contains(':')
-    };
-    let host = match (has_port, explicit_port) {
-        (false, Some(port)) => format!("{raw_host}:{port}"),
-        _ => raw_host.to_string(),
-    };
-    let endpoint = format!(
-        "amqp://{username}:{password}@{host}{vhost}",
-        vhost = virtual_host_for_url(&virtual_host)
-    );
+    let endpoint =
+        rabbitmq_endpoint_from_doc(connector_doc, &connector, &format!("action {:?}", record.id))?;
     let routing_key = param_string(record, "routing_key").ok_or_else(|| {
         format!(
             "action {:?} is missing required field: routing_key (field `parameters.routing_key`)",

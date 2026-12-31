@@ -389,6 +389,30 @@ impl RabbitMqTransport for LapinRabbitTransport {
     }
 }
 
+/// Probe an AMQP 0-9-1 endpoint by opening a real authenticated connection
+/// (verifying username, password, and virtual host) within `timeout`, then
+/// closing it cleanly. Error messages redact credentials.
+pub async fn probe_amqp_endpoint(endpoint: &str, timeout: std::time::Duration) -> Result<()> {
+    parse_endpoint(endpoint)?;
+    let safe = endpoint_without_credentials(endpoint);
+    let conn = tokio::time::timeout(
+        timeout,
+        lapin::Connection::connect(endpoint, lapin::ConnectionProperties::default()),
+    )
+    .await
+    .map_err(|_| {
+        ConnectorError::Connection(format!(
+            "rabbitmq probe to {safe} timed out after {}ms",
+            timeout.as_millis()
+        ))
+    })?
+    .map_err(|err| {
+        ConnectorError::Connection(format!("rabbitmq probe to {safe} failed: {err}"))
+    })?;
+    let _ = conn.close(200, "probe".into()).await;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Sink.
 // ---------------------------------------------------------------------------

@@ -169,15 +169,15 @@ impl ElasticsearchSinkConfig {
                 "elasticsearch index_template must not be empty".to_string(),
             ));
         }
-        // Strict template checks with dummy values. A payload-indexed
-        // template is checked at flush time, when its fields exist.
+        // Strict template checks with sample values covering any referenced
+        // variables so syntax and JSON-object shape are checked at creation
+        // without rejecting rule-projected fields like `${clientid}` or `${seq}`.
         if !self.index_template.contains("${payload.") {
             self.resolve_index("dummy", 0)?;
         }
         if let Some(template) = &self.doc_id_template {
-            if !template.contains("${payload.") && !template.contains("${field:") {
-                self.resolve_doc_id(template, "dummy", b"{}", 0)?;
-            }
+            let sample_bytes = Self::validation_sample_for_template(template, "elasticsearch doc_id_template")?;
+            self.resolve_doc_id(template, "dummy", &sample_bytes, 0)?;
         }
         if let Some(template) = &self.doc_template {
             if template.trim().is_empty() {
@@ -185,12 +185,8 @@ impl ElasticsearchSinkConfig {
                     "elasticsearch doc_template must not be empty".to_string(),
                 ));
             }
-            // A template that reads payload fields is checked at flush
-            // time, when its fields exist. The sample below carries
-            // fields for the rest.
-            if !template.contains("${payload.") && !template.contains("${.") {
-                self.render_doc(template, "dummy", br#"{"id":"dummy-id","v":1}"#, 0, 0)?;
-            }
+            let sample_bytes = Self::validation_sample_for_template(template, "elasticsearch doc_template")?;
+            self.render_doc(template, "dummy", &sample_bytes, 0, 0)?;
         }
         self.auth.header_value().map(|_| ())?;
         if self.batch_size == 0 {
@@ -199,6 +195,48 @@ impl ElasticsearchSinkConfig {
             ));
         }
         Ok(())
+    }
+
+    /// Build a JSON sample object supplying dummy values for every variable
+    /// referenced by `template` so creation-time validation checks syntax and
+    /// JSON-object shape without rejecting rule-projected fields.
+    fn validation_sample_for_template(template: &str, label: &str) -> Result<Vec<u8>> {
+        let mut sample = serde_json::Map::new();
+        sample.insert("id".to_string(), serde_json::json!("dummy-id"));
+        sample.insert("v".to_string(), serde_json::json!(1));
+        sample.insert("clientid".to_string(), serde_json::json!("dummy-client"));
+        sample.insert("client_id".to_string(), serde_json::json!("dummy-client"));
+        let normalized = template.replace("${.}", "${payload}").replace("${.", "${");
+        let mut rest = normalized.as_str();
+        while let Some(pos) = rest.find("${") {
+            let after = &rest[pos + 2..];
+            let Some(close) = after.find('}') else {
+                return Err(ConnectorError::Dispatch(format!(
+                    "unclosed template variable in {label} {template:?}"
+                )));
+            };
+            let var = &after[..close];
+            if var.is_empty() {
+                return Err(ConnectorError::Dispatch(format!(
+                    "empty template variable in {label} {template:?}"
+                )));
+            }
+            let field = var
+                .strip_prefix("payload.")
+                .or_else(|| var.strip_prefix("field:"))
+                .unwrap_or(var);
+            if !matches!(
+                field,
+                "topic" | "client_id" | "clientid" | "qos" | "timestamp" | "payload"
+            ) && !field.is_empty()
+            {
+                sample
+                    .entry(field.to_string())
+                    .or_insert_with(|| serde_json::json!(1));
+            }
+            rest = &after[close + 1..];
+        }
+        Ok(serde_json::to_vec(&sample).unwrap_or_else(|_| b"{}".to_vec()))
     }
 
     /// Render + sanitize the index name for one flush. Elasticsearch
@@ -2424,5 +2462,45 @@ mod tests {
             );
         }
         eprintln!("qual cleanup: deleted index {index} and template {template}");
+    }
+
+    #[test]
+    fn validate_accepts_rule_projected_fields_and_rejects_bad_templates() {
+        let mut cfg = test_config();
+        cfg.doc_id_template = Some("${seq}".to_string());
+        cfg.doc_template = Some(
+            r#"{"clientid":"${clientid}","temp":${temp},"note":"${note}"}"#.to_string(),
+        );
+        assert!(
+            cfg.validate().is_ok(),
+            "rule fields in doc_template and doc_id_template must pass creation validation"
+        );
+
+        let mut bad_json = test_config();
+        bad_json.doc_template = Some("not-json ${clientid}".to_string());
+        assert!(bad_json.validate().is_err());
+
+        let mut non_obj = test_config();
+        non_obj.doc_template = Some("[1,2,3]".to_string());
+        assert!(non_obj.validate().is_err());
+
+        let mut unclosed = test_config();
+        unclosed.doc_template = Some(r#"{"temp":${temp"#.to_string());
+        assert!(unclosed.validate().is_err());
+
+        let mut empty_var = test_config();
+        empty_var.doc_id_template = Some("${}".to_string());
+        assert!(empty_var.validate().is_err());
+
+        // Missing field at send time must still error for the row.
+        assert!(cfg
+            .render_doc(
+                cfg.doc_template.as_deref().unwrap(),
+                "e2e/t",
+                br#"{"clientid":"c1"}"#,
+                1,
+                0,
+            )
+            .is_err());
     }
 }

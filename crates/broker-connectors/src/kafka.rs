@@ -583,6 +583,9 @@ pub fn rdkafka_client_config(config: &KafkaSinkConfig) -> rdkafka::config::Clien
                 _ => "false",
             },
         );
+    if config.random_partition {
+        client.set("partitioner", "random");
+    }
     let _ = apply_rdkafka_security(
         &mut client,
         config.sasl.as_ref(),

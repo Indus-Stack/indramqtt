@@ -2582,9 +2582,6 @@ fn missing_mv02b_connector_field(
             if !present(body, &["token"]) {
                 return Some("token");
             }
-            if !present(body, &["measurement", "measurement_template"]) {
-                return Some("measurement");
-            }
             None
         }
         "timestream" | "aws_timestream" => {
@@ -4502,7 +4499,9 @@ pub async fn register_live_sink_with_tenant(
                 return Err("influxdb connector is missing required field: token".to_string());
             };
             let Some(measurement) = field(&["measurement", "measurement_template"]) else {
-                return Err("influxdb connector is missing required field: measurement".to_string());
+                // `measurement` is optional on the connector; actions supply
+                // it unless the connector provides a default.
+                return Ok(());
             };
             // The sink validates the value; an unknown precision fails
             // the build with the sink text.
@@ -10225,7 +10224,7 @@ fn probe_string(body: &serde_json::Value, keys: &[&str]) -> Option<String> {
 fn probe_kind_needs_document_handshake(kind: &str) -> bool {
     matches!(
         crate::v5::action_sinks::canonical_action_kind(kind),
-        "mongodb" | "couchbase"
+        "mongodb" | "couchbase" | "rabbitmq"
     )
 }
 
@@ -10346,6 +10345,28 @@ async fn probe_couchbase_handshake(body: &serde_json::Value, target: &str) -> Re
     }
 }
 
+/// RabbitMQ probe: open an authenticated AMQP 0-9-1 connection (checking
+/// username, password, and virtual host) within `timeout`, then close it.
+pub(crate) async fn probe_rabbitmq_handshake(
+    body: &serde_json::Value,
+    target: &str,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    #[cfg(feature = "rabbitmq")]
+    {
+        let endpoint =
+            crate::v5::action_sinks::rabbitmq_endpoint_from_doc(body, "probe", "rabbitmq probe")?;
+        broker_connectors::rabbitmq::probe_amqp_endpoint(&endpoint, timeout)
+            .await
+            .map_err(|error| format!("rabbitmq handshake to {target} failed: {error}"))
+    }
+    #[cfg(not(feature = "rabbitmq"))]
+    {
+        let _ = (body, target, timeout);
+        Err("rabbitmq feature is disabled in this build".to_string())
+    }
+}
+
 async fn probe_document_handshake(
     kind: &str,
     body: &serde_json::Value,
@@ -10354,6 +10375,7 @@ async fn probe_document_handshake(
     match crate::v5::action_sinks::canonical_action_kind(kind) {
         "mongodb" => probe_mongodb_handshake(body, target).await,
         "couchbase" => probe_couchbase_handshake(body, target).await,
+        "rabbitmq" => probe_rabbitmq_handshake(body, target, CONNECTOR_PROBE_TIMEOUT).await,
         _ => Ok(()),
     }
 }

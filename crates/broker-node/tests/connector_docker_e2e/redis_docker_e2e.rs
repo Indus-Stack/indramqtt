@@ -19,17 +19,11 @@ async fn cn05_redis_docker_e2e() {
     let host = target_host();
     let port = target_port("E2E_REDIS_PORT", 16379);
     let port_map = format!("{port}:6379");
-    let _guard = DockerGuard::start(
+    let _guard = DockerGuard::start_with_cmd(
         "indra-e2e-redis",
         IMAGE,
-        &[
-            "-p",
-            &port_map,
-            "--",
-            "redis-server",
-            "--requirepass",
-            "indrapass",
-        ],
+        &["-p", &port_map],
+        &["redis-server", "--requirepass", "indrapass"],
     );
     wait_for_tcp(&host, port, READY_TIMEOUT).await;
 

@@ -47,6 +47,12 @@ impl DockerGuard {
     /// Starts a pinned Docker container unless `E2E_EXTERNAL_CONTAINERS=1`.
     /// Panics if `docker` fails or the image uses `:latest`.
     pub fn start(name: &str, image: &str, args: &[&str]) -> Self {
+        Self::start_with_cmd(name, image, args, &[])
+    }
+
+    /// Starts a pinned Docker container with explicit command arguments placed
+    /// after `image` (so Docker does not treat the command as the image name).
+    pub fn start_with_cmd(name: &str, image: &str, docker_args: &[&str], cmd_args: &[&str]) -> Self {
         assert!(
             !image.ends_with(":latest"),
             "pinned image tag required, got {image}"
@@ -61,8 +67,9 @@ impl DockerGuard {
         let _ = Command::new("docker").args(["rm", "-f", name]).output();
         let mut cmd = Command::new("docker");
         cmd.args(["run", "-d", "--name", name])
-            .args(args)
-            .arg(image);
+            .args(docker_args)
+            .arg(image)
+            .args(cmd_args);
         let out = cmd
             .output()
             .unwrap_or_else(|e| panic!("failed to invoke docker for {name}: {e}"));

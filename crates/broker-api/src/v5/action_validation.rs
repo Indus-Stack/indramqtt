@@ -487,6 +487,21 @@ pub(crate) async fn probe_connector_reachable_with_ssrf(
         .await
         .is_ok();
     }
+    if crate::v5::action_sinks::canonical_action_kind(kind) == "rabbitmq" {
+        let Some(target) = extract_target_host_port(body) else {
+            return false;
+        };
+        if broker_rules::ssrf_guard::validate_probe_target(&target, ssrf).is_err() {
+            return false;
+        }
+        return super::rules::probe_rabbitmq_handshake(
+            body,
+            &target,
+            probe_health_check_timeout(body),
+        )
+        .await
+        .is_ok();
+    }
     match extract_target_host_port(body) {
         Some(target) => {
             if broker_rules::ssrf_guard::validate_probe_target(&target, ssrf).is_err() {
