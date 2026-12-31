@@ -150,6 +150,9 @@ export default defineConfig({
                     { label: 'Sign in and switch organizations', slug: 'cloud/getting-started/sign-in-and-organizations' },
                     { label: 'Deploy a Mode A broker', slug: 'cloud/getting-started/deploy-mode-a-broker' },
                     { label: 'Connect a client', slug: 'cloud/getting-started/connect-a-client' },
+                    { label: 'Workspaces and agents', slug: 'cloud/getting-started/workspaces-and-agents' },
+                    { label: 'Live view and claim flow', slug: 'cloud/getting-started/live-view-and-claim' },
+                    { label: 'Connect a device (starters)', slug: 'cloud/getting-started/connect-a-device-starters' },
                   ],
                 },
                 {
@@ -162,6 +165,7 @@ export default defineConfig({
                     { label: 'Auto-subscribe and topic rewrite', slug: 'cloud/broker/auto-subscribe-and-topic-rewrite' },
                     { label: 'Listeners and config validation', slug: 'cloud/broker/listeners-and-config-validation' },
                     { label: 'Alarms, banned, and slow subscriptions', slug: 'cloud/broker/alarms-banned-and-slow-subscriptions' },
+                    { label: 'Device alerts', slug: 'cloud/broker/device-alerts' },
                   ],
                 },
                 {
@@ -195,6 +199,7 @@ export default defineConfig({
                     { label: 'Users, API keys, SSO, and audit', slug: 'cloud/access/users-api-keys-sso-and-audit' },
                     { label: 'Manage organizations and quotas', slug: 'cloud/access/manage-organizations-and-quotas' },
                     { label: 'Impersonation and audit log', slug: 'cloud/access/impersonation-and-audit-log' },
+                    { label: 'Import from Mosquitto', slug: 'cloud/access/mosquitto-import' },
                   ],
                 },
                 {

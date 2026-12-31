@@ -32,6 +32,11 @@ Check the **Plans & subscription** panel and the **Plan limit** line on the usag
 
 ## Next steps
 
+- Follow [Workspaces and agents](getting-started/workspaces-and-agents.md) to spin up a temporary workspace without an account.
+- Open [Live view and claim flow](getting-started/live-view-and-claim.md) to watch traffic and claim a workspace.
+- Copy strict-TLS code from [Connect a device (starters)](getting-started/connect-a-device-starters.md).
+- Configure [Device alerts](broker/device-alerts.md) for offline and online transitions.
+- Move existing users and ACLs with [Import from Mosquitto](access/mosquitto-import.md).
 - Follow [Getting started](../getting-started/index.md) to install and test your first MQTT publish.
 - Read [Concepts](../concepts/index.md) to learn how listeners, routing, and rules work.
 - Check the [Reference](../reference/index.md) for API, CLI, and configuration details.

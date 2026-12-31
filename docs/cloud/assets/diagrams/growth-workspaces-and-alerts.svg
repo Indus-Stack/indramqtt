@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 280" width="820" height="280" role="img" aria-label="Temporary workspaces, live view, claim flow, and device alerts architecture">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <style>
+      .bg { fill: #ffffff; }
+      .panel { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1.5; rx: 8; }
+      .box { fill: #ffffff; stroke: #94a3b8; stroke-width: 1.5; rx: 6; }
+      .accent { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.5; rx: 6; }
+      .ok { fill: #f0fdf4; stroke: #16a34a; stroke-width: 1.5; rx: 6; }
+      .title { font: 600 13px system-ui, -apple-system, sans-serif; fill: #0f172a; }
+      .sub { font: 400 11px system-ui, -apple-system, sans-serif; fill: #475569; }
+      .label { font: 500 10.5px system-ui, -apple-system, sans-serif; fill: #334155; }
+      .line { stroke: #475569; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .dashed { stroke: #64748b; stroke-width: 1.25; stroke-dasharray: 4 3; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect class="bg" width="820" height="280"/>
+  <rect class="panel" x="16" y="16" width="788" height="248"/>
+  <text class="title" x="34" y="42">Temporary Workspaces, Live View, Claim Flow, and Device Alerts</text>
+
+  <!-- Agent / Device -->
+  <rect class="box" x="36" y="76" width="140" height="64"/>
+  <text class="title" x="106" y="102" text-anchor="middle">Agent or Device</text>
+  <text class="sub" x="106" y="120" text-anchor="middle">MCP or MQTT over TLS</text>
+
+  <!-- Edge API -->
+  <rect class="accent" x="236" y="76" width="150" height="64"/>
+  <text class="title" x="311" y="102" text-anchor="middle">Control API (/v1/*)</text>
+  <text class="sub" x="311" y="120" text-anchor="middle">Workspace, MCP, Claim</text>
+
+  <!-- Shared Broker -->
+  <rect class="box" x="448" y="76" width="154" height="64"/>
+  <text class="title" x="525" y="102" text-anchor="middle">Isolated Namespace</text>
+  <text class="sub" x="525" y="120" text-anchor="middle">agent &amp; live logins</text>
+
+  <!-- Alerts -->
+  <rect class="ok" x="660" y="76" width="124" height="64"/>
+  <text class="title" x="722" y="102" text-anchor="middle">Device Alerts</text>
+  <text class="sub" x="722" y="120" text-anchor="middle">Discord / Webhook</text>
+
+  <!-- Live View (/w) -->
+  <rect class="box" x="236" y="182" width="150" height="58"/>
+  <text class="title" x="311" y="207" text-anchor="middle">Live View (/w)</text>
+  <text class="sub" x="311" y="224" text-anchor="middle">Direct WSS stream</text>
+
+  <!-- Claim (/claim) -->
+  <rect class="ok" x="448" y="182" width="154" height="58"/>
+  <text class="title" x="525" y="207" text-anchor="middle">Claim Flow (/claim)</text>
+  <text class="sub" x="525" y="224" text-anchor="middle">Moves to organization</text>
+
+  <!-- Arrows -->
+  <path class="line" d="M 176 108 L 234 108"/>
+  <text class="label" x="205" y="99" text-anchor="middle">POST</text>
+
+  <path class="line" d="M 386 108 L 446 108"/>
+  <text class="label" x="416" y="99" text-anchor="middle">Limits</text>
+
+  <path class="line" d="M 602 108 L 658 108"/>
+  <text class="label" x="630" y="99" text-anchor="middle">1 min</text>
+
+  <path class="dashed" d="M 311 140 L 311 180"/>
+  <text class="label" x="352" y="164" text-anchor="middle">live token</text>
+
+  <path class="dashed" d="M 386 211 L 446 211"/>
+  <text class="label" x="416" y="202" text-anchor="middle">upgrade</text>
+
+  <path class="dashed" d="M 525 182 L 525 142"/>
+  <text class="label" x="568" y="164" text-anchor="middle">removes live</text>
+</svg>
