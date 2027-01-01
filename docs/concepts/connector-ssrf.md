@@ -8,21 +8,24 @@ description: "SSRF guard for connector targets: deny_hosts, allow_cidrs, deny_ci
 The SSRF request-filter guard runs in two places:
 
 - On the management plane during `POST /api/v1/connectors` (create) and
-  `PUT /api/v1/connectors/{id}` (update) for HTTP (`webhook`) and MQTT
-  connectors.
-- At connect time for HTTP, MQTT, the PostgreSQL family (`pgsql`, `postgres`,
-  `alloydb`, `cockroachdb`, `redshift`, `timescaledb`), MySQL (`mysql`), Redis
-  (`redis`), and RabbitMQ (`rabbitmq`) sinks. Those sinks resolve hostnames,
-  validate every address against the policy, and pin the validated IP on
-  connect while keeping the original hostname for TLS verification.
+  `PUT /api/v1/connectors/{id}` (update) for all network-target connector
+  kinds.
+- At connect time for HTTP, MQTT bridge, the PostgreSQL family (`pgsql`,
+  `postgres`, `alloydb`, `cockroachdb`, `redshift`, `timescaledb`), MySQL
+  (`mysql`), Redis (`redis`), RabbitMQ (`rabbitmq`), OpenTSDB, TDengine,
+  IoTDB, Doris, Datalayers, Timestream, Elasticsearch, Azure Blob, BigQuery,
+  Azure Event Hubs, and OCI Streaming sinks. Those sinks resolve hostnames,
+  validate every address against the policy, and pin validated IPs on connect
+  while keeping the original hostname for TLS verification.
 
 ## Decision flowchart
 
 ```mermaid
 flowchart TD
-    Start["Connector create/update or sink connect"] --> Kind{"HTTP, MQTT, PG family, MySQL, Redis, or RabbitMQ?"}
+    Save["Connector create/update (all network kinds)"] --> Enable{"ssrf.enable?"}
+    Connect["Sink connect"] --> Kind{"Connect-time guarded kind? (HTTP, MQTT bridge, PG family, MySQL, Redis, RabbitMQ, OpenTSDB, TDengine, IoTDB, Doris, Datalayers, Timestream, Elasticsearch, Azure Blob, BigQuery, Azure Event Hubs, OCI Streaming)"}
     Kind -->|No| Allow["Allowed"]
-    Kind -->|Yes| Enable{"ssrf.enable?"}
+    Kind -->|Yes| Enable
     Enable -->|false| Allow
     Enable -->|true| DenyHost{"host in deny_hosts?"}
     DenyHost -->|yes| Block["Refused"]
@@ -69,9 +72,14 @@ Lists are bounded (`MAX_SSRF_LIST_ENTRIES` entries of at most
 
 ## Upgrading deployments with local-network databases
 
-Self-hosted brokers that write to PostgreSQL-family, MySQL, Redis, or RabbitMQ
-on a private or loopback network will have delivery refused after upgrade under
-the default `deny_cidrs`. Choose one option:
+Under the default `deny_cidrs`, saving a connector of any network-target kind
+with a private or loopback target is refused on create and update. Self-hosted
+brokers that write to HTTP, MQTT bridge, PostgreSQL-family (`pgsql`, `postgres`,
+`alloydb`, `cockroachdb`, `redshift`, `timescaledb`), MySQL, Redis, RabbitMQ,
+OpenTSDB, TDengine, IoTDB, Doris, Datalayers, Timestream, Elasticsearch, Azure
+Blob, BigQuery, Azure Event Hubs, or OCI Streaming endpoints on a private or
+loopback network will also have delivery refused after upgrade under the default
+`deny_cidrs`. Choose one option:
 
 - Remove the needed network from `deny_cidrs` (leaving `allow_cidrs` empty) to
   keep public targets such as webhooks allowed.

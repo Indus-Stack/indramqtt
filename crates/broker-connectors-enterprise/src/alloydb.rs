@@ -743,21 +743,33 @@ fn alloydb_tls_connector(
 /// `google-cloud-auth`.
 pub struct PgDriverAlloydbTransport {
     config: AlloydbConfig,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl PgDriverAlloydbTransport {
     pub fn new(config: &AlloydbConfig) -> Self {
         Self {
             config: config.clone(),
+            ssrf: None,
         }
+    }
+
+    /// Enforce connect-time address policy and pin validated IPs while keeping
+    /// the original hostname for TLS SNI and certificate verification.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     pub fn config(&self) -> &AlloydbConfig {
         &self.config
     }
 
-    async fn connect_client(&self, password: &str) -> Result<tokio_postgres::Client> {
-        let pg_config = alloydb_connect_config(&self.config, password);
+    async fn connect_client_with_cfg(
+        &self,
+        pg_config: tokio_postgres::Config,
+    ) -> Result<tokio_postgres::Client> {
         if self.config.use_tls() {
             let tls = alloydb_tls_connector(&self.config)?;
             let connect = pg_config.connect(tls);
@@ -784,6 +796,32 @@ impl PgDriverAlloydbTransport {
             });
             Ok(client)
         }
+    }
+
+    async fn connect_client(&self, password: &str) -> Result<tokio_postgres::Client> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let addrs = broker_connectors::http_ssrf::resolve_and_validate_ssrf(
+                &self.config.host,
+                self.config.port,
+                ssrf,
+            )
+            .await
+            .map_err(ConnectorError::Connection)?;
+            let mut last_err = None;
+            for addr in addrs {
+                let mut pg_config = alloydb_connect_config(&self.config, password);
+                pg_config.hostaddr(addr.ip());
+                match self.connect_client_with_cfg(pg_config).await {
+                    Ok(client) => return Ok(client),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            return Err(last_err.unwrap_or_else(|| {
+                ConnectorError::Connection("alloydb connect failed".to_string())
+            }));
+        }
+        let pg_config = alloydb_connect_config(&self.config, password);
+        self.connect_client_with_cfg(pg_config).await
     }
 }
 

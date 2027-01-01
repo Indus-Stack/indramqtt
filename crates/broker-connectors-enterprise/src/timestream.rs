@@ -560,6 +560,7 @@ pub struct HttpTimestreamTransport {
     secret_access_key: String,
     session_token: Option<String>,
     client: reqwest::Client,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl HttpTimestreamTransport {
@@ -581,13 +582,24 @@ impl HttpTimestreamTransport {
             secret_access_key: config.secret_access_key.clone(),
             session_token: config.session_token.clone(),
             client,
+            ssrf: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 }
 
 #[async_trait]
 impl TimestreamTransport for HttpTimestreamTransport {
     async fn write_records(&self, req: &TimestreamWriteRequest) -> Result<TimestreamWriteResponse> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&self.endpoint, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let body = render_write_records_body(&req.database, &req.table, &req.records);
         let millis = now_millis();
         let (auth, date) = sign_write_records(

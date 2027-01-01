@@ -519,6 +519,7 @@ pub struct HttpIotDbTransport {
     url: String,
     client: reqwest::Client,
     timeout: Duration,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl HttpIotDbTransport {
@@ -528,13 +529,24 @@ impl HttpIotDbTransport {
             url: config.tablet_url(),
             client,
             timeout: config.timeout(),
+            ssrf: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 }
 
 #[async_trait]
 impl IotDbTransport for HttpIotDbTransport {
     async fn insert_tablet(&self, req: IotDbTabletRequest, auth: &IotDbAuth) -> Result<()> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&self.url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let response = self
             .client
             .post(&self.url)

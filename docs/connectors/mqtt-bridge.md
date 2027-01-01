@@ -146,6 +146,7 @@ ok
 This connector is also known as `mqtt`, `bridge`, and `mqtt_bridge`. Old links to `/connectors/mqtt/` redirect here.
 
 The v5 route accepts connector type `mqtt`. The v1 route accepts `mqtt_bridge`. Both routes map to this bridge runtime.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 

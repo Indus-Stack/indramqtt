@@ -437,6 +437,7 @@ pub struct HttpDatalayersTransport {
     sql_url_no_db: String,
     auth_header: Option<String>,
     precision: String,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl HttpDatalayersTransport {
@@ -451,6 +452,7 @@ impl HttpDatalayersTransport {
             sql_url_no_db: config.sql_url(false),
             auth_header: config.auth_header_value(),
             precision: config.effective_precision().to_string(),
+            ssrf: None,
         }
     }
 
@@ -462,7 +464,14 @@ impl HttpDatalayersTransport {
             sql_url_no_db: config.sql_url(false),
             auth_header: config.auth_header_value(),
             precision: config.effective_precision().to_string(),
+            ssrf: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     pub fn write_url_str(&self) -> &str {
@@ -528,6 +537,10 @@ impl HttpDatalayersTransport {
                 "datalayers write batch has no fields".into(),
             ));
         }
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&self.write_url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let resp = self
             .authed(
                 self.client
@@ -553,6 +566,10 @@ impl HttpDatalayersTransport {
     /// open; the statements here follow the server's SQL reference
     /// and the response parser below accepts every shape observed.
     pub async fn execute_sql(&self, sql: &str) -> Result<Vec<u8>> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&self.sql_url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let resp = self
             .authed(
                 self.client

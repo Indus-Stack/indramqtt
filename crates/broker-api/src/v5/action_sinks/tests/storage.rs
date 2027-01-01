@@ -100,9 +100,14 @@ async fn cn12_s3_accepts_default_endpoint_and_payload_content_and_refuses_connec
 async fn azure_blob_action_builder_requires_the_container_and_blob() {
     let rec = mv02d_record("act", "azure_blob", "azure:up", serde_json::json!({}));
     let doc = serde_json::json!({"account_name": "acct", "account_key": "a2V5"});
-    let error = build_azure_blob_sink(&rec, &doc, &ActionResourceOpts::default())
-        .err()
-        .expect("a missing container refuses");
+    let error = build_azure_blob_sink(
+        &rec,
+        &doc,
+        &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing container refuses");
     assert!(error.contains("container"), "{error}");
     let rec = mv02d_record(
         "act",
@@ -110,8 +115,13 @@ async fn azure_blob_action_builder_requires_the_container_and_blob() {
         "azure:up",
         serde_json::json!({"container": "test-container", "blob": "b/${batch_id}.json"}),
     );
-    let sink = build_azure_blob_sink(&rec, &doc, &ActionResourceOpts::default())
-        .expect("a full azure pair builds");
+    let sink = build_azure_blob_sink(
+        &rec,
+        &doc,
+        &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
+    )
+    .expect("a full azure pair builds");
     assert_eq!(sink.kind(), "azure_blob");
 }
 
@@ -151,9 +161,14 @@ async fn bigquery_action_builder_requires_the_dataset_and_table() {
         "authentication": {"type": "attached_service_account", "gcp_project_id": "p",
                            "access_token": "test-attached-token"},
     });
-    let error = build_bigquery_sink(&rec, &doc, &ActionResourceOpts::default())
-        .err()
-        .expect("a missing dataset refuses");
+    let error = build_bigquery_sink(
+        &rec,
+        &doc,
+        &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing dataset refuses");
     assert!(error.contains("dataset"), "{error}");
     let rec = mv02d_record(
         "act",
@@ -161,16 +176,26 @@ async fn bigquery_action_builder_requires_the_dataset_and_table() {
         "bq:up",
         serde_json::json!({"dataset": "d", "table": "events"}),
     );
-    let sink = build_bigquery_sink(&rec, &doc, &ActionResourceOpts::default())
-        .expect("a full bigquery pair builds");
+    let sink = build_bigquery_sink(
+        &rec,
+        &doc,
+        &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
+    )
+    .expect("a full bigquery pair builds");
     assert_eq!(sink.kind(), "bigquery");
     // The attached form uses the runtime environment.
     // It builds without a configured token.
     let bare = serde_json::json!({
         "authentication": {"type": "attached_service_account", "gcp_project_id": "p"},
     });
-    let sink = build_bigquery_sink(&rec, &bare, &ActionResourceOpts::default())
-        .expect("attached without token builds");
+    let sink = build_bigquery_sink(
+        &rec,
+        &bare,
+        &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
+    )
+    .expect("attached without token builds");
     assert_eq!(sink.kind(), "bigquery");
 }
 

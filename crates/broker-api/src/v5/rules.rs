@@ -4052,7 +4052,8 @@ pub async fn register_live_sink_with_tenant(
                 tls_ca_file: None,
             };
             let transport = Arc::new(
-                broker_connectors_enterprise::alloydb::PgDriverAlloydbTransport::new(&config),
+                broker_connectors_enterprise::alloydb::PgDriverAlloydbTransport::new(&config)
+                    .with_ssrf(ssrf.clone()),
             );
             if let Some(sink) = record_sink_error!(
                 broker_connectors_enterprise::alloydb::AlloydbSink::new(config, transport)
@@ -4470,7 +4471,8 @@ pub async fn register_live_sink_with_tenant(
                 tls,
             };
             if let Some(transport) =
-                record_sink_error!(broker_connectors::RumqttcMqttBridgeTransport::new(&config))
+                record_sink_error!(broker_connectors::RumqttcMqttBridgeTransport::new(&config)
+                    .map(|t| t.with_ssrf(ssrf.clone())))
             {
                 if let Some(sink) = record_sink_error!(broker_connectors::MqttBridgeSink::new(
                     config,
@@ -5047,7 +5049,9 @@ pub async fn register_live_sink_with_tenant(
             // rides the maintained driver, anything else stays on REST.
             if config.use_driver() {
                 if let Some(transport) = record_sink_error!(
-                    broker_connectors_enterprise::tdengine::DriverTdengineTransport::new(&config)
+                    broker_connectors_enterprise::tdengine::DriverTdengineTransport::new_with_ssrf(
+                        &config, &ssrf
+                    )
                 ) {
                     let transport = Arc::new(transport);
                     if let Some(sink) = record_sink_error!(
@@ -5069,22 +5073,27 @@ pub async fn register_live_sink_with_tenant(
                 }
                 return Ok(());
             }
-            let client = reqwest::Client::builder()
-                .timeout(config.timeout())
-                .build()
-                .unwrap_or_default();
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::tdengine::HttpTdengineTransport::new(&config, client)
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::tdengine::TdengineSink::new(config, transport)
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::tdengine::HttpTdengineTransport::new(
+                        &config, client
+                    )
+                    .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("tdengine:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::tdengine::TdengineSink::new(
+                            config, transport
+                        )
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("tdengine:{}", name), sink);
+                    }
                 }
             }
         }
@@ -5437,25 +5446,26 @@ pub async fn register_live_sink_with_tenant(
                 max_backoff_ms,
                 timeout_ms,
             };
-            let client = reqwest::Client::builder()
-                .timeout(config.timeout())
-                .build()
-                .unwrap_or_default();
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::iotdb::HttpIotDbTransport::new(&config, client)
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::iotdb::IotDbSink::new(config, transport)
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::iotdb::HttpIotDbTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("iotdb:{}", name), sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("iot_db:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::iotdb::IotDbSink::new(config, transport)
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("iotdb:{}", name), sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("iot_db:{}", name), sink);
+                    }
                 }
             }
         }
@@ -5540,20 +5550,24 @@ pub async fn register_live_sink_with_tenant(
                 buffer_capacity: None,
                 timeout_ms,
             };
-            let transport = Arc::new(broker_connectors::opentsdb::NetworkOpenTsdbTransport::new(
-                &config,
-            ));
-            if let Some(sink) = record_sink_error!(broker_connectors::opentsdb::OpenTsdbSink::new(
-                config, transport
-            )) {
-                let sink = Arc::new(sink);
-                engine.connectors().register(name, sink.clone());
-                engine
-                    .connectors()
-                    .register(format!("opentsdb:{}", name), sink.clone());
-                engine
-                    .connectors()
-                    .register(format!("opents:{}", name), sink);
+            if let Some(transport) = record_sink_error!(
+                broker_connectors::opentsdb::NetworkOpenTsdbTransport::new_with_ssrf(
+                    &config, &ssrf
+                )
+            ) {
+                let transport = Arc::new(transport);
+                if let Some(sink) = record_sink_error!(
+                    broker_connectors::opentsdb::OpenTsdbSink::new(config, transport)
+                ) {
+                    let sink = Arc::new(sink);
+                    engine.connectors().register(name, sink.clone());
+                    engine
+                        .connectors()
+                        .register(format!("opentsdb:{}", name), sink.clone());
+                    engine
+                        .connectors()
+                        .register(format!("opents:{}", name), sink);
+                }
             }
         }
         "doris" => {
@@ -5637,23 +5651,26 @@ pub async fn register_live_sink_with_tenant(
             // No-redirect client: the transport replays auth + label
             // itself on the FE 307 -> BE hop (a stock client strips
             // Authorization when the BE is a different origin).
-            let client = reqwest::Client::builder()
-                .timeout(config.timeout())
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap_or_default();
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::doris::HttpDorisTransport::new(&config, client)
+            if let Some(client) = record_sink_error!(
+                broker_connectors_enterprise::doris::doris_http_client_with_ssrf(
+                    config.timeout(),
+                    &ssrf
+                )
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::doris::DorisSink::new(config, transport)
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::doris::HttpDorisTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("doris:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::doris::DorisSink::new(config, transport)
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("doris:{}", name), sink);
+                    }
                 }
             }
         }
@@ -5731,17 +5748,26 @@ pub async fn register_live_sink_with_tenant(
                 buffer_capacity: None,
                 timeout_ms,
             };
-            let transport = Arc::new(
-                broker_connectors_enterprise::datalayers::HttpDatalayersTransport::new(&config),
-            );
-            if let Some(sink) = record_sink_error!(
-                broker_connectors_enterprise::datalayers::DatalayersSink::new(config, transport)
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let sink = Arc::new(sink);
-                engine.connectors().register(name, sink.clone());
-                engine
-                    .connectors()
-                    .register(format!("datalayers:{}", name), sink);
+                let transport = Arc::new(
+                    broker_connectors_enterprise::datalayers::HttpDatalayersTransport::with_client(
+                        &config, client,
+                    )
+                    .with_ssrf(ssrf.clone()),
+                );
+                if let Some(sink) = record_sink_error!(
+                    broker_connectors_enterprise::datalayers::DatalayersSink::new(
+                        config, transport
+                    )
+                ) {
+                    let sink = Arc::new(sink);
+                    engine.connectors().register(name, sink.clone());
+                    engine
+                        .connectors()
+                        .register(format!("datalayers:{}", name), sink);
+                }
             }
         }
         #[cfg(feature = "elasticsearch")]
@@ -6495,29 +6521,30 @@ pub async fn register_live_sink_with_tenant(
                 timeout_ms,
             };
             // The connector `timeout_ms` bounds every request of the client.
-            let client = reqwest::Client::builder()
-                .timeout(config.timeout())
-                .build()
-                .unwrap_or_default();
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::timestream::HttpTimestreamTransport::new(
-                    &config, client,
-                )
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::timestream::TimestreamSink::new(
-                        config, transport
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::timestream::HttpTimestreamTransport::new(
+                        &config, client,
                     )
+                    .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("timestream:{}", name), sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("aws_timestream:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::timestream::TimestreamSink::new(
+                            config, transport
+                        )
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("timestream:{}", name), sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("aws_timestream:{}", name), sink);
+                    }
                 }
             }
         }
@@ -6845,24 +6872,30 @@ pub async fn register_live_sink_with_tenant(
                 content_template: None,
                 timeout_ms,
             };
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::azure_blob::HttpAzureBlobTransport::new(
-                    &config,
-                    reqwest::Client::new(),
-                )
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::azure_blob::AzureBlobSink::new(config, transport)
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::azure_blob::HttpAzureBlobTransport::new(
+                        &config, client,
+                    )
+                    .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("azure_blob:{}", name), sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("azure_blob_storage:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::azure_blob::AzureBlobSink::new(
+                            config, transport
+                        )
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("azure_blob:{}", name), sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("azure_blob_storage:{}", name), sink);
+                    }
                 }
             }
         }
@@ -6933,26 +6966,30 @@ pub async fn register_live_sink_with_tenant(
                 max_backoff_ms: Some(2_000),
                 timeout_ms,
             };
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::azure_eventhubs::HttpAzureEventHubsTransport::new(
-                    &config,
-                    reqwest::Client::new(),
-                )
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::azure_eventhubs::AzureEventHubsSink::new(
-                        config, transport,
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::azure_eventhubs::HttpAzureEventHubsTransport::new(
+                        &config, client,
                     )
+                    .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("azure_eventhubs:{}", name), sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("azure_event_hubs:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::azure_eventhubs::AzureEventHubsSink::new(
+                            config, transport,
+                        )
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("azure_eventhubs:{}", name), sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("azure_event_hubs:{}", name), sink);
+                    }
                 }
             }
         }
@@ -7353,21 +7390,27 @@ pub async fn register_live_sink_with_tenant(
                 max_backoff_ms,
                 timeout_ms,
             };
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::bigquery::SdkBigQueryTransport::new(
-                    &config,
-                    reqwest::Client::new(),
-                )
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::bigquery::BigQuerySink::new(config, transport)
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::bigquery::SdkBigQueryTransport::new(
+                        &config, client,
+                    )
+                    .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("bigquery:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::bigquery::BigQuerySink::new(
+                            config, transport
+                        )
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("bigquery:{}", name), sink);
+                    }
                 }
             }
         }
@@ -7872,24 +7915,28 @@ pub async fn register_live_sink_with_tenant(
                 max_backoff_ms: Some(2_000),
                 timeout_ms,
             };
-            if let Some(transport) = record_sink_error!(
-                broker_connectors_enterprise::oci_streaming::HttpOciStreamingTransport::new(
-                    &config,
-                    reqwest::Client::new(),
-                )
+            if let Some(client) = record_sink_error!(
+                broker_connectors::http_ssrf::build_http_client(&ssrf, Some(config.timeout()))
             ) {
-                let transport = Arc::new(transport);
-                if let Some(sink) = record_sink_error!(
-                    broker_connectors_enterprise::oci_streaming::OciStreamingSink::new(
-                        config, transport,
+                if let Some(transport) = record_sink_error!(
+                    broker_connectors_enterprise::oci_streaming::HttpOciStreamingTransport::new(
+                        &config, client,
                     )
+                    .map(|t| t.with_ssrf(ssrf.clone()))
                 ) {
-                    let sink = Arc::new(sink);
-                    engine.connectors().register(name, sink.clone());
-                    engine
-                        .connectors()
-                        .register(format!("oci_streaming:{}", name), sink.clone());
-                    engine.connectors().register(format!("oci:{}", name), sink);
+                    let transport = Arc::new(transport);
+                    if let Some(sink) = record_sink_error!(
+                        broker_connectors_enterprise::oci_streaming::OciStreamingSink::new(
+                            config, transport,
+                        )
+                    ) {
+                        let sink = Arc::new(sink);
+                        engine.connectors().register(name, sink.clone());
+                        engine
+                            .connectors()
+                            .register(format!("oci_streaming:{}", name), sink.clone());
+                        engine.connectors().register(format!("oci:{}", name), sink);
+                    }
                 }
             }
         }

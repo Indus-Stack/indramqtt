@@ -165,10 +165,10 @@ pub use datalayers::{
     DatalayersWriteRequest, HttpDatalayersTransport, MockDatalayersTransport,
 };
 pub use doris::{
-    classify_status as classify_doris_status, doris_http_client, parse_load_result,
-    render_body as render_doris_body, CapturedDorisLoad, DorisAuth, DorisConnector, DorisFormat,
-    DorisHeaders, DorisLoadResult, DorisSink, DorisSinkConfig, DorisTransport, HttpDorisTransport,
-    MockDorisOutcome, MockDorisTransport,
+    classify_status as classify_doris_status, doris_http_client, doris_http_client_with_ssrf,
+    parse_load_result, render_body as render_doris_body, CapturedDorisLoad, DorisAuth,
+    DorisConnector, DorisFormat, DorisHeaders, DorisLoadResult, DorisSink, DorisSinkConfig,
+    DorisTransport, HttpDorisTransport, MockDorisOutcome, MockDorisTransport,
 };
 #[cfg(feature = "dynamodb")]
 pub use dynamodb::{

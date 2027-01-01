@@ -184,6 +184,7 @@ ok
 This connector is also known as `azure-event-hubs`, `azure_event_hub_producer`, `azure`, and `eventhubs`. Old links to `/connectors/azure-event-hubs/` and `/connectors/azure_event_hub_producer/` redirect here.
 
 The producer name `azure_event_hub_producer` is accepted on the v5 route. The v5 route maps `azure_event_hub_producer` to this runtime. The v5 route accepts standard producer settings and applies fixed defaults for batch size and backoff.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 

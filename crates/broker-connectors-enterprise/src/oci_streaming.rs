@@ -679,6 +679,7 @@ pub struct HttpOciStreamingTransport {
     private_key_pem: String,
     client: reqwest::Client,
     timeout: Duration,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl HttpOciStreamingTransport {
@@ -693,7 +694,14 @@ impl HttpOciStreamingTransport {
             private_key_pem: config.private_key_pem.clone(),
             client,
             timeout: config.timeout(),
+            ssrf: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 }
 
@@ -704,6 +712,10 @@ impl OciStreamingTransport for HttpOciStreamingTransport {
         messages: Vec<OciMessage>,
         _auth: &OciAuthHeaders,
     ) -> Result<Vec<usize>> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&self.url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let body = render_put_messages(&messages);
         let date = rfc1123_now();
         let content_hash = content_sha256_b64(&body);

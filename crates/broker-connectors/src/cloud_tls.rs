@@ -423,6 +423,76 @@ pub async fn tls_dial(
     .map_err(|e| ConnectorError::Connection(format!("{context} TLS handshake failed: {e}")))
 }
 
+/// Dial TCP with optional connect-time SSRF validation and IP pinning across
+/// all validated addresses, then complete the TLS handshake using the original
+/// hostname for SNI and certificate verification.
+#[allow(clippy::too_many_arguments)]
+pub async fn tls_dial_with_ssrf(
+    host: &str,
+    port: u16,
+    config: Arc<ClientConfig>,
+    connect_timeout: Duration,
+    handshake_timeout: Duration,
+    context: &str,
+    ssrf: Option<&broker_config::SsrfConf>,
+) -> Result<TlsStream<TcpStream>> {
+    let Some(ssrf) = ssrf.filter(|s| s.enable) else {
+        return tls_dial(
+            host,
+            port,
+            config,
+            connect_timeout,
+            handshake_timeout,
+            context,
+        )
+        .await;
+    };
+    let addrs = crate::http_ssrf::resolve_and_validate_ssrf(host, port, ssrf)
+        .await
+        .map_err(ConnectorError::Connection)?;
+    let server_name = server_name_for_host(host)?;
+    let mut last_err = None;
+    for addr in addrs {
+        let tcp = match tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => {
+                last_err = Some(ConnectorError::Connection(format!(
+                    "{context} connect failed: {e}"
+                )));
+                continue;
+            }
+            Err(_) => {
+                last_err = Some(ConnectorError::Connection(format!(
+                    "{context} connect timeout: {addr}"
+                )));
+                continue;
+            }
+        };
+        tcp.set_nodelay(true).map_err(|e| {
+            ConnectorError::Connection(format!("{context} set_nodelay failed: {e}"))
+        })?;
+        match tokio::time::timeout(
+            handshake_timeout,
+            TlsConnector::from(Arc::clone(&config)).connect(server_name.clone(), tcp),
+        )
+        .await
+        {
+            Ok(Ok(tls)) => return Ok(tls),
+            Ok(Err(e)) => {
+                last_err = Some(ConnectorError::Connection(format!(
+                    "{context} TLS handshake failed: {e}"
+                )));
+            }
+            Err(_) => {
+                last_err = Some(ConnectorError::Connection(format!(
+                    "{context} TLS handshake timeout: {addr}"
+                )));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| ConnectorError::Connection(format!("{context} connect failed"))))
+}
+
 /// Encode one MQTT 3.1.1 CONNECT frame.
 pub fn encode_mqtt_connect(
     client_id: &str,

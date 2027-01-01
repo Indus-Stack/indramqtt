@@ -451,6 +451,7 @@ pub struct NetworkOpenTsdbTransport {
     http_url: String,
     telnet_addr: String,
     timeout: Duration,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl NetworkOpenTsdbTransport {
@@ -477,7 +478,30 @@ impl NetworkOpenTsdbTransport {
             http_url,
             telnet_addr,
             timeout,
+            ssrf: None,
         }
+    }
+
+    /// Build a transport enforcing connect-time SSRF policy on both HTTP and telnet paths.
+    pub fn new_with_ssrf(config: &OpenTsdbConfig, ssrf: &broker_config::SsrfConf) -> Result<Self> {
+        let base = config.endpoint.trim_end_matches('/');
+        let http_url = if config.summary {
+            format!("{base}/api/put?summary")
+        } else {
+            format!("{base}/api/put")
+        };
+        let telnet_addr = parse_telnet_addr(&config.endpoint)
+            .unwrap_or_else(|_| config.endpoint.trim().to_string());
+        let timeout = config.timeout();
+        let client = crate::http_ssrf::build_http_client(ssrf, Some(timeout))
+            .map_err(|e| ConnectorError::Connection(e.to_string()))?;
+        Ok(Self {
+            client,
+            http_url,
+            telnet_addr,
+            timeout,
+            ssrf: Some(ssrf.clone()),
+        })
     }
 
     /// Telnet target this transport dials (resolved at construction).
@@ -498,6 +522,10 @@ impl OpenTsdbTransport for NetworkOpenTsdbTransport {
         points: &[OpenTsdbDataPoint],
         gzip: bool,
     ) -> Result<OpenTsdbSummaryResponse> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            crate::http_ssrf::validate_http_url(&self.http_url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let json_body = serde_json::to_vec(points)
             .map_err(|e| ConnectorError::Dispatch(format!("failed to serialize points: {e}")))?;
 
@@ -561,14 +589,46 @@ impl OpenTsdbTransport for NetworkOpenTsdbTransport {
         }
         let addr = self.telnet_addr.clone();
         let timeout = self.timeout;
-        let mut stream = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(&addr))
-            .await
-            .map_err(|_| {
-                ConnectorError::Connection(format!("opentsdb telnet connect timeout: {addr}"))
+        let mut stream = if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let (host, port) = crate::cloud_tls::parse_host_port(&addr, 4242)?;
+            let addrs = crate::http_ssrf::resolve_and_validate_ssrf(&host, port, ssrf)
+                .await
+                .map_err(ConnectorError::Connection)?;
+            let mut last_err = None;
+            let mut connected = None;
+            for target in addrs {
+                match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(target)).await {
+                    Ok(Ok(s)) => {
+                        connected = Some(s);
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        last_err = Some(ConnectorError::Connection(format!(
+                            "opentsdb telnet connect failed: {e}"
+                        )));
+                    }
+                    Err(_) => {
+                        last_err = Some(ConnectorError::Connection(format!(
+                            "opentsdb telnet connect timeout: {target}"
+                        )));
+                    }
+                }
+            }
+            connected.ok_or_else(|| {
+                last_err.unwrap_or_else(|| {
+                    ConnectorError::Connection("opentsdb telnet connect failed".to_string())
+                })
             })?
-            .map_err(|e| {
-                ConnectorError::Connection(format!("opentsdb telnet connect failed: {e}"))
-            })?;
+        } else {
+            tokio::time::timeout(timeout, tokio::net::TcpStream::connect(&addr))
+                .await
+                .map_err(|_| {
+                    ConnectorError::Connection(format!("opentsdb telnet connect timeout: {addr}"))
+                })?
+                .map_err(|e| {
+                    ConnectorError::Connection(format!("opentsdb telnet connect failed: {e}"))
+                })?
+        };
         tokio::time::timeout(timeout, stream.write_all(telnet_data.as_bytes()))
             .await
             .map_err(|_| {
