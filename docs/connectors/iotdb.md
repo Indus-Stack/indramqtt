@@ -341,6 +341,7 @@ ok
 - A dead server backs off and retries. The bounded queue sheds past its bound.
 - A value that misses its column type stops the batch with a failure.
 - An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 

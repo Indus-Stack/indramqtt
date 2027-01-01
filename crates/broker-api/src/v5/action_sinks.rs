@@ -4504,7 +4504,7 @@ pub(crate) fn build_tdengine_sink(
     // over plaintext HTTP ride the maintained driver, anything else
     // stays on the REST transport.
     if config.use_driver() {
-        let transport = DriverTdengineTransport::new(&config).map_err(|error| {
+        let transport = DriverTdengineTransport::new_with_ssrf(&config, ssrf).map_err(|error| {
             format!(
                 "action {:?} cannot build its tdengine transport: {error}",
                 record.id

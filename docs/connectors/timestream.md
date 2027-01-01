@@ -437,6 +437,7 @@ ok
 This connector is also known as `aws_timestream` and `ts`. Old links to `/connectors/aws_timestream/` redirect here.
 
 The v1 route accepts `timestream`, `ts`, and `aws_timestream`. The v5 route accepts `timestream` and `aws_timestream`. Both target Amazon Timestream for LiveAnalytics; for Timestream for InfluxDB, use connector type `influxdb`.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 

@@ -1348,3 +1348,495 @@ async fn enterprise_http_and_alloydb_sinks_block_loopback_without_connecting() {
     accept_task.abort();
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn direct_build_connector_with_ssrf_blocks_remaining_loopback_sinks() {
+    use broker_protocol::{QoS, Topic};
+    use bytes::Bytes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let ssrf = broker_config::SsrfConf::default();
+    let topic = Topic::new("sensors/t1").expect("topic");
+    let payload = Bytes::from_static(br#"{"v":1,"temp":21.5}"#);
+
+    let cases: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "tdengine",
+            json!({
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "database": "iot",
+                "stable_name": "meters",
+                "subtable_template": "d1",
+                "auth": { "type": "basic", "username": "root", "password": "pw" },
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "tdengine",
+            json!({
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "database": "iot",
+                "stable_name": "meters",
+                "subtable_template": "d1",
+                "auth": { "type": "token", "token": "tok" },
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "iotdb",
+            json!({
+                "endpoint": format!("http://127.0.0.1:{port}/rest/v2"),
+                "device_path_template": "root.sg.d1",
+                "auth": { "username": "root", "password": "pw" },
+                "measurements": ["temp"],
+                "data_types": ["FLOAT"],
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "opentsdb",
+            json!({
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "protocol": "http",
+                "metric_template": "cpu.usage",
+                "value_field": "v",
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "doris",
+            json!({
+                "fe_host": "127.0.0.1",
+                "http_port": port,
+                "database": "db",
+                "table_template": "t",
+                "auth": { "username": "root", "password": "pw" },
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "datalayers",
+            json!({
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "database": "db",
+                "table": "t",
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "alloydb",
+            json!({
+                "host": "127.0.0.1",
+                "port": port,
+                "database": "db",
+                "username": "postgres",
+                "auth": { "type": "password", "password": "pw" },
+                "table": "events",
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "mqtt_bridge",
+            json!({
+                "broker_address": format!("mqtt://127.0.0.1:{port}"),
+                "client_id": "ssrf-bridge-test",
+                "max_batch_size": 1,
+                "linger_ms": 10
+            }),
+        ),
+        #[cfg(feature = "elasticsearch")]
+        (
+            "elasticsearch",
+            json!({
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "index_template": "iot-events",
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "timestream",
+            json!({
+                "region": "us-east-1",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "database_name": "iot",
+                "table_name": "events",
+                "access_key_id": "ak",
+                "secret_access_key": "sk",
+                "measure_name_template": "temp",
+                "multi_measure_mappings": { "temp": "DOUBLE" },
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        #[cfg(feature = "azure_blob")]
+        (
+            "azure_blob",
+            json!({
+                "account_name": "acct",
+                "container_name": "ctr",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "auth": { "type": "sastoken", "sas_token": "sv=2021-06-08&sig=abc" },
+                "blob_path_template": "b.json",
+                "max_records_per_blob": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        #[cfg(feature = "azure_eventhubs")]
+        (
+            "azure_eventhubs",
+            json!({
+                "namespace": "ns",
+                "event_hub": "eh",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "shared_access_key_name": "k",
+                "shared_access_key": "c2VjcmV0",
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        #[cfg(feature = "bigquery")]
+        (
+            "bigquery",
+            json!({
+                "project_id": "proj",
+                "dataset_id": "ds",
+                "table_template": "tbl",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "auth": { "type": "accesstoken", "token": "tok" },
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "oci_streaming",
+            json!({
+                "region": "us-ashburn-1",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "stream_pool_id": "ocid1.streampool.oc1..test",
+                "stream_id": "ocid1.stream.oc1..test",
+                "tenancy_ocid": "ocid1.tenancy.oc1..test",
+                "user_ocid": "ocid1.user.oc1..test",
+                "fingerprint": "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff",
+                "private_key_pem": TEST_OCI_PRIVATE_KEY_PEM,
+                "partition_key_template": "k",
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+    ];
+
+    for (idx, (kind, config)) in cases.into_iter().enumerate() {
+        let req = broker_api::CreateConnectorRequest {
+            id: format!("direct_{kind}_{idx}"),
+            kind: kind.to_string(),
+            config,
+        };
+        let (_name, sink) = broker_api::build_connector_with_ssrf(&req, &ssrf)
+            .await
+            .unwrap_or_else(|e| panic!("build {kind}[{idx}] connector: {e}"));
+        let err = sink
+            .send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect_err(&format!("{kind}[{idx}] must refuse loopback under SSRF"));
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("address policy") || msg.contains("ssrf") || msg.contains("denied"),
+            "{kind}[{idx}] unexpected non-SSRF error: {err}"
+        );
+    }
+
+    accept_task.abort();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+/// Test-only RSA key (matches oci_streaming unit tests; never deployed).
+const TEST_OCI_PRIVATE_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCgQlU8hDdoMjP5
+QU2fhr0g+2n5HQSvgQaDKkpZFftqbrMixmFg3pGQN+GZp9vIscT+BlNrJueigXpn
+pRbhI0RRj8EvVl+4Or+0hdzeLDmfGl/9SIhnyiRsJ7YDeO3uZq/Cff2zMeXqqbk4
+RgKwbQksnJPOOYgVOfPrLjHJdEkNcSxT44tyOVrhBVISYm+zUw4By4GSQXp4RoTa
+8UFX/gHoa+31um/9yZfDf9ekzelBys+4iSBeJ6imdStCjt8K+71yxewMSMD6HiCj
+2GWvp+mPixqf4GcwaiqoFgJj+IKspc3eyozqJY/+610aaSw/ooO2AFXfErJlJEBP
+H5hITBUlAgMBAAECggEAErJqe1r5k+B3i9cAlWIE4royTOwDxe4JsnfWoLod0PcF
+U0NNzR1qYicC3Qhmbe2/i9t1FAU/9QeiHkF2f+G7cMCSy1EKbdX807TiZdFHD7bm
+CAjUUTeWNEAVziXnrG6yhsBoPuXNaylOALC6U5cFAP1riR3RMJjISmHjURuOAlFI
+W8tlKq77I5a4L93IW+2/elDPTjhUYsQnSEtJPWG/BizSVihHSiHh2lAN0JLZChWk
+6J2e2FaZYC28Swu/V+GLXLg0Ai8GkSZNYTqOf8HqnkB7X3G7+OMnLPW+0I5GPOh+
+9aX9WXhGAI6gxJf6UjcD5axHV+mdfgQnxBsJY4HxqQKBgQDfUbtYzfLBxnnxk0H7
+N+lhdiANA/YXiR4OljziTSTjnnSDdabktr3ubIofpEwjvAqKIdn5ruyqdT/9GOZt
+/7sai0aqyIzGlQiLhkxHvHBIxGajRBbPq2BhLqQYBeL0Xy4oMcD5NjGoUuhcck0b
+bw6h935CIJYzJQtx+K/U4I2DwwKBgQC3timBQPbq+wJx4yuyf+VOy4r9qW0/4DUM
+pw3qo1tqOk1hKN6pZazov0qfrGEKIOG4Ws0rLCKgwKwocdfFfzPwTgg8srl5r5XM
+k5r97mHNYqSlboAE2YIM+CziUmVqklkMqQ4Hs38jk3tswt6yY+syrfZbp/Rhh/XK
+pVv1itr89wKBgQDBi1VihsNw+7IuE2Eo9/E1faoTfa5oAXdiTwUfYJqrB2aVlH77
+VAHSRJGFEODIS62av/Hpepg0t3+ovE7hYLTpMXIii8OuS/Xm7pLnzUJHXqhRsa5P
+d4kFUOX4yAlFn8QiI9TKaBSrfIdTr+Bx+VNmPlhXuWRTmTSNJ2pEhgU//wKBgAt7
+Vxy88rG8/mofyJtfYvWJwyYXcLyNRsODrVr82rnI6w0ngMMVl7j0O7W/EFGRvInJ
+IwmPuJpTcG8WrmWpjZV3SwyAHxd74eDnWMiGHZa4k5HDVjz3Wyl0WVnLzIrcmrQv
+3LCeh1Ox5AToKQL9O7XvKXaRCLUPykzgCN9PzmABAoGAUW/AIrYerL0oU0KBRZ5B
+6NX+5++R6jugN/spvVs4OLwPM5a6ud6Bq/+BA3aT7NWdfypVgybotEytsb/y1oe2
+XdFhno110rcMp6WoQHM4dCWw3cmRNbMv2aleY2FrTZlpxEXeA47iF5/if1VHldmR
+Y7LzJJ6LCjfUFy8dMINZC7M=
+-----END PRIVATE KEY-----
+";
+
+#[tokio::test]
+async fn try_register_live_sink_blocks_loopback_sinks() {
+    use broker_protocol::{QoS, Topic};
+    use bytes::Bytes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let dir = unique_dir("rules-ssrf-loopback");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let engine = broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+    let topic = Topic::new("sensors/t1").expect("topic");
+    let payload = Bytes::from_static(br#"{"v":1,"temp":21.5}"#);
+
+    let cases: Vec<(&str, &str, serde_json::Value)> = vec![
+        (
+            "tdengine",
+            "td_basic",
+            json!({
+                "server": format!("http://127.0.0.1:{port}"),
+                "database": "iot",
+                "stable": "meters",
+                "subtable": "d1",
+                "username": "root",
+                "password": "pw",
+                "metrics": { "temp": "1.0" },
+                "tags": { "loc": "r1" },
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "tdengine",
+            "td_token",
+            json!({
+                "server": format!("http://127.0.0.1:{port}"),
+                "database": "iot",
+                "stable": "meters",
+                "subtable": "d1",
+                "token": "tok",
+                "metrics": { "temp": "1.0" },
+                "tags": { "loc": "r1" },
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "iotdb",
+            "iot_1",
+            json!({
+                "endpoint": format!("http://127.0.0.1:{port}/rest/v2"),
+                "device": "root.sg.d1",
+                "username": "root",
+                "password": "pw",
+                "measurements": ["temp"],
+                "types": ["float"],
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "opentsdb",
+            "ot_1",
+            json!({
+                "server": format!("http://127.0.0.1:{port}"),
+                "protocol": "http",
+                "metric": "cpu.usage",
+                "value_field": "v",
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "doris",
+            "doris_1",
+            json!({
+                "server": format!("http://127.0.0.1:{port}"),
+                "database": "db",
+                "table": "t",
+                "username": "root",
+                "password": "pw",
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "datalayers",
+            "dl_1",
+            json!({
+                "server": format!("http://127.0.0.1:{port}"),
+                "database": "db",
+                "table": "t",
+                "timeout_ms": 2000
+            }),
+        ),
+        (
+            "mqtt_bridge",
+            "mb_1",
+            json!({
+                "server": format!("mqtt://127.0.0.1:{port}"),
+                "clientid_prefix": "ssrf-rules-bridge",
+                "batch_size": 1,
+                "linger_ms": 10
+            }),
+        ),
+        (
+            "timestream",
+            "ts_1",
+            json!({
+                "region": "us-east-1",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "database": "iot",
+                "table": "events",
+                "access_key_id": "ak",
+                "secret_access_key": "sk",
+                "measure_name": "temp",
+                "measures": { "temp": "DOUBLE" },
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+        #[cfg(feature = "azure_blob")]
+        (
+            "azure_blob",
+            "ab_1",
+            json!({
+                "account_name": "acct",
+                "container_name": "ctr",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "sas_token": "sv=2021-06-08&sig=abc",
+                "blob_path_template": "b.json",
+                "timeout_ms": 2000
+            }),
+        ),
+        #[cfg(feature = "azure_eventhubs")]
+        (
+            "azure_eventhubs",
+            "aeh_1",
+            json!({
+                "namespace": "ns",
+                "event_hub": "eh",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "shared_access_key_name": "k",
+                "shared_access_key": "c2VjcmV0",
+                "timeout_ms": 2000
+            }),
+        ),
+        #[cfg(feature = "bigquery")]
+        (
+            "bigquery",
+            "bq_1",
+            json!({
+                "project_id": "proj",
+                "dataset_id": "ds",
+                "table": "tbl",
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "authentication": { "type": "access_token", "token": "tok" },
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        ),
+    ];
+
+    for (kind, name, body) in cases {
+        broker_api::v5::rules::try_register_live_sink_with_tenant(
+            &engine, kind, name, &body, &dir, "default",
+        )
+        .await
+        .unwrap_or_else(|e| panic!("register {kind}/{name}: {e}"));
+        let sink = engine
+            .connectors()
+            .get(name)
+            .unwrap_or_else(|| panic!("registered sink {name} missing"));
+        let err = sink
+            .send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect_err(&format!("{kind}/{name} must refuse loopback under SSRF"));
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("address policy") || msg.contains("ssrf") || msg.contains("denied"),
+            "{kind}/{name} unexpected non-SSRF error: {err}"
+        );
+    }
+
+    // `oci_streaming` is refused by `kind_refusal` on the public create path,
+    // so test its `register_live_sink_with_tenant` arm directly as well.
+    let oci_body = json!({
+        "region": "us-ashburn-1",
+        "endpoint": format!("http://127.0.0.1:{port}"),
+        "stream_pool_id": "ocid1.streampool.oc1..test",
+        "stream_id": "ocid1.stream.oc1..test",
+        "tenancy_ocid": "ocid1.tenancy.oc1..test",
+        "user_ocid": "ocid1.user.oc1..test",
+        "fingerprint": "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff",
+        "private_key_pem": TEST_OCI_PRIVATE_KEY_PEM,
+        "partition_key": "k",
+        "batch_size": 1,
+        "timeout_ms": 2000
+    });
+    broker_api::v5::rules::register_live_sink_with_tenant(
+        &engine,
+        "oci_streaming",
+        "oci_1",
+        &oci_body,
+        &dir,
+        "default",
+    )
+    .await
+    .expect("register oci_streaming");
+    let oci_sink = engine
+        .connectors()
+        .get("oci_1")
+        .expect("registered oci_1 sink missing");
+    let oci_err = oci_sink
+        .send(&topic, &payload, QoS::AtLeastOnce)
+        .await
+        .expect_err("oci_streaming must refuse loopback under SSRF");
+    let oci_msg = oci_err.to_string().to_lowercase();
+    assert!(
+        oci_msg.contains("address policy")
+            || oci_msg.contains("ssrf")
+            || oci_msg.contains("denied"),
+        "oci_streaming unexpected non-SSRF error: {oci_err}"
+    );
+
+    accept_task.abort();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

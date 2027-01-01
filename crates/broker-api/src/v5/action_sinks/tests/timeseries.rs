@@ -1066,3 +1066,65 @@ async fn cx03_operator_http_api_doris_and_greptimedb_tls_and_ports() {
         "bare host + ssl.enable=true must resolve to https://greptime.local:4000: {body}"
     );
 }
+
+#[tokio::test]
+async fn tdengine_driver_action_sink_blocks_loopback_under_ssrf() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+
+    let rec = mv02b_record(
+        "td_driver_ssrf",
+        "tdengine",
+        "tdengine:up",
+        serde_json::json!({
+            "stable": "meters",
+            "subtable": "d1",
+            "metrics": { "temp": "1.0" },
+            "tags": { "loc": "r1" }
+        }),
+    );
+    let connector_doc = serde_json::json!({
+        "server": format!("http://127.0.0.1:{port}"),
+        "database": "power",
+        "username": "root",
+        "password": "pw"
+    });
+    let ssrf = broker_config::SsrfConf::default();
+    let sink = build_action_sink_with_dir(
+        &rec,
+        &connector_doc,
+        &ActionResourceOpts::default(),
+        std::path::Path::new("./data"),
+        &ssrf,
+    )
+    .expect("build tdengine driver action sink")
+    .expect("tdengine sink should be constructed");
+
+    let topic = broker_protocol::Topic::new("sensors/t1").expect("topic");
+    let err = sink
+        .send(
+            &topic,
+            &bytes::Bytes::from_static(br#"{"temp":1}"#),
+            broker_protocol::QoS::AtLeastOnce,
+        )
+        .await
+        .expect_err("tdengine driver action must refuse loopback under SSRF");
+    let msg = err.to_string().to_lowercase();
+    assert!(
+        msg.contains("address policy") || msg.contains("ssrf") || msg.contains("denied"),
+        "unexpected tdengine driver error: {err}"
+    );
+    accept_task.abort();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

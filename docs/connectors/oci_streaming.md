@@ -190,6 +190,7 @@ ok
 This connector is also known as `oci-streaming` and `oci`. The alias `oci-streaming` redirects to this page.
 
 This kind is pending under ticket SB-11. The broker refuses create and update with `400 BAD_REQUEST`.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 

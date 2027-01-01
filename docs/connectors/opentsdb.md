@@ -303,6 +303,7 @@ ok
 This connector is also known as `opents`. The alias `opents` redirects to this page.
 
 The v1 route requires `opentsdb`. The v5 route accepts both `opentsdb` and `opents`.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 

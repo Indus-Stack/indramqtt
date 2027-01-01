@@ -787,10 +787,22 @@ where
 pub struct DriverTdengineTransport {
     config: TdengineSinkConfig,
     client: reqwest::Client,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl DriverTdengineTransport {
     pub fn new(config: &TdengineSinkConfig) -> Result<Self> {
+        Self::build(config, None)
+    }
+
+    pub fn new_with_ssrf(
+        config: &TdengineSinkConfig,
+        ssrf: &broker_config::SsrfConf,
+    ) -> Result<Self> {
+        Self::build(config, Some(ssrf))
+    }
+
+    fn build(config: &TdengineSinkConfig, ssrf: Option<&broker_config::SsrfConf>) -> Result<Self> {
         config.validate()?;
         // The driver path posts REST SQL with Basic credentials over
         // plaintext. Token auth and TLS endpoints stay on the REST
@@ -808,20 +820,33 @@ impl DriverTdengineTransport {
         // (bad host, bad database), with no I/O.
         let _ = rest_url_for(&config.endpoint, Some(config.database.as_str()))?;
         let _ = rest_url_for(&config.endpoint, None)?;
-        let client = reqwest::Client::builder()
-            .timeout(config.timeout())
-            .build()
-            .map_err(|e| {
-                ConnectorError::Connection(format!("tdengine driver client failed: {e}"))
-            })?;
+        let client = match ssrf {
+            Some(policy) => {
+                broker_connectors::http_ssrf::build_http_client(policy, Some(config.timeout()))
+                    .map_err(|e| {
+                        ConnectorError::Connection(format!("tdengine driver client failed: {e}"))
+                    })?
+            }
+            None => reqwest::Client::builder()
+                .timeout(config.timeout())
+                .build()
+                .map_err(|e| {
+                    ConnectorError::Connection(format!("tdengine driver client failed: {e}"))
+                })?,
+        };
         Ok(Self {
             config: config.clone(),
             client,
+            ssrf: ssrf.cloned(),
         })
     }
 
     async fn run_exec(&self, database: Option<&str>, sql: &str) -> Result<usize> {
         let url = rest_url_for(&self.config.endpoint, database)?;
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let auth = self.config.auth.header_value()?;
         let response = self
             .client
@@ -874,6 +899,10 @@ impl DriverTdengineTransport {
         T: serde::de::DeserializeOwned,
     {
         let url = rest_url_for(&self.config.endpoint, database)?;
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let auth = self.config.auth.header_value()?;
         let response = self
             .client

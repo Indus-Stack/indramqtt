@@ -22,7 +22,7 @@ The SSRF request-filter guard runs in two places:
 
 ```mermaid
 flowchart TD
-    Start["Connector create/update or sink connect"] --> Kind{"HTTP, MQTT, PG family, MySQL, Redis, or RabbitMQ?"}
+    Start["Connector create/update or sink connect"] --> Kind{"Guarded connector kind? (HTTP, MQTT, PG family, MySQL, Redis, RabbitMQ, OpenTSDB, TDengine, IoTDB, Doris, Datalayers, Timestream, Elasticsearch, Azure Blob, BigQuery, Azure Event Hubs, OCI Streaming)"}
     Kind -->|No| Allow["Allowed"]
     Kind -->|Yes| Enable{"ssrf.enable?"}
     Enable -->|false| Allow
@@ -71,9 +71,12 @@ Lists are bounded (`MAX_SSRF_LIST_ENTRIES` entries of at most
 
 ## Upgrading deployments with local-network databases
 
-Self-hosted brokers that write to PostgreSQL-family, MySQL, Redis, or RabbitMQ
-on a private or loopback network will have delivery refused after upgrade under
-the default `deny_cidrs`. Choose one option:
+Self-hosted brokers that write to HTTP, MQTT bridge, PostgreSQL-family
+(`pgsql`, `postgres`, `alloydb`, `cockroachdb`, `redshift`, `timescaledb`),
+MySQL, Redis, RabbitMQ, OpenTSDB, TDengine, IoTDB, Doris, Datalayers,
+Timestream, Elasticsearch, Azure Blob, BigQuery, Azure Event Hubs, or OCI
+Streaming endpoints on a private or loopback network will have delivery refused
+after upgrade under the default `deny_cidrs`. Choose one option:
 
 - Remove the needed network from `deny_cidrs` (leaving `allow_cidrs` empty) to
   keep public targets such as webhooks allowed.

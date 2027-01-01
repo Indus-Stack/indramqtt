@@ -1996,7 +1996,7 @@ pub async fn build_connector_with_ssrf(
                     .validate()
                     .map_err(|e| format!("invalid elasticsearch config: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors::DriverElasticsearchTransport::new(&config)
+                    broker_connectors::DriverElasticsearchTransport::new_with_ssrf(&config, ssrf)
                         .map_err(|e| format!("invalid elasticsearch transport: {e}"))?,
                 );
                 let sink = broker_connectors::ElasticsearchSink::new(config, transport)
@@ -2053,6 +2053,7 @@ pub async fn build_connector_with_ssrf(
                     .map_err(|e| format!("invalid mqtt_bridge config: {e}"))?;
                 let transport = std::sync::Arc::new(
                     broker_connectors::RumqttcMqttBridgeTransport::new(&config)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
                         .map_err(|e| format!("invalid mqtt_bridge transport: {e}"))?,
                 );
                 let sink = broker_connectors::MqttBridgeSink::new(config, transport)
@@ -2161,11 +2162,14 @@ pub async fn build_connector_with_ssrf(
                 config
                     .validate()
                     .map_err(|e| format!("invalid azure_eventhubs config: {e}"))?;
+                let client =
+                    broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                        .map_err(|e| format!("invalid azure_eventhubs client: {e}"))?;
                 let transport = std::sync::Arc::new(
                     broker_connectors_enterprise::HttpAzureEventHubsTransport::new(
-                        &config,
-                        reqwest::Client::new(),
+                        &config, client,
                     )
+                    .map(|t| t.with_ssrf(ssrf.clone()))
                     .map_err(|e| format!("invalid azure_eventhubs transport: {e}"))?,
                 );
                 let sink = broker_connectors_enterprise::AzureEventHubsSink::new(config, transport)
@@ -2196,12 +2200,13 @@ pub async fn build_connector_with_ssrf(
                 config
                     .validate()
                     .map_err(|e| format!("invalid oci_streaming config: {e}"))?;
+                let client =
+                    broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                        .map_err(|e| format!("invalid oci_streaming client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::HttpOciStreamingTransport::new(
-                        &config,
-                        reqwest::Client::new(),
-                    )
-                    .map_err(|e| format!("invalid oci_streaming transport: {e}"))?,
+                    broker_connectors_enterprise::HttpOciStreamingTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
+                        .map_err(|e| format!("invalid oci_streaming transport: {e}"))?,
                 );
                 let sink = broker_connectors_enterprise::OciStreamingSink::new(config, transport)
                     .map_err(|e| format!("invalid oci_streaming sink: {e}"))?;
@@ -2303,8 +2308,12 @@ pub async fn build_connector_with_ssrf(
                 config
                     .validate()
                     .map_err(|e| format!("invalid azure_blob config: {e}"))?;
+                let client =
+                    broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                        .map_err(|e| format!("invalid azure_blob client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::HttpAzureBlobTransport::new(&config, reqwest::Client::new())
+                    broker_connectors_enterprise::HttpAzureBlobTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
                         .map_err(|e| format!("invalid azure_blob transport: {e}"))?,
                 );
                 let sink = broker_connectors_enterprise::AzureBlobSink::new(config, transport)
@@ -2446,20 +2455,25 @@ pub async fn build_connector_with_ssrf(
                 // stays `tdengine`.
                 if config.use_driver() {
                     let transport = std::sync::Arc::new(
-                        broker_connectors_enterprise::DriverTdengineTransport::new(&config)
-                            .map_err(|e| format!("invalid tdengine transport: {e}"))?,
+                        broker_connectors_enterprise::DriverTdengineTransport::new_with_ssrf(
+                            &config, ssrf,
+                        )
+                        .map_err(|e| format!("invalid tdengine transport: {e}"))?,
                     );
                     let sink = broker_connectors_enterprise::TdengineSink::new(config, transport)
                         .map_err(|e| format!("invalid tdengine sink: {e}"))?;
                     Ok(("tdengine".to_string(), std::sync::Arc::new(sink)
                         as std::sync::Arc<dyn broker_connectors::Sink>))
                 } else {
+                    let client = broker_connectors::http_ssrf::build_http_client(
+                        ssrf,
+                        Some(config.timeout()),
+                    )
+                    .map_err(|e| format!("invalid tdengine client: {e}"))?;
                     let transport = std::sync::Arc::new(
-                        broker_connectors_enterprise::HttpTdengineTransport::new(
-                            &config,
-                            reqwest::Client::new(),
-                        )
-                        .map_err(|e| format!("invalid tdengine transport: {e}"))?,
+                        broker_connectors_enterprise::HttpTdengineTransport::new(&config, client)
+                            .map(|t| t.with_ssrf(ssrf.clone()))
+                            .map_err(|e| format!("invalid tdengine transport: {e}"))?,
                     );
                     let sink = broker_connectors_enterprise::TdengineSink::new(config, transport)
                         .map_err(|e| format!("invalid tdengine sink: {e}"))?;
@@ -2474,8 +2488,12 @@ pub async fn build_connector_with_ssrf(
                 config
                     .validate()
                     .map_err(|e| format!("invalid iotdb config: {e}"))?;
+                let client =
+                    broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                        .map_err(|e| format!("invalid iotdb client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::HttpIotDbTransport::new(&config, reqwest::Client::new())
+                    broker_connectors_enterprise::HttpIotDbTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
                         .map_err(|e| format!("invalid iotdb transport: {e}"))?,
                 );
                 let sink = broker_connectors_enterprise::IotDbSink::new(config, transport)
@@ -2490,8 +2508,12 @@ pub async fn build_connector_with_ssrf(
                 config
                     .validate()
                     .map_err(|e| format!("invalid timestream config: {e}"))?;
+                let client =
+                    broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                        .map_err(|e| format!("invalid timestream client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::HttpTimestreamTransport::new(&config, reqwest::Client::new())
+                    broker_connectors_enterprise::HttpTimestreamTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
                         .map_err(|e| format!("invalid timestream transport: {e}"))?,
                 );
                 let sink = broker_connectors_enterprise::TimestreamSink::new(config, transport)
@@ -2563,12 +2585,15 @@ pub async fn build_connector_with_ssrf(
                 // No-redirect client: the transport replays auth + label
                 // itself on the FE 307 -> BE hop (a stock client strips
                 // Authorization when the BE is a different origin).
+                let client =
+                    broker_connectors::http_ssrf::client_builder(ssrf, Some(config.timeout()), 0)
+                        .connect_timeout(config.timeout().min(std::time::Duration::from_secs(3)))
+                        .build()
+                        .map_err(|e| format!("invalid doris client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::HttpDorisTransport::new(
-                        &config,
-                        broker_connectors_enterprise::doris_http_client(config.timeout()),
-                    )
-                    .map_err(|e| format!("invalid doris transport: {e}"))?,
+                    broker_connectors_enterprise::HttpDorisTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
+                        .map_err(|e| format!("invalid doris transport: {e}"))?,
                 );
                 let sink = broker_connectors_enterprise::DorisSink::new(config, transport)
                     .map_err(|e| format!("invalid doris sink: {e}"))?;
@@ -2583,8 +2608,12 @@ pub async fn build_connector_with_ssrf(
                 config
                     .validate()
                     .map_err(|e| format!("invalid bigquery config: {e}"))?;
+                let client =
+                    broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                        .map_err(|e| format!("invalid bigquery client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::SdkBigQueryTransport::new(&config, reqwest::Client::new())
+                    broker_connectors_enterprise::SdkBigQueryTransport::new(&config, client)
+                        .map(|t| t.with_ssrf(ssrf.clone()))
                         .map_err(|e| format!("invalid bigquery transport: {e}"))?,
                 );
                 let sink = broker_connectors_enterprise::BigQuerySink::new(config, transport)
@@ -2649,7 +2678,8 @@ pub async fn build_connector_with_ssrf(
                     .validate()
                     .map_err(|e| format!("invalid alloydb config: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::PgDriverAlloydbTransport::new(&config),
+                    broker_connectors_enterprise::PgDriverAlloydbTransport::new(&config)
+                        .with_ssrf(ssrf.clone()),
                 );
                 let sink = broker_connectors_enterprise::AlloydbSink::new(config, transport)
                     .map_err(|e| format!("invalid alloydb sink: {e}"))?;
@@ -2664,7 +2694,8 @@ pub async fn build_connector_with_ssrf(
                     .validate()
                     .map_err(|e| format!("invalid opentsdb config: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors::NetworkOpenTsdbTransport::new(&config),
+                    broker_connectors::NetworkOpenTsdbTransport::new_with_ssrf(&config, ssrf)
+                        .map_err(|e| format!("invalid opentsdb transport: {e}"))?,
                 );
                 let sink = broker_connectors::OpenTsdbSink::new(config, transport)
                     .map_err(|e| format!("invalid opentsdb sink: {e}"))?;
@@ -2697,8 +2728,14 @@ pub async fn build_connector_with_ssrf(
                 config
                     .validate()
                     .map_err(|e| format!("invalid datalayers config: {e}"))?;
+                let client =
+                    broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                        .map_err(|e| format!("invalid datalayers client: {e}"))?;
                 let transport = std::sync::Arc::new(
-                    broker_connectors_enterprise::HttpDatalayersTransport::new(&config),
+                    broker_connectors_enterprise::HttpDatalayersTransport::with_client(
+                        &config, client,
+                    )
+                    .with_ssrf(ssrf.clone()),
                 );
                 let sink = broker_connectors_enterprise::DatalayersSink::new(config, transport)
                     .map_err(|e| format!("invalid datalayers sink: {e}"))?;

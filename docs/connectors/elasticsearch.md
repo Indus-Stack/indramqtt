@@ -147,6 +147,7 @@ PY
 ```output
 ok
 ```
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 
