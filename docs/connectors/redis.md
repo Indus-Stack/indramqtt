@@ -256,6 +256,7 @@ redis
 - A wrong password fails closed as a connection error. No row leaves the broker on a failed handshake.
 - The connector holds one shared multiplexed connection and no background queue. It runs behind the rule engine bounded queue. A slow server sheds load; it never stalls publishers.
 - The tier is community. The kind ships in the default build.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ### Next steps
 

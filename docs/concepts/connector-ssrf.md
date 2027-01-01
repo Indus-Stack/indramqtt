@@ -1,27 +1,33 @@
 ---
 title: "Connector SSRF request-filter policy"
-description: "SSRF guard for HTTP and MQTT connector targets: deny_hosts, allow_cidrs, deny_cidrs, fail-closed name resolution, and target-change-guarded updates."
+description: "SSRF guard for connector targets: deny_hosts, allow_cidrs, deny_cidrs, fail-closed name resolution, and connect-time IP pinning."
 ---
 
 # Connector SSRF request-filter policy
 
-The SSRF request-filter guard runs on the management plane before an HTTP or
-MQTT connector target is stored or activated. It is consulted by connector
-`POST /api/v1/connectors` (create) and `PUT /api/v1/connectors/{id}` (update).
-Publish and deliver never touch this module.
+The SSRF request-filter guard runs in two places:
+
+- On the management plane during `POST /api/v1/connectors` (create) and
+  `PUT /api/v1/connectors/{id}` (update) for HTTP (`webhook`) and MQTT
+  connectors.
+- At connect time for HTTP, MQTT, the PostgreSQL family (`pgsql`, `postgres`,
+  `alloydb`, `cockroachdb`, `redshift`, `timescaledb`), MySQL (`mysql`), Redis
+  (`redis`), and RabbitMQ (`rabbitmq`) sinks. Those sinks resolve hostnames,
+  validate every address against the policy, and pin the validated IP on
+  connect while keeping the original hostname for TLS verification.
 
 ## Decision flowchart
 
 ```mermaid
 flowchart TD
-    Start["Connector create/update"] --> Kind{"HTTP (webhook) or MQTT?"}
-    Kind -->|No| Allow["Allowed: SSRF not applied to this kind"]
+    Start["Connector create/update or sink connect"] --> Kind{"HTTP, MQTT, PG family, MySQL, Redis, or RabbitMQ?"}
+    Kind -->|No| Allow["Allowed"]
     Kind -->|Yes| Enable{"ssrf.enable?"}
     Enable -->|false| Allow
     Enable -->|true| DenyHost{"host in deny_hosts?"}
-    DenyHost -->|yes| Block["Refused 400 BAD_REQUEST"]
+    DenyHost -->|yes| Block["Refused"]
     DenyHost -->|no| IPKind{"target is IP literal?"}
-    IPKind -->|yes| IPCheck["ip_allowed: allow_cidrs before deny_cidrs"]
+    IPKind -->|yes| IPCheck["ip_allowed"]
     IPKind -->|no| Resolve["Resolve name via lookup_host"]
     Resolve -->|fails / empty| Block
     Resolve -->|addresses| IPCheck
@@ -29,37 +35,48 @@ flowchart TD
     IPCheck -->|denied| Block
 ```
 
-Policy rules when `ssrf.enable` is true:
+Policy rules when `ssrf.enable` is `true`:
 
 - `deny_hosts` is checked first, case-insensitively, ignoring one trailing dot.
   `*.name` matches subdomains of `name` but not `name` itself.
-- An IP-literal target is allowed only when it falls inside `allow_cidrs` (if
-  non-empty) and not inside `deny_cidrs`; `allow_cidrs` is evaluated before
-  `deny_cidrs`, so an allow entry overrides a deny entry.
-- A non-IP name is resolved before the CIDR check; the target is denied when
-  any resolved address is denied, and denied fail-closed when the name does
-  not resolve or the lookup fails.
-- When `ssrf.enable` is false, every target is allowed.
+- If `allow_cidrs` is non-empty, only addresses inside `allow_cidrs` are
+  permitted. `deny_cidrs` is not consulted when `allow_cidrs` is non-empty.
+- If `allow_cidrs` is empty, all addresses except those inside `deny_cidrs` are
+  permitted.
+- A non-IP name is resolved before the CIDR check. The target is denied if any
+  resolved address is denied, or if resolution fails or returns no addresses.
+- When `ssrf.enable` is `false`, every target is allowed.
 
 ## Update guard (`target_changed`)
 
-`PUT /api/v1/connectors/{id}` re-runs the SSRF check only when the target
-host changed (`target_changed` compares the extracted host of the new body
-against the stored document). An update that only toggles `enable` or changes
-other fields on the same target answers as before, even when the stored
+`PUT /api/v1/connectors/{id}` re-runs the management-plane SSRF check only when
+the target host changed (`target_changed` compares the extracted host of the new
+body against the stored document). An update that only toggles `enable` or
+changes other fields on the same target answers as before, even when the stored
 target is now denied. A changed target to a denied host is refused.
 
 ## `SsrfConf` fields
 
 | Field | Meaning |
 |---|---|
-| `enable` | Switch the SSRF filter on or off (default `false`). |
+| `enable` | Switch the SSRF filter on or off (default `true`). |
 | `deny_hosts` | Named hosts to refuse (case-insensitive, `*.name` subdomains). |
-| `allow_cidrs` | When non-empty, only addresses in these CIDRs are allowed. |
-| `deny_cidrs` | Addresses in these CIDRs are refused unless also in `allow_cidrs`. |
+| `allow_cidrs` | When non-empty, only addresses in these CIDRs are allowed and `deny_cidrs` is ignored. |
+| `deny_cidrs` | Used when `allow_cidrs` is empty. Defaults include loopback (`127.0.0.0/8`, `::1/128`), private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), and link-local ranges. |
 
 Lists are bounded (`MAX_SSRF_LIST_ENTRIES` entries of at most
 `MAX_SSRF_ENTRY_LEN` bytes); oversized writes are rejected.
+
+## Upgrading deployments with local-network databases
+
+Self-hosted brokers that write to PostgreSQL-family, MySQL, Redis, or RabbitMQ
+on a private or loopback network will have delivery refused after upgrade under
+the default `deny_cidrs`. Choose one option:
+
+- Remove the needed network from `deny_cidrs` (leaving `allow_cidrs` empty) to
+  keep public targets such as webhooks allowed.
+- Put every permitted target range (both local and public) into `allow_cidrs`.
+  Putting only a local network into `allow_cidrs` refuses all public targets.
 
 ## HTTP API examples
 
@@ -115,8 +132,8 @@ Authorization: Bearer <api_key>
 }
 ```
 
-`allow_cidrs` overrides `deny_cidrs` (`127.0.0.2` allowed even though in
-the deny range):
+Restrict outbound targets strictly to `127.0.0.2/32` (all other addresses,
+including public hosts, are refused because `allow_cidrs` is non-empty):
 
 ```http
 PUT /api/v1/rule_engine
@@ -126,8 +143,7 @@ Authorization: Bearer <api_key>
 {
   "ssrf": {
     "enable": true,
-    "allow_cidrs": ["127.0.0.2/32"],
-    "deny_cidrs": ["127.0.0.0/8"]
+    "allow_cidrs": ["127.0.0.2/32"]
   }
 }
 ```

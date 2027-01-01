@@ -117,6 +117,7 @@ mysql
 - The connect deadline is 5 seconds. The statement deadline is 10 seconds. A packet above 16 MB is refused.
 - The tier is community. The kind ships in the default build.
 - An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ## Next steps
 

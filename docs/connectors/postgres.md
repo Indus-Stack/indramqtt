@@ -118,6 +118,7 @@ postgres
 - A failed flush restores rows in order and backs off. Backoff waits 2s, then doubles to 30s. Flushes fail fast during backoff.
 - The connect deadline is 5 seconds. The statement deadline is 10 seconds.
 - The tier is community. The kind ships in the default build.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 - An orderly stop sends the waiting rows once and logs the count of rows that it could not send.
 
 ## Next steps

@@ -181,6 +181,8 @@ This connector is also known as `timescale`. Requests to `/connectors/timescale/
 
 Both the v1 and v5 routes accept `timescaledb` and `timescale` and store the validated connector.
 
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
+
 ## Next steps
 
 - Feed the connector from a rule in [Actions](../rules/actions.md).
