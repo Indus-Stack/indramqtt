@@ -8,6 +8,7 @@ async fn pgsql_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
         &loud,
         &serde_json::json!({"username": "u"}),
         &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a missing server refuses");
@@ -19,6 +20,7 @@ async fn pgsql_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
             "server": "127.0.0.1:9", "database": "db", "username": "u",
         }),
         &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a missing sql refuses");
@@ -30,6 +32,7 @@ async fn pgsql_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
         &legacy,
         &serde_json::json!({"server": "127.0.0.1:9", "database": "db", "username": "u"}),
         &ActionResourceOpts::default(),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a valid connector plus legacy sql builds");
     assert_eq!(sink.kind(), "postgres");
@@ -56,6 +59,7 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
             "INSERT INTO t(topic, qos, payload) VALUES (?, ?, ?)",
         ),
         &mysql_doc("127.0.0.1:3306"),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a complete mysql action builds");
     assert_eq!(sink.kind(), "mysql");
@@ -63,6 +67,7 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
     let error = build_mysql_sink(
         &mysql_record("act", "mysql:up", "INSERT INTO t VALUES (?, ?, ?)"),
         &serde_json::json!({"database": "db", "username": "u"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a missing server refuses");
@@ -71,6 +76,7 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
     let error = build_mysql_sink(
         &mysql_record("act", "mysql:up", "INSERT INTO t VALUES (?, ?, ?)"),
         &serde_json::json!({"server": "127.0.0.1:3306", "username": "u"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a missing database refuses");
@@ -79,6 +85,7 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
     let error = build_mysql_sink(
         &record("act", "mysql", "mysql:up"),
         &mysql_doc("127.0.0.1:3306"),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a missing sql refuses");
@@ -87,6 +94,7 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
     let error = build_mysql_sink(
         &mysql_record("act", "mysql:up", "INSERT INTO t VALUES (?, ?)"),
         &mysql_doc("127.0.0.1:3306"),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a two-marker statement refuses");
@@ -96,6 +104,7 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
     let tls_sink = build_mysql_sink(
         &mysql_record("act", "mysql:up", "INSERT INTO t VALUES (?, ?, ?)"),
         &serde_json::json!({"server": "127.0.0.1:3306", "database": "db", "ssl": {"enable": true}}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("an enabled ssl accepts");
     assert_eq!(tls_sink.kind(), "mysql");
@@ -103,6 +112,7 @@ async fn mysql_sink_builds_from_reference_fields_and_refuses_gaps() {
     let error = build_mysql_sink(
         &mysql_record("act", "mysql:up", "INSERT INTO t VALUES (?, ?, ?)"),
         &serde_json::json!({"server": "127.0.0.1:3306", "database": "db", "pool_size": 0}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a zero pool refuses");
@@ -212,6 +222,7 @@ async fn pg_family_sink_builds_per_kind_and_refuses_gaps() {
                 "INSERT INTO t(topic, qos, payload) VALUES ($1, $2, $3)",
             ),
             &pg_doc("127.0.0.1"),
+            &broker_config::SsrfConf::default(),
         )
         .expect("a complete pg-family action builds");
         assert_eq!(sink.kind(), kind);
@@ -220,6 +231,7 @@ async fn pg_family_sink_builds_per_kind_and_refuses_gaps() {
             kind,
             &pg_record(kind, "act", "conn:up", "INSERT INTO t VALUES ($1, $2, $3)"),
             &serde_json::json!({"server": "127.0.0.1", "database": "db"}),
+            &broker_config::SsrfConf::default(),
         )
         .err()
         .expect("a missing username refuses");
@@ -229,25 +241,28 @@ async fn pg_family_sink_builds_per_kind_and_refuses_gaps() {
             kind,
             &pg_record(kind, "act", "conn:up", "INSERT INTO t VALUES ($1, $2, $4)"),
             &pg_doc("127.0.0.1"),
+            &broker_config::SsrfConf::default(),
         )
         .err()
         .expect("a $4 marker refuses");
         assert!(error.contains("$4"), "{error}");
         // A prepared-statement opt-out refuses: every send prepares.
         let error = build_pg_family_sink(
-        kind,
-        &pg_record(kind, "act", "conn:up", "INSERT INTO t VALUES ($1, $2, $3)"),
-        &serde_json::json!({"server": "127.0.0.1", "database": "db", "username": "u", "disable_prepared_statements": true}),
-    )
-    .err()
-    .expect("disabling prepared statements refuses");
+            kind,
+            &pg_record(kind, "act", "conn:up", "INSERT INTO t VALUES ($1, $2, $3)"),
+            &serde_json::json!({"server": "127.0.0.1", "database": "db", "username": "u", "disable_prepared_statements": true}),
+            &broker_config::SsrfConf::default(),
+        )
+        .err()
+        .expect("disabling prepared statements refuses");
         assert!(error.contains("disable_prepared_statements"), "{error}");
         // An explicit application name refuses: never stamped.
         let error = build_pg_family_sink(
-        kind,
-        &pg_record(kind, "act", "conn:up", "INSERT INTO t VALUES ($1, $2, $3)"),
-        &serde_json::json!({"server": "127.0.0.1", "database": "db", "username": "u", "application_name": "app"}),
-    )
+            kind,
+            &pg_record(kind, "act", "conn:up", "INSERT INTO t VALUES ($1, $2, $3)"),
+            &serde_json::json!({"server": "127.0.0.1", "database": "db", "username": "u", "application_name": "app"}),
+            &broker_config::SsrfConf::default(),
+        )
     .err()
     .expect("an application name refuses");
         assert!(error.contains("application_name"), "{error}");

@@ -105,6 +105,7 @@ pub fn lapin_properties(publish: &AmqpPublish) -> lapin::BasicProperties {
 pub struct LapinChannelPool {
     amqp_url: String,
     pool_size: usize,
+    ssrf: Option<broker_config::SsrfConf>,
     semaphore: Arc<Semaphore>,
     connection: AsyncMutex<Option<Arc<lapin::Connection>>>,
     idle_channels: parking_lot::Mutex<Vec<lapin::Channel>>,
@@ -118,10 +119,18 @@ impl LapinChannelPool {
         Ok(Self {
             amqp_url: endpoint.to_string(),
             pool_size,
+            ssrf: None,
             semaphore: Arc::new(Semaphore::new(pool_size)),
             connection: AsyncMutex::new(None),
             idle_channels: parking_lot::Mutex::new(Vec::with_capacity(pool_size)),
         })
+    }
+
+    /// Enforce connect-time address policy and pin the resolved IP on connect.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     /// Configured maximum pooled channel count.
@@ -137,9 +146,18 @@ impl LapinChannelPool {
             }
         }
         self.idle_channels.lock().clear();
+        let connect_url = if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let (host, port) = super::rabbitmq::parse_endpoint_host_port(&self.amqp_url)?;
+            let pinned = crate::http_ssrf::resolve_and_validate_ssrf(&host, port, ssrf)
+                .await
+                .map_err(ConnectorError::Connection)?;
+            super::rabbitmq::rewrite_endpoint_ip(&self.amqp_url, pinned.ip())?
+        } else {
+            self.amqp_url.clone()
+        };
         let conn = tokio::time::timeout(
             LAPIN_CONNECT_TIMEOUT,
-            lapin::Connection::connect(&self.amqp_url, lapin::ConnectionProperties::default()),
+            lapin::Connection::connect(&connect_url, lapin::ConnectionProperties::default()),
         )
         .await
         .map_err(|_| {

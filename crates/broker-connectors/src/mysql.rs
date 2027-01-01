@@ -268,6 +268,9 @@ const DRIVER_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// multi-GB RSS collapse the v4 benchmark measured on this path.
 pub struct DriverMySqlTransport {
     opts: mysql_async::Opts,
+    host: String,
+    port: u16,
+    ssrf: Option<broker_config::SsrfConf>,
     pool: parking_lot::RwLock<mysql_async::Pool>,
 }
 
@@ -286,9 +289,14 @@ impl DriverMySqlTransport {
         let pool_opts = mysql_async::PoolOpts::default().with_constraints(constraints);
         let builder = mysql_async::OptsBuilder::from_opts(opts).pool_opts(pool_opts);
         let resolved_opts = mysql_async::Opts::from(builder);
+        let host = resolved_opts.ip_or_hostname().to_string();
+        let port = resolved_opts.tcp_port();
         Ok(Self {
             pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
             opts: resolved_opts,
+            host,
+            port,
+            ssrf: None,
         })
     }
 
@@ -343,7 +351,17 @@ impl DriverMySqlTransport {
         Ok(Self {
             pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
             opts: resolved_opts,
+            host: host.to_string(),
+            port,
+            ssrf: None,
         })
+    }
+
+    /// Enforce connect-time address policy and pin the resolved IP before opening connections.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     /// Evict the cached MySQL pool on transport/connection error and replace it
@@ -368,7 +386,31 @@ impl MySqlTransport for DriverMySqlTransport {
         if batch.rows.is_empty() {
             return outcome;
         }
-        let pool = self.pool.read().clone();
+        let pool = if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let pinned = match crate::http_ssrf::resolve_and_validate_ssrf(
+                &self.host, self.port, ssrf,
+            )
+            .await
+            {
+                Ok(addr) => addr,
+                Err(msg) => {
+                    self.evict_mysql_pool();
+                    outcome.error = Some(ConnectorError::Connection(msg));
+                    return outcome;
+                }
+            };
+            if self.host.parse::<std::net::IpAddr>().ok() != Some(pinned.ip()) {
+                let pinned_opts = mysql_async::Opts::from(
+                    mysql_async::OptsBuilder::from_opts(self.opts.clone())
+                        .ip_or_hostname(pinned.ip().to_string()),
+                );
+                mysql_async::Pool::new(pinned_opts)
+            } else {
+                self.pool.read().clone()
+            }
+        } else {
+            self.pool.read().clone()
+        };
         // Wait for a free pooled connection using the statement timeout budget
         // rather than the 3 s connect timeout so slow-but-healthy DBs don't trip
         // outage buffering under burst load.

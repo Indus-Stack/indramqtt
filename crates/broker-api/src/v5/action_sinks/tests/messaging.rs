@@ -182,10 +182,11 @@ async fn rabbitmq_sink_builds_with_empty_exchange_for_default_exchange() {
     let config = rabbitmq_sink_config(&rec, &doc).expect("empty exchange builds a config");
     assert_eq!(config.exchange, "");
     assert_eq!(config.routing_key_template, "queue.${topic}");
-    let sink = build_rabbitmq_sink(&rec, &doc).expect("empty exchange builds a sink");
+    let sink = build_rabbitmq_sink(&rec, &doc, &broker_config::SsrfConf::default())
+        .expect("empty exchange builds a sink");
     assert_eq!(sink.kind(), "rabbitmq");
     let bare = mv02b_record("act", "rabbitmq", "rabbitmq:up", serde_json::json!({}));
-    let error = build_rabbitmq_sink(&bare, &doc)
+    let error = build_rabbitmq_sink(&bare, &doc, &broker_config::SsrfConf::default())
         .err()
         .expect("a missing routing key refuses");
     assert!(error.contains("routing_key"), "{error}");
@@ -398,13 +399,21 @@ fn rabbitmq_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
         "rabbitmq:up",
         serde_json::json!({"routing_key": "sensor.${topic}"}),
     );
-    let error = build_rabbitmq_sink(&rec, &serde_json::json!({"servers": "h:5672"}))
-        .err()
-        .expect("a missing username refuses");
+    let error = build_rabbitmq_sink(
+        &rec,
+        &serde_json::json!({"servers": "h:5672"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing username refuses");
     assert!(error.contains("username"), "{error}");
-    let error = build_rabbitmq_sink(&rec, &serde_json::json!({"username": "u", "password": "p"}))
-        .err()
-        .expect("a missing target refuses");
+    let error = build_rabbitmq_sink(
+        &rec,
+        &serde_json::json!({"username": "u", "password": "p"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing target refuses");
     assert!(error.contains("servers"), "{error}");
     let cfg = rabbitmq_sink_config(
         &rec,
@@ -423,6 +432,7 @@ fn rabbitmq_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
             serde_json::json!({"routing_key": "k", "exchange": "e", "delivery_mode": "persistent"}),
         ),
         &serde_json::json!({"servers": "h:5672", "username": "u", "password": "p"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a full rabbitmq pair builds");
     assert_eq!(sink.kind(), "rabbitmq");
@@ -436,9 +446,13 @@ fn redis_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
         "redis:up",
         serde_json::json!({"command_template": ["HSET", "s:${topic}", "f", "${payload}"]}),
     );
-    let error = build_redis_sink(&rec, &serde_json::json!({}))
-        .err()
-        .expect("a missing server refuses");
+    let error = build_redis_sink(
+        &rec,
+        &serde_json::json!({}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing server refuses");
     assert!(error.contains("servers"), "{error}");
     let cfg = redis_sink_config(
         &rec,
@@ -453,8 +467,12 @@ fn redis_sink_uses_the_connector_settings_and_refuses_the_missing_fields() {
         }
         other => panic!("the action builds a raw command, got {other:?}"),
     }
-    let sink = build_redis_sink(&rec, &serde_json::json!({"servers": "h:6379"}))
-        .expect("a full redis pair builds");
+    let sink = build_redis_sink(
+        &rec,
+        &serde_json::json!({"servers": "h:6379"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .expect("a full redis pair builds");
     assert_eq!(sink.kind(), "redis");
 }
 
@@ -1074,7 +1092,8 @@ fn cx05_redis_tls_and_password_escaping() {
     assert_eq!(parsed.scheme(), "rediss");
     assert_eq!(parsed.username(), "u%40%3A%2F%23%3F%25n");
     assert_eq!(parsed.password(), Some("p%40%3A%2F%23%3F%25w"));
-    let sink = build_redis_sink(&rec, &doc).expect("build_redis_sink with encoded creds succeeds");
+    let sink = build_redis_sink(&rec, &doc, &broker_config::SsrfConf::default())
+        .expect("build_redis_sink with encoded creds succeeds");
     assert_eq!(sink.kind(), "redis");
 }
 

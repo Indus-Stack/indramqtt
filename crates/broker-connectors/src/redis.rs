@@ -647,7 +647,53 @@ fn parse_endpoint(endpoint: &str) -> Result<(String, u16, Option<String>, u8)> {
 /// bounded queue, so no benchmark numbers are needed.
 pub struct DriverRedisTransport {
     client: redis::Client,
+    endpoint: String,
+    ssrf: Option<broker_config::SsrfConf>,
     conn: Arc<AsyncMutex<Option<redis::aio::MultiplexedConnection>>>,
+}
+
+fn rewrite_redis_endpoint_ip(endpoint: &str, ip: std::net::IpAddr) -> Result<String> {
+    let (scheme, rest) = match endpoint.split_once("://") {
+        Some((s, r)) => (Some(s), r),
+        None => (None, endpoint),
+    };
+    let (authority, tail) = match rest.find(['/', '?']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let (userinfo, hostport) = match authority.rfind('@') {
+        Some(idx) => (Some(&authority[..idx]), &authority[idx + 1..]),
+        None => (None, authority),
+    };
+    let port_suffix: String = if let Some(after_bracket) = hostport.strip_prefix('[') {
+        after_bracket
+            .split_once(']')
+            .map(|(_, after)| after.to_string())
+            .unwrap_or_default()
+    } else {
+        hostport
+            .rsplit_once(':')
+            .filter(|(_, p)| p.parse::<u16>().is_ok())
+            .map(|(_, p)| format!(":{p}"))
+            .unwrap_or_default()
+    };
+    let ip_literal = match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    let mut out = String::new();
+    if let Some(s) = scheme {
+        out.push_str(s);
+        out.push_str("://");
+    }
+    if let Some(u) = userinfo {
+        out.push_str(u);
+        out.push('@');
+    }
+    out.push_str(&ip_literal);
+    out.push_str(&port_suffix);
+    out.push_str(tail);
+    Ok(out)
 }
 
 impl DriverRedisTransport {
@@ -659,8 +705,20 @@ impl DriverRedisTransport {
             .map_err(|e| ConnectorError::Dispatch(format!("redis invalid endpoint: {e}")))?;
         Ok(Self {
             client,
+            endpoint: endpoint.to_string(),
+            ssrf: None,
             conn: shared_redis_conn(endpoint),
         })
+    }
+
+    /// Enforce connect-time address policy and pin the resolved IP on connect.
+    /// Uses a dedicated connection slot so guarded transports never share a
+    /// global pooled connection with unguarded callers.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self.conn = Arc::new(AsyncMutex::new(None));
+        self
     }
 
     async fn connection(&self) -> Result<redis::aio::MultiplexedConnection> {
@@ -668,9 +726,20 @@ impl DriverRedisTransport {
         if let Some(conn) = guard.clone() {
             return Ok(conn);
         }
+        let client = if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let (host, port, _, _) = parse_endpoint(&self.endpoint)?;
+            let pinned = crate::http_ssrf::resolve_and_validate_ssrf(&host, port, ssrf)
+                .await
+                .map_err(ConnectorError::Connection)?;
+            let pinned_endpoint = rewrite_redis_endpoint_ip(&self.endpoint, pinned.ip())?;
+            redis::Client::open(pinned_endpoint)
+                .map_err(|e| ConnectorError::Dispatch(format!("redis invalid endpoint: {e}")))?
+        } else {
+            self.client.clone()
+        };
         let conn = tokio::time::timeout(
             DRIVER_CONNECT_TIMEOUT,
-            self.client.get_multiplexed_async_connection(),
+            client.get_multiplexed_async_connection(),
         )
         .await
         .map_err(|_| ConnectorError::Connection("redis driver connect timeout".to_string()))?
