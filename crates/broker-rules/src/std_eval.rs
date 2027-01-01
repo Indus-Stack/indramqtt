@@ -198,23 +198,88 @@ fn expr_has_changed_cols(expr: &Expr) -> bool {
     }
 }
 
-/// Enforce the per-rule state key ceiling for analytic functions that insert
-/// directly into the state map (for example `changed_cols`).
-pub(crate) fn enforce_state_bound(state: &rekuiper_sql::RuleState) {
-    let len = state.state.read().len();
-    if len <= rekuiper_sql::RuleState::MAX_STATE_KEYS {
-        return;
+/// Maximum number of distinct state keys retained per stateful rule.
+pub const MAX_STATE_KEYS: usize = rekuiper_sql::RuleState::MAX_STATE_KEYS;
+
+/// Maximum estimated state size in bytes retained per stateful rule (4 MiB).
+/// Guards against single-key growth in `acc_collect`, `acc_distinct_collect`,
+/// `distinct_acc`, `acc_map_agg`, and `lag`.
+pub const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Per-rule bounded analytic state with a fail-loud cap latch.
+///
+/// Once either [`MAX_STATE_KEYS`] or [`MAX_STATE_BYTES`] is exceeded, the
+/// state map is cleared immediately to reclaim memory and `cap_error` is
+/// latched so every subsequent evaluation fails loudly (incrementing
+/// `failed` / `exception`) instead of returning silently truncated numbers.
+/// Replacing the rule SQL, deleting the rule, deleting the tenant, or
+/// restarting the broker discards this entry.
+pub(crate) struct BoundedAnalyticState {
+    pub(crate) inner: rekuiper_sql::RuleState,
+    pub(crate) cap_error: Option<String>,
+}
+
+impl BoundedAnalyticState {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: rekuiper_sql::RuleState::new(),
+            cap_error: None,
+        }
     }
-    let mut guard = state.state.write();
-    while guard.len() > rekuiper_sql::RuleState::MAX_STATE_KEYS {
-        let Some(evict_key) = guard
-            .keys()
-            .find(|k| !k.starts_with("__") && !k.starts_with("$$"))
-            .cloned()
-        else {
-            break;
+
+    pub(crate) fn check_and_latch(&mut self) -> Result<(), String> {
+        if let Some(err) = self.cap_error.as_ref() {
+            return Err(err.clone());
+        }
+        let (keys, bytes) = {
+            let guard = self.inner.state.read();
+            let keys = guard.len();
+            let bytes: usize = guard
+                .iter()
+                .map(|(k, v)| k.len().saturating_add(estimate_value_bytes(v)))
+                .fold(0usize, usize::saturating_add);
+            (keys, bytes)
         };
-        guard.remove(&evict_key);
+        let err = if keys > MAX_STATE_KEYS {
+            Some(format!(
+                "stateful rule exceeded state key cap ({keys} > {MAX_STATE_KEYS})"
+            ))
+        } else if bytes > MAX_STATE_BYTES {
+            Some(format!(
+                "stateful rule exceeded state memory cap ({bytes} > {MAX_STATE_BYTES} bytes)"
+            ))
+        } else {
+            None
+        };
+        if let Some(msg) = err {
+            self.inner.state.write().clear();
+            self.cap_error = Some(msg.clone());
+            tracing::warn!(error = %msg, "stateful rule hit state limit; cleared state and latched error");
+            return Err(msg);
+        }
+        Ok(())
+    }
+}
+
+/// Fast, allocation-free estimate of a JSON value's memory footprint in bytes.
+pub(crate) fn estimate_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 8,
+        Value::Bool(_) => 8,
+        Value::Number(_) => 16,
+        Value::String(s) => s.len().saturating_add(24),
+        Value::Array(items) => items
+            .iter()
+            .map(estimate_value_bytes)
+            .fold(24usize, usize::saturating_add),
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| {
+                k.len()
+                    .saturating_add(24)
+                    .saturating_add(estimate_value_bytes(v))
+            })
+            .fold(24usize, usize::saturating_add),
     }
 }
 
@@ -222,7 +287,7 @@ pub(crate) fn enforce_state_bound(state: &rekuiper_sql::RuleState) {
 ///
 /// Returns `Ok(None)` when `WHERE` filters the row out or division by zero
 /// drops the row, `Ok(Some(row))` on match, or `Err(msg)` when a function
-/// raises a runtime evaluation error.
+/// raises a runtime evaluation error or hits the per-rule state cap.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_std_select(
     stmt: &SelectStmt,
@@ -232,7 +297,7 @@ pub(crate) fn eval_std_select(
     has_wildcard: bool,
     explicit_keys: &[String],
     payload_is_object: bool,
-    analytic_state: Option<&rekuiper_sql::RuleState>,
+    analytic_state: Option<&mut BoundedAnalyticState>,
 ) -> Result<Option<Value>, String> {
     if crate::std_eval_sql::can_eval(stmt) {
         return crate::std_eval_sql::eval_std_select(
@@ -246,11 +311,15 @@ pub(crate) fn eval_std_select(
         );
     }
     if let Some(state) = analytic_state {
-        let projected = Evaluator::eval_select_filtered_stateful_fallible(stmt, record, state)?;
+        if let Some(err) = state.cap_error.as_ref() {
+            return Err(err.clone());
+        }
+        let projected =
+            Evaluator::eval_select_filtered_stateful_fallible(stmt, record, &state.inner)?;
         if stdlib::current_eval_failed() {
             return Err(eval_error_message());
         }
-        enforce_state_bound(state);
+        state.check_and_latch()?;
         let _ = payload_is_object;
         return Ok(projected.map(|row| {
             let mut map: Map<String, Value> = row.into_iter().collect();

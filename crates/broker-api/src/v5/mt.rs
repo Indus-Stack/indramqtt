@@ -885,6 +885,7 @@ pub fn apply_stored_retained_caps(
 /// delete call.
 async fn purge_tenant(state: &ApiState, tenant: &str) -> Result<(), String> {
     let sink_guard = state.action_sink_locks.lock_tenant(tenant).await;
+    state.engine.clear_tenant_analytic_states(tenant);
     for rule in state.engine.list_rules() {
         if rule.tenant == tenant {
             state.engine.remove_rule(&rule.id).map_err(|error| {

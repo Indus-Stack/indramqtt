@@ -1105,6 +1105,11 @@ pub struct Rule {
     /// survive the wildcard strip.
     #[serde(skip_serializing)]
     pub std_explicit_keys: Vec<String>,
+    /// Cached at compile time: true when the rule SQL uses any stateful
+    /// analytic function (`acc_*`, `lag`, `had_changed`, `changed_col`,
+    /// `changed_cols`). Lets stateless rules skip the state map completely.
+    #[serde(skip_serializing)]
+    pub has_stateful_fn: bool,
     pub tier: RuleTier,
     pub enabled: bool,
     pub actions: Vec<RuleAction>,
@@ -1525,9 +1530,10 @@ pub struct RuleEngine {
     rule_tasks: RwLock<HashMap<String, RuleTask>>,
     /// Bounded per-rule state for stateful analytic functions (`acc_*`, `lag`,
     /// `had_changed`, `changed_col`, `changed_cols`). Only populated for rules
-    /// whose parsed SQL contains an analytic call; stateless rules never touch
-    /// this map. Each entry is bounded to [`rekuiper_sql::RuleState::MAX_STATE_KEYS`].
-    analytic_states: RwLock<HashMap<String, Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>>>,
+    /// with `has_stateful_fn == true`; stateless rules never touch this map.
+    /// Bounded to [`std_eval::MAX_STATE_KEYS`] keys and [`std_eval::MAX_STATE_BYTES`] bytes.
+    analytic_states:
+        RwLock<HashMap<String, Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>>,
     /// Bounded, round-robin fair queue for `$events/*` records isolated per tenant.
     event_queue: parking_lot::Mutex<PerTenantEventQueue>,
     /// Total `$events/*` records dropped because the tenant or global cap was reached.
@@ -2546,6 +2552,9 @@ impl RuleEngine {
             _ => RuleTier::Community,
         };
         let std_topic_filters = compile_std_topic_filters(&std_sources);
+        let has_stateful_fn = parsed_query
+            .as_ref()
+            .is_some_and(std_eval::stmt_has_stateful_fn);
         let rule = Rule {
             id: id.clone(),
             name,
@@ -2560,6 +2569,7 @@ impl RuleEngine {
             std_topic_filters,
             std_has_wildcard,
             std_explicit_keys,
+            has_stateful_fn,
             tier,
             enabled,
             actions,
@@ -2909,6 +2919,25 @@ impl RuleEngine {
         Ok(removed)
     }
 
+    /// Clear cached stateful analytic state for every rule owned by `tenant`.
+    /// Called during tenant deletion as defense-in-depth alongside rule removal.
+    pub fn clear_tenant_analytic_states(&self, tenant: &str) {
+        let rule_ids: Vec<String> = self
+            .rules
+            .read()
+            .values()
+            .filter(|r| r.tenant == tenant)
+            .map(|r| r.id.clone())
+            .collect();
+        if rule_ids.is_empty() {
+            return;
+        }
+        let mut states = self.analytic_states.write();
+        for id in rule_ids {
+            states.remove(&id);
+        }
+    }
+
     /// Replace a stored rule in full (W3-14, C06-22): recompile the new
     /// SQL before touching the map (malformed bodies are rejected and the
     /// old rule is kept), then swap one compiled snapshot in place and
@@ -3025,6 +3054,9 @@ impl RuleEngine {
             )));
         }
         let std_topic_filters = compile_std_topic_filters(&std_sources);
+        let has_stateful_fn = parsed_query
+            .as_ref()
+            .is_some_and(std_eval::stmt_has_stateful_fn);
         let rule = Rule {
             id: id.to_string(),
             name,
@@ -3039,6 +3071,7 @@ impl RuleEngine {
             std_topic_filters,
             std_has_wildcard,
             std_explicit_keys,
+            has_stateful_fn,
             tier,
             enabled,
             actions,
@@ -4264,9 +4297,8 @@ impl RuleEngine {
     fn rule_analytic_state(
         &self,
         rule: &Rule,
-    ) -> Option<Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>> {
-        let stmt = rule.parsed_query.as_ref()?;
-        if !std_eval::stmt_has_stateful_fn(stmt) {
+    ) -> Option<Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>> {
+        if !rule.has_stateful_fn {
             return None;
         }
         if let Some(existing) = self.analytic_states.read().get(&rule.id).cloned() {
@@ -4277,7 +4309,9 @@ impl RuleEngine {
             states
                 .entry(rule.id.clone())
                 .or_insert_with(|| {
-                    Arc::new(parking_lot::Mutex::new(rekuiper_sql::RuleState::new()))
+                    Arc::new(parking_lot::Mutex::new(
+                        std_eval::BoundedAnalyticState::new(),
+                    ))
                 })
                 .clone(),
         )
@@ -6338,8 +6372,8 @@ pub fn try_evaluate_in_tenant(
                     };
                     let _guard = stdlib::RuleContextGuard::enter(ctx);
                     if is_std {
-                        let ephemeral_state = std_eval::stmt_has_stateful_fn(&stmt)
-                            .then(rekuiper_sql::RuleState::new);
+                        let mut ephemeral_state = std_eval::stmt_has_stateful_fn(&stmt)
+                            .then(std_eval::BoundedAnalyticState::new);
                         match std_eval::eval_std_select(
                             &stmt,
                             &record,
@@ -6348,7 +6382,7 @@ pub fn try_evaluate_in_tenant(
                             has_wildcard,
                             &explicit_keys,
                             payload_is_object,
-                            ephemeral_state.as_ref(),
+                            ephemeral_state.as_mut(),
                         )? {
                             Some(value) => Ok((true, Some(value))),
                             None => Ok((false, None)),
@@ -6536,7 +6570,7 @@ fn apply_rule(
     payload: &Bytes,
     qos: QoS,
     sender: &IngressSenderMeta,
-    analytic_state: Option<&Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>>,
+    analytic_state: Option<&Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>,
 ) -> std_eval::RuleEvalOutcome {
     let stmt = match rule.parsed_query.as_ref() {
         Some(stmt) => stmt,
@@ -6629,7 +6663,7 @@ fn apply_rule(
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
-    let state_guard = analytic_state.map(|s| s.lock());
+    let mut state_guard = analytic_state.map(|s| s.lock());
     let value = match std_eval::eval_std_select(
         stmt,
         &record,
@@ -6638,7 +6672,7 @@ fn apply_rule(
         rule.std_has_wildcard,
         &rule.std_explicit_keys,
         payload_is_object,
-        state_guard.as_deref(),
+        state_guard.as_deref_mut(),
     ) {
         Ok(Some(val)) => val,
         Ok(None) => return std_eval::RuleEvalOutcome::NoResult,
@@ -6691,7 +6725,7 @@ fn apply_sql(
     tenant: &str,
     topic: Option<&Topic>,
     qos: Option<QoS>,
-    analytic_state: Option<&Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>>,
+    analytic_state: Option<&Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>,
 ) -> std_eval::RuleEvalOutcome {
     let stmt = match parsed {
         None => return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]),
@@ -6714,11 +6748,18 @@ fn apply_sql(
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
     let projected = if let Some(state_lock) = analytic_state {
-        let state = state_lock.lock();
-        let row = Evaluator::eval_select_filtered_stateful_fallible(stmt, &record, &state)
-            .ok()
-            .flatten();
-        std_eval::enforce_state_bound(&state);
+        let mut state = state_lock.lock();
+        if state.cap_error.is_some() {
+            return std_eval::RuleEvalOutcome::Exception;
+        }
+        let row =
+            match Evaluator::eval_select_filtered_stateful_fallible(stmt, &record, &state.inner) {
+                Ok(row) => row,
+                Err(_) => return std_eval::RuleEvalOutcome::Exception,
+            };
+        if state.check_and_latch().is_err() {
+            return std_eval::RuleEvalOutcome::Exception;
+        }
         row
     } else {
         Evaluator::eval_select(stmt, &record)

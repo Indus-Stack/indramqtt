@@ -701,16 +701,372 @@ async fn test_stateful_state_isolated_per_rule_and_cleared_on_remove() {
 }
 
 #[test]
-fn test_enforce_state_bound_caps_keys() {
-    let state = rekuiper_sql::RuleState::new();
+fn test_enforce_state_bound_caps_keys_fails_loudly() {
+    let mut state = std_eval::BoundedAnalyticState::new();
     {
-        let mut guard = state.state.write();
-        for i in 0..(rekuiper_sql::RuleState::MAX_STATE_KEYS + 250) {
+        let mut guard = state.inner.state.write();
+        for i in 0..=std_eval::MAX_STATE_KEYS {
             guard.insert(format!("changed_cols:0:k{i}:"), serde_json::json!(i));
         }
     }
-    std_eval::enforce_state_bound(&state);
-    assert!(state.state.read().len() <= rekuiper_sql::RuleState::MAX_STATE_KEYS);
+    let err = state
+        .check_and_latch()
+        .expect_err("key cap must fail loudly");
+    assert!(err.contains("key cap"), "unexpected err: {err}");
+    assert!(state.inner.state.read().is_empty(), "state cleared on cap");
+    assert!(state.check_and_latch().is_err(), "error stays latched");
+}
+
+#[tokio::test]
+async fn test_stateful_memory_cap_fails_loudly_for_collect_distinct_and_map_agg() {
+    let big = "x".repeat(128 * 1024); // 128 KiB per message -> hits 4 MiB in ~33 msgs
+    for (name, sql, mk_payload) in [
+        (
+            "acc_collect",
+            r#"SELECT acc_collect(v) AS r FROM "sensors/+""#,
+            Box::new(|i: usize, b: &str| serde_json::json!({"v": format!("{i}:{b}")}))
+                as Box<dyn Fn(usize, &str) -> serde_json::Value>,
+        ),
+        (
+            "acc_distinct_collect",
+            r#"SELECT acc_distinct_collect(v) AS r FROM "sensors/+""#,
+            Box::new(|i: usize, b: &str| serde_json::json!({"v": format!("{i}:{b}")})),
+        ),
+        (
+            "acc_map_agg",
+            r#"SELECT acc_map_agg(k, v) AS r FROM "sensors/+""#,
+            Box::new(|i: usize, b: &str| serde_json::json!({"k": format!("k{i}"), "v": b})),
+        ),
+    ] {
+        let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+        let rule = engine
+            .create_rule(
+                format!("cap-{name}"),
+                TopicFilter::new("sensors/+").unwrap(),
+                Some(sql.to_string()),
+                true,
+                vec![RuleAction::Republish {
+                    topic: Topic::new("out/cap").unwrap(),
+                    qos: QoS::AtMostOnce,
+                }],
+            )
+            .unwrap();
+        let sink = Arc::new(RecordingSink::default());
+        let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+        let topic = Topic::new("sensors/s1").unwrap();
+        for i in 0..40 {
+            let p = serde_json::to_vec(&mk_payload(i, &big)).unwrap();
+            engine
+                .dispatch_ingress(&topic, &Bytes::from(p), QoS::AtMostOnce, &sink_obj)
+                .await;
+        }
+        let stored = engine.get_rule(&rule.id).unwrap();
+        assert!(
+            stored.exception_cnt.load(Ordering::Relaxed) >= 1,
+            "{name} must record exception when hitting memory cap"
+        );
+        assert!(
+            stored.failed_cnt.load(Ordering::Relaxed) >= 1,
+            "{name} must record failure when hitting memory cap"
+        );
+        let state = engine.analytic_states.read().get(&rule.id).unwrap().clone();
+        let guard = state.lock();
+        assert!(
+            guard
+                .cap_error
+                .as_deref()
+                .is_some_and(|e| e.contains("memory cap")),
+            "{name} must latch memory cap error"
+        );
+        assert!(
+            guard.inner.state.read().is_empty(),
+            "{name} must clear state on cap"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_stateful_state_cleared_on_sql_change_delete_and_tenant_delete() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let rule = engine
+        .create_rule_in_tenant(
+            "tenant-life".to_string(),
+            "life-rule".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) AS r FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/life").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let topic = Topic::new("sensors/s1").unwrap();
+
+    engine
+        .dispatch_ingress_in_tenant(
+            "tenant-life",
+            &topic,
+            &Bytes::from_static(br#"{"v":10}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(engine.analytic_states.read().contains_key(&rule.id));
+
+    // (a) SQL change clears state
+    engine
+        .replace_rule(
+            &rule.id,
+            "life-rule".to_string(),
+            String::new(),
+            serde_json::json!({}),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) AS total FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/life").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap()
+        .expect("replace succeeds");
+    assert!(
+        !engine.analytic_states.read().contains_key(&rule.id),
+        "SQL change must clear analytic state"
+    );
+
+    // Re-populate state, then (c) tenant delete clears state
+    engine
+        .dispatch_ingress_in_tenant(
+            "tenant-life",
+            &topic,
+            &Bytes::from_static(br#"{"v":7}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(engine.analytic_states.read().contains_key(&rule.id));
+    engine.clear_tenant_analytic_states("tenant-life");
+    assert!(
+        !engine.analytic_states.read().contains_key(&rule.id),
+        "tenant delete must clear analytic state"
+    );
+
+    // Re-populate state, then (b) rule delete clears state
+    engine
+        .dispatch_ingress_in_tenant(
+            "tenant-life",
+            &topic,
+            &Bytes::from_static(br#"{"v":3}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(engine.analytic_states.read().contains_key(&rule.id));
+    assert!(engine.remove_rule(&rule.id).unwrap());
+    assert!(
+        !engine.analytic_states.read().contains_key(&rule.id),
+        "rule delete must clear analytic state"
+    );
+}
+
+#[tokio::test]
+async fn test_rule_test_try_evaluate_does_not_read_or_mutate_live_state() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sql = r#"SELECT acc_sum(v) AS r FROM "sensors/+""#;
+    let (sink, sink_obj) = sql_rule(&engine, sql, "out/dry");
+    let topic = Topic::new("sensors/s1").unwrap();
+
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"v":10}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    let (matched, row) = try_evaluate(
+        Some(sql),
+        Some("sensors/+"),
+        "sensors/s1",
+        &serde_json::json!({"v": 5}),
+    )
+    .expect("try_evaluate succeeds");
+    assert!(matched);
+    assert_eq!(
+        row.unwrap()["r"],
+        serde_json::json!(5),
+        "dry-run must not read live state"
+    );
+
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"v":20}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    let vals: Vec<i64> = published_json(&sink)
+        .iter()
+        .map(|r| r["r"].as_i64().unwrap())
+        .collect();
+    assert_eq!(vals, vec![10, 30], "dry-run must not mutate live state");
+}
+
+#[tokio::test]
+async fn test_stateful_concurrent_senders_exact_count_and_sum() {
+    let engine = Arc::new(RuleEngine::new(64, BackpressurePolicy::DropOldest));
+    let (sink, sink_obj) = sql_rule(
+        &engine,
+        r#"SELECT acc_count(v) AS c, acc_sum(v) AS s FROM "sensors/+""#,
+        "out/conc",
+    );
+    let topic = Topic::new("sensors/s1").unwrap();
+
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let eng = engine.clone();
+        let t = topic.clone();
+        let s = sink_obj.clone();
+        handles.push(tokio::spawn(async move {
+            for _ in 0..20 {
+                eng.dispatch_ingress(&t, &Bytes::from_static(br#"{"v":1}"#), QoS::AtMostOnce, &s)
+                    .await;
+            }
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+
+    let rows = published_json(&sink);
+    assert_eq!(rows.len(), 320);
+    let max_c = rows.iter().map(|r| r["c"].as_i64().unwrap()).max().unwrap();
+    let max_s = rows.iter().map(|r| r["s"].as_i64().unwrap()).max().unwrap();
+    assert_eq!(max_c, 320);
+    assert_eq!(max_s, 320);
+}
+
+#[tokio::test]
+async fn test_stateless_rule_leaves_analytic_states_empty() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let rule = engine
+        .create_rule(
+            "stateless-rule".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT v FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/stateless").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(!rule.has_stateful_fn);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    engine
+        .dispatch_ingress(
+            &Topic::new("sensors/s1").unwrap(),
+            &Bytes::from_static(br#"{"v":42}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(
+        engine.analytic_states.read().is_empty(),
+        "stateless rules must never populate analytic_states"
+    );
+}
+
+#[tokio::test]
+async fn test_event_rules_reconnect_storm_in_tenant_a_does_not_drop_tenant_b() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let evt_filter = TopicFilter::new("$events/client_disconnected").unwrap();
+    let sql = Some(r#"SELECT clientid FROM "$events/client_disconnected""#.to_string());
+    engine
+        .create_rule_in_tenant(
+            "tenant-a".to_string(),
+            "storm-a".to_string(),
+            evt_filter.clone(),
+            sql.clone(),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/a").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    engine
+        .create_rule_in_tenant(
+            "tenant-b".to_string(),
+            "storm-b".to_string(),
+            evt_filter,
+            sql,
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/b").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    for i in 0..200 {
+        engine.fire_client_disconnected_in_tenant(
+            "tenant-a",
+            ClientDisconnectedEvent {
+                client_id: format!("a-{i}"),
+                username: None,
+                peerhost: None,
+                reason: "tcp_close".to_string(),
+                disconnect_code: None,
+            },
+        );
+    }
+    assert!(engine.event_queue_dropped() >= 72);
+
+    engine.fire_client_disconnected_in_tenant(
+        "tenant-b",
+        ClientDisconnectedEvent {
+            client_id: "b-1".to_string(),
+            username: None,
+            peerhost: None,
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    engine
+        .dispatch_ingress(
+            &Topic::new("trigger/drain").unwrap(),
+            &Bytes::from_static(br#"{}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    let b_seen: Vec<String> = sink
+        .published
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _, _, _)| t.as_str() == "evt/b")
+        .map(|(_, p, _, _)| {
+            serde_json::from_slice::<serde_json::Value>(p).unwrap()["clientid"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        b_seen,
+        vec!["b-1"],
+        "tenant-b event must survive tenant-a storm"
+    );
 }
 
 #[tokio::test]
