@@ -1410,9 +1410,13 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             let settled = matched >= 1
                 && queuing >= 1
                 && m["inflight"].as_u64().unwrap_or(0) == 0
-                && m["retried"].as_u64().unwrap_or(0) >= 1
-                && success + failed + dropped + queuing == matched;
+                && m["retried"].as_u64().unwrap_or(0) >= 1;
             if settled {
+                assert_eq!(matched, 1, "{kind} {body}");
+                assert_eq!(queuing, 1, "{kind} {body}");
+                assert_eq!(success, 0, "{kind} {body}");
+                assert_eq!(failed, 0, "{kind} {body}");
+                assert_eq!(dropped, 0, "{kind} {body}");
                 assert!(
                     m.get("retried").and_then(|v| v.as_u64()).is_some(),
                     "{kind} {body}"
@@ -1479,9 +1483,13 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             let settled = matched >= 2
                 && queuing >= 2
                 && m["inflight"].as_u64().unwrap_or(0) == 0
-                && m["retried"].as_u64().unwrap_or(0) >= 1
-                && success + failed + dropped + queuing == matched;
+                && m["retried"].as_u64().unwrap_or(0) >= 1;
             if settled {
+                assert_eq!(matched, 2, "{kind} {body}");
+                assert_eq!(queuing, 2, "{kind} {body}");
+                assert_eq!(success, 0, "{kind} {body}");
+                assert_eq!(failed, 0, "{kind} {body}");
+                assert_eq!(dropped, 0, "{kind} {body}");
                 assert!(
                     m.get("retried").and_then(|v| v.as_u64()).is_some(),
                     "{kind} {body}"
@@ -1543,9 +1551,13 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             let settled = matched >= 3
                 && queuing >= 3
                 && m["inflight"].as_u64().unwrap_or(0) == 0
-                && m["retried"].as_u64().unwrap_or(0) >= 1
-                && success + failed + dropped + queuing == matched;
+                && m["retried"].as_u64().unwrap_or(0) >= 1;
             if settled {
+                assert_eq!(matched, 3, "{kind} {body}");
+                assert_eq!(queuing, 3, "{kind} {body}");
+                assert_eq!(success, 0, "{kind} {body}");
+                assert_eq!(failed, 0, "{kind} {body}");
+                assert_eq!(dropped, 0, "{kind} {body}");
                 assert!(
                     m.get("retried").and_then(|v| v.as_u64()).is_some(),
                     "{kind} {body}"

@@ -914,6 +914,7 @@ impl ActionRuntimeSink {
         Self::with_outage_context(inner, opts, metrics, health_target, ssrf_reader, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_outage_context(
         inner: Arc<dyn Sink>,
         opts: ActionResourceOpts,
@@ -921,6 +922,26 @@ impl ActionRuntimeSink {
         health_target: Option<String>,
         ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
         outage_ctx: Option<(&std::path::Path, &str, &str)>,
+    ) -> Self {
+        Self::with_outage_context_with_recovery(
+            inner,
+            opts,
+            metrics,
+            health_target,
+            ssrf_reader,
+            outage_ctx,
+            true,
+        )
+    }
+
+    pub(crate) fn with_outage_context_with_recovery(
+        inner: Arc<dyn Sink>,
+        opts: ActionResourceOpts,
+        metrics: Arc<ActionMetrics>,
+        health_target: Option<String>,
+        ssrf_reader: Arc<dyn Fn() -> broker_config::SsrfConf + Send + Sync>,
+        outage_ctx: Option<(&std::path::Path, &str, &str)>,
+        count_recovered_in_metrics: bool,
     ) -> Self {
         let batch_time = opts.batch_time;
         let health_interval = opts.health_check_interval;
@@ -943,6 +964,7 @@ impl ActionRuntimeSink {
                 Arc::clone(&inner),
                 Arc::clone(&metrics),
                 quota,
+                count_recovered_in_metrics,
             )
         });
         let state = Arc::new(ActionRuntimeState {
@@ -1256,8 +1278,7 @@ impl ActionRuntimeState {
                         state.outage.is_some(),
                     )
                     .await;
-                sub_saturating(&state.metrics.inflight, rows);
-                match outcome {
+                let result = match outcome {
                     Ok(()) => None,
                     Err((err, Some(retry_items))) => {
                         if let Some(outage) = &state.outage {
@@ -1276,7 +1297,11 @@ impl ActionRuntimeState {
                         Some(err)
                     }
                     Err((err, None)) => Some(err),
-                }
+                };
+                // Lower inflight only after retryable items are queued in the outage buffer
+                // so a message is never absent from both counters.
+                sub_saturating(&state.metrics.inflight, rows);
+                result
             });
         }
         let mut first_error = None;
@@ -1499,17 +1524,23 @@ pub(crate) fn wrap_action_runtime(
     health_target: Option<String>,
     outage_ctx: Option<(&std::path::Path, &str, &str)>,
 ) -> Arc<dyn Sink> {
+    // Only add recovered outage-buffer records to metrics when no live runtime is
+    // already registered for `key` (cold start / fresh create). Replacing an active
+    // action or connector keeps its existing metric record, so re-adding recovered
+    // entries would double-count them.
+    let count_recovered = engine.connectors().get(key).is_none();
     engine.ensure_action_metrics(key);
     let metrics = engine
         .action_metrics_record(key)
         .unwrap_or_else(|| Arc::new(ActionMetrics::new()));
-    Arc::new(ActionRuntimeSink::with_outage_context(
+    Arc::new(ActionRuntimeSink::with_outage_context_with_recovery(
         sink,
         opts,
         metrics,
         health_target,
         engine.ssrf_reader(),
         outage_ctx,
+        count_recovered,
     ))
 }
 

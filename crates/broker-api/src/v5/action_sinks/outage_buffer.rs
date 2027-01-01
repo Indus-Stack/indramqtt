@@ -1283,6 +1283,11 @@ pub(crate) struct OutageBufferHandle {
 
 impl OutageBufferHandle {
     /// Open (or recover) the outage buffer and spawn its background timer resend worker.
+    ///
+    /// Pass `count_recovered_in_metrics = true` when initializing a fresh metric record
+    /// (such as cold broker restart); pass `false` when replacing a live action runtime
+    /// whose metric record is preserved across updates.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn(
         cfg: OutageBufferConfig,
         tenant: String,
@@ -1291,13 +1296,14 @@ impl OutageBufferHandle {
         inner: Arc<dyn Sink>,
         metrics: Arc<ActionMetrics>,
         tenant_disk_used: Arc<AtomicU64>,
+        count_recovered_in_metrics: bool,
     ) -> Arc<Self> {
         let resend_interval = cfg.resend_interval;
         let max_backoff = cfg.max_resend_backoff;
         let request_ttl = cfg.request_ttl;
         let buf = OutageBuffer::open(cfg, tenant, action_id, dir, tenant_disk_used);
         let recovered = buf.len() as u64;
-        if recovered > 0 {
+        if count_recovered_in_metrics && recovered > 0 {
             metrics.matched.fetch_add(recovered, Ordering::Relaxed);
             metrics.total.fetch_add(recovered, Ordering::Relaxed);
             metrics.queuing.fetch_add(recovered, Ordering::Relaxed);
@@ -2048,6 +2054,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_worker"),
+            true,
         );
 
         for i in 0..10 {
@@ -2599,6 +2606,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_eid"),
+            true,
         );
 
         let topic = Topic::new("t/eid").unwrap();
@@ -2772,6 +2780,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_hang"),
+            true,
         );
 
         let topic = Topic::new("t/hang").unwrap();
@@ -2827,6 +2836,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_ttl"),
+            true,
         );
 
         let topic = Topic::new("t/ttl").unwrap();
@@ -4163,5 +4173,140 @@ mod tests {
         assert_eq!(snap.success, 1, "expected good row delivered: {snap:?}");
         assert_eq!(snap.queuing, 0, "queue must not stay blocked: {snap:?}");
         runtime.shutdown_outage_buffer(true).await;
+    }
+
+    #[tokio::test]
+    async fn action_update_preserves_outage_metrics_without_double_counting() {
+        let dir = temp_dir("update_no_double_count");
+        let engine = broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        let key = broker_config::v5_action_sink_key("act_upd_cnt");
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::from_millis(10),
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 100,
+            request_ttl: Some(Duration::from_secs(30)),
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+
+        // Initial generation with target down.
+        let tx1 = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner1 = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&tx1) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("pg sink 1")
+            .with_kind("pgsql"),
+        );
+        let rt1 = crate::v5::action_sinks::wrap_action_runtime(
+            &engine,
+            &key,
+            Arc::clone(&inner1) as Arc<dyn Sink>,
+            opts.clone(),
+            None,
+            Some((&dir, "t_upd_cnt", "act_upd_cnt")),
+        );
+        engine.connectors().register(key.clone(), Arc::clone(&rt1));
+
+        let metrics = engine
+            .action_metrics_record(&key)
+            .expect("action metrics record");
+        let topic = Topic::new("t/upd").unwrap();
+        let _ = rt1
+            .send(&topic, &Bytes::from_static(br#"{"seq":1}"#), QoS::AtLeastOnce)
+            .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let snap = metrics.snapshot();
+            if snap.queuing == 1 && snap.inflight == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.total, 1, "initial total: {snap:?}");
+        assert_eq!(snap.matched, 1, "initial matched: {snap:?}");
+        assert_eq!(snap.queuing, 1, "initial queuing: {snap:?}");
+
+        // Two live updates while target remains down: counters must stay 1.
+        for gen in 2..=3 {
+            let old = engine.connectors().get(&key).expect("prior sink");
+            old.shutdown_outage_buffer(false).await;
+            let tx = Arc::new(TogglePgTransport {
+                down: AtomicBool::new(true),
+                rows: Mutex::new(Vec::new()),
+            });
+            let inner = Arc::new(
+                broker_connectors::postgres::PostgreSqlSink::new(
+                    pg_test_config(),
+                    Arc::clone(&tx) as Arc<dyn broker_connectors::postgres::PgTransport>,
+                )
+                .expect("pg sink update")
+                .with_kind("pgsql"),
+            );
+            let rt = crate::v5::action_sinks::wrap_action_runtime(
+                &engine,
+                &key,
+                Arc::clone(&inner) as Arc<dyn Sink>,
+                opts.clone(),
+                None,
+                Some((&dir, "t_upd_cnt", "act_upd_cnt")),
+            );
+            engine.connectors().register(key.clone(), rt);
+            let snap = metrics.snapshot();
+            assert_eq!(snap.total, 1, "after update {gen} total: {snap:?}");
+            assert_eq!(snap.matched, 1, "after update {gen} matched: {snap:?}");
+            assert_eq!(snap.queuing, 1, "after update {gen} queuing: {snap:?}");
+        }
+
+        // Third replacement brings the target back up: message delivers once, queuing drops to 0.
+        let old = engine.connectors().get(&key).expect("prior sink");
+        old.shutdown_outage_buffer(false).await;
+        let tx_up = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(false),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner_up = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&tx_up) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("pg sink up")
+            .with_kind("pgsql"),
+        );
+        let rt_up = crate::v5::action_sinks::wrap_action_runtime(
+            &engine,
+            &key,
+            Arc::clone(&inner_up) as Arc<dyn Sink>,
+            opts,
+            None,
+            Some((&dir, "t_upd_cnt", "act_upd_cnt")),
+        );
+        engine
+            .connectors()
+            .register(key.clone(), Arc::clone(&rt_up));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            let snap = metrics.snapshot();
+            if snap.success == 1 && snap.queuing == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.total, 1, "final total: {snap:?}");
+        assert_eq!(snap.matched, 1, "final matched: {snap:?}");
+        assert_eq!(snap.success, 1, "final success: {snap:?}");
+        assert_eq!(snap.queuing, 0, "final queuing: {snap:?}");
+        assert_eq!(tx_up.rows.lock().unwrap().len(), 1);
+        rt_up.shutdown_outage_buffer(true).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
