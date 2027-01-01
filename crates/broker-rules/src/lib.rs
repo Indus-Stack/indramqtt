@@ -6462,12 +6462,13 @@ pub fn try_evaluate_in_tenant(
                     };
                     let _guard = stdlib::RuleContextGuard::enter(ctx);
                     if is_std {
-                        let mut ephemeral_state = std_eval::stmt_has_stateful_fn(&stmt).then(|| {
-                            std_eval::BoundedAnalyticState::new(
-                                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-                            )
-                        });
+                        let mut ephemeral_state =
+                            std_eval::stmt_has_stateful_fn(&stmt).then(|| {
+                                std_eval::BoundedAnalyticState::new(
+                                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                                )
+                            });
                         let msg_bytes = raw_payload.as_deref().map_or(0, str::len);
                         match std_eval::eval_std_select(
                             &stmt,
@@ -6849,12 +6850,17 @@ fn apply_sql(
         if state.cap_error.is_some() {
             return std_eval::RuleEvalOutcome::Exception;
         }
-        let row =
-            match Evaluator::eval_select_filtered_stateful_fallible(stmt, &record, &state.inner) {
-                Ok(row) => row,
-                Err(_) => return std_eval::RuleEvalOutcome::Exception,
-            };
+        let eval_res =
+            Evaluator::eval_select_filtered_stateful_fallible(stmt, &record, &state.inner);
+        let stdlib_failed = stdlib::current_eval_failed();
         if state.check_and_latch(payload.len()).is_err() {
+            return std_eval::RuleEvalOutcome::Exception;
+        }
+        let row = match eval_res {
+            Ok(row) => row,
+            Err(_) => return std_eval::RuleEvalOutcome::Exception,
+        };
+        if stdlib_failed {
             return std_eval::RuleEvalOutcome::Exception;
         }
         row

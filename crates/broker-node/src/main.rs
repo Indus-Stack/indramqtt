@@ -7097,13 +7097,10 @@ async fn apply_subscribe(
             // Rules belong to the default tenant, so another tenant fires
             // nothing. Subscribe carries no retain flag, so retain stays
             // absent. Check the flag before any lock.
-            if shared
-                .engine
-                .is_event_source_selected_for_tenant(
-                    &tenant,
-                    broker_rules::EventSource::ClientCheckAuthzComplete,
-                )
-            {
+            if shared.engine.is_event_source_selected_for_tenant(
+                &tenant,
+                broker_rules::EventSource::ClientCheckAuthzComplete,
+            ) {
                 if let Some(session) = owner.as_ref() {
                     let username = session.username.read().clone();
                     let peerhost = session.peerhost.read().clone();
@@ -7567,13 +7564,10 @@ async fn apply_subscribe(
             }
             continue;
         }
-        if shared
-            .engine
-            .is_event_source_selected_for_tenant(
-                &tenant,
-                broker_rules::EventSource::ClientCheckAuthzComplete,
-            )
-        {
+        if shared.engine.is_event_source_selected_for_tenant(
+            &tenant,
+            broker_rules::EventSource::ClientCheckAuthzComplete,
+        ) {
             if let Some(session) = owner.as_ref() {
                 let username = session.username.read().clone();
                 let peerhost = session.peerhost.read().clone();
@@ -7593,13 +7587,10 @@ async fn apply_subscribe(
                 );
             }
         }
-        if shared
-            .engine
-            .is_event_source_selected_for_tenant(
-                &tenant,
-                broker_rules::EventSource::SessionSubscribed,
-            )
-        {
+        if shared.engine.is_event_source_selected_for_tenant(
+            &tenant,
+            broker_rules::EventSource::SessionSubscribed,
+        ) {
             if let Some(session) = owner.as_ref() {
                 let username = session.username.read().clone();
                 let peerhost = session.peerhost.read().clone();
@@ -7725,13 +7716,10 @@ async fn apply_unsubscribe(frame: &BrokerFrame, shared: &Shared) -> Option<Broke
         let existed = session.subscriptions.read().contains_key(&raw_filter);
         // Fire the event before removal. Rules belong to the default
         // tenant, so another tenant fires nothing. Check flag first.
-        if shared
-            .engine
-            .is_event_source_selected_for_tenant(
-                &tenant,
-                broker_rules::EventSource::SessionUnsubscribed,
-            )
-        {
+        if shared.engine.is_event_source_selected_for_tenant(
+            &tenant,
+            broker_rules::EventSource::SessionUnsubscribed,
+        ) {
             {
                 let username = session.username.read().clone();
                 let peerhost = session.peerhost.read().clone();
@@ -8559,13 +8547,10 @@ async fn apply_publish(
         if !allowed {
             // Fire the authz event. Rules belong to the default tenant.
             // Check flag first; publish carries a retain flag.
-            if shared
-                .engine
-                .is_event_source_selected_for_tenant(
-                    tenant,
-                    broker_rules::EventSource::ClientCheckAuthzComplete,
-                )
-            {
+            if shared.engine.is_event_source_selected_for_tenant(
+                tenant,
+                broker_rules::EventSource::ClientCheckAuthzComplete,
+            ) {
                 shared.engine.fire_client_check_authz_complete_in_tenant(
                     tenant,
                     broker_rules::ClientCheckAuthzCompleteEvent {
@@ -8742,13 +8727,10 @@ async fn apply_publish(
         // before any lock. Source names the highest backend that
         // approved: webhook when configured, else database when the
         // publisher has no local record, else local.
-        if shared
-            .engine
-            .is_event_source_selected_for_tenant(
-                tenant,
-                broker_rules::EventSource::ClientCheckAuthzComplete,
-            )
-        {
+        if shared.engine.is_event_source_selected_for_tenant(
+            tenant,
+            broker_rules::EventSource::ClientCheckAuthzComplete,
+        ) {
             let (username, peerhost) = match publisher_session.as_ref() {
                 Some(session) => (
                     session.username.read().clone(),
@@ -8802,10 +8784,7 @@ async fn apply_publish(
         // Check flag before any lock.
         if shared
             .engine
-            .is_event_source_selected_for_tenant(
-                tenant,
-                broker_rules::EventSource::MessageDropped,
-            )
+            .is_event_source_selected_for_tenant(tenant, broker_rules::EventSource::MessageDropped)
         {
             let (client_id, username, peerhost) = match publisher_session.as_ref() {
                 Some(session) => (
@@ -10822,13 +10801,10 @@ fn apply_unbind(frame: &BrokerFrame, shared: &Shared) {
         // Fire the disconnect event. Rules belong to the default tenant.
         // The edge forwards no reason code, so the code stays absent.
         // Disconnect path only, never publish or deliver.
-        if shared
-            .engine
-            .is_event_source_selected_for_tenant(
-                &event_tenant,
-                broker_rules::EventSource::ClientDisconnected,
-            )
-        {
+        if shared.engine.is_event_source_selected_for_tenant(
+            &event_tenant,
+            broker_rules::EventSource::ClientDisconnected,
+        ) {
             shared.engine.fire_client_disconnected_in_tenant(
                 &event_tenant,
                 broker_rules::ClientDisconnectedEvent {
@@ -10954,10 +10930,7 @@ async fn apply_disconnect(frame: &BrokerFrame, shared: &Shared) -> Vec<(u64, Bro
     // Disconnect path only, never publish or deliver.
     if shared
         .engine
-        .is_event_source_selected_for_tenant(
-            &tenant,
-            broker_rules::EventSource::ClientDisconnected,
-        )
+        .is_event_source_selected_for_tenant(&tenant, broker_rules::EventSource::ClientDisconnected)
     {
         shared.engine.fire_client_disconnected_in_tenant(
             &tenant,
@@ -11129,12 +11102,10 @@ fn apply_puback(frame: &BrokerFrame, shared: &Shared) {
     // Fire the ack event (rule-originated messages never emit `message_acked`).
     // Check flag before any lock. Ack path only, never publish.
     if !entry.from_rule
-        && shared
-            .engine
-            .is_event_source_selected_for_tenant(
-                &session.tenant_id.read(),
-                broker_rules::EventSource::MessageAcked,
-            )
+        && shared.engine.is_event_source_selected_for_tenant(
+            &session.tenant_id.read(),
+            broker_rules::EventSource::MessageAcked,
+        )
     {
         let tenant = session.tenant_id.read().clone();
         let username = session.username.read().clone();

@@ -1500,11 +1500,168 @@ fn test_doc_examples_match_broker_behavior() {
         "array_last_position([1, 2, 1], 1)",
         "date_parse('2024-01-02', '%Y-%m-%d')",
         "decompress('eJxLTEoGAAJNASc=', 'zlib')",
-        "1 MiB per rule, 8 MiB per tenant, and 64 MiB for the broker",
+        "9,999 state keys per rule, 1 MiB per rule, 8 MiB per tenant, and 64 MiB for the broker",
     ] {
         assert!(
             cloud_md.contains(expected),
             "cloud SQL docs missing synced entry: {expected}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_stateful_budget_enforced_on_repeated_eval_errors_std_and_raw() {
+    let big = "x".repeat(256 * 1024); // 256 KiB per message -> trips 1 MiB rule cap in ~5 msgs
+
+    // (a) Standard-dialect path (`std_eval::eval_std_select`):
+    // `acc_collect(v)` grows state before `upper(1)` sets `stdlib::current_eval_failed()`.
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let std_rule = engine
+        .create_rule(
+            "err-cap-std".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_collect(v) AS r, upper(1) AS bad FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/err-std").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let topic = Topic::new("sensors/s1").unwrap();
+    for i in 0..8 {
+        let p = serde_json::to_vec(&serde_json::json!({"v": format!("{i}:{big}")})).unwrap();
+        engine
+            .dispatch_ingress(&topic, &Bytes::from(p), QoS::AtMostOnce, &sink_obj)
+            .await;
+    }
+    let std_state = engine
+        .get_rule(&std_rule.id)
+        .unwrap()
+        .analytic_state
+        .unwrap();
+    {
+        let guard = std_state.lock();
+        assert!(
+            guard
+                .cap_error
+                .as_deref()
+                .is_some_and(|e| e.contains("memory cap")),
+            "std_eval must latch memory cap even when eval errors: {:?}",
+            guard.cap_error
+        );
+        assert!(
+            guard.inner.state.read().is_empty(),
+            "std_eval must clear state when cap trips on error path"
+        );
+    }
+    assert!(
+        engine
+            .get_rule(&std_rule.id)
+            .unwrap()
+            .exception_cnt
+            .load(Ordering::Relaxed)
+            >= 8
+    );
+
+    // (b) Raw-record path (`apply_sql`, no FROM clause / empty std_sources):
+    let engine2 = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let raw_rule = engine2
+        .create_rule(
+            "err-cap-raw".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some("SELECT acc_collect(v) AS r, upper(1) AS bad FROM sensors".to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/err-raw").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    for i in 0..8 {
+        let p = serde_json::to_vec(&serde_json::json!({"v": format!("{i}:{big}")})).unwrap();
+        engine2
+            .dispatch_ingress(&topic, &Bytes::from(p), QoS::AtMostOnce, &sink_obj)
+            .await;
+    }
+    let raw_state = engine2
+        .get_rule(&raw_rule.id)
+        .unwrap()
+        .analytic_state
+        .unwrap();
+    {
+        let guard = raw_state.lock();
+        assert!(
+            guard
+                .cap_error
+                .as_deref()
+                .is_some_and(|e| e.contains("memory cap")),
+            "apply_sql must latch memory cap even when eval errors: {:?}",
+            guard.cap_error
+        );
+        assert!(
+            guard.inner.state.read().is_empty(),
+            "apply_sql must clear state when cap trips on error path"
+        );
+    }
+    assert!(
+        engine2
+            .get_rule(&raw_rule.id)
+            .unwrap()
+            .exception_cnt
+            .load(Ordering::Relaxed)
+            >= 8
+    );
+}
+
+#[tokio::test]
+async fn test_stateful_key_cap_catches_overflow_through_real_sql() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let rule = engine
+        .create_rule(
+            "key-cap-sql".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) OVER (PARTITION BY k) AS s FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/kcap").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let topic = Topic::new("sensors/s1").unwrap();
+
+    // Emit 10,000 distinct partition keys through real SQL evaluation.
+    // MAX_STATE_KEYS is 9,999 so the 10,000th key is caught before
+    // rekuiper-sql's insert_bounded(10,000) silently evicts an older key.
+    for i in 0..=std_eval::MAX_STATE_KEYS {
+        let p = format!(r#"{{"k":"p{i}","v":1}}"#);
+        engine
+            .dispatch_ingress(&topic, &Bytes::from(p), QoS::AtMostOnce, &sink_obj)
+            .await;
+    }
+
+    let state = engine.get_rule(&rule.id).unwrap().analytic_state.unwrap();
+    let guard = state.lock();
+    assert!(
+        guard
+            .cap_error
+            .as_deref()
+            .is_some_and(|e| e.contains("key cap") || e.contains("memory cap")),
+        "expected cap latch via real SQL, got: {:?}",
+        guard.cap_error
+    );
+    assert!(guard.inner.state.read().is_empty());
+    assert!(
+        engine
+            .get_rule(&rule.id)
+            .unwrap()
+            .exception_cnt
+            .load(Ordering::Relaxed)
+            >= 1
+    );
 }

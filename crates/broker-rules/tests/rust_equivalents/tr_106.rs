@@ -202,16 +202,7 @@ async fn dispatch_connected(
         conn_ack_code: 0,
         connected_at: TEST_CONNECTED_AT_MS,
     });
-    let trigger = Topic::new("drain/trigger").expect("drain trigger topic");
-    let matched = engine
-        .dispatch_ingress(
-            &trigger,
-            &Bytes::from_static(b"{}"),
-            QoS::AtMostOnce,
-            &sink_obj,
-        )
-        .await;
-    assert_eq!(matched, 0, "drain trigger topic never matches test rules");
+    engine.drain_events_with_sink(&sink_obj).await;
     let rows = sink.drain_json();
     assert_eq!(rows.len(), 1, "event rule {rule_id} emits one row");
     assert_eq!(rows[0].0, "out/ev");

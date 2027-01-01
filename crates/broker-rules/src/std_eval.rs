@@ -203,7 +203,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Maximum number of distinct state keys retained per stateful rule.
-pub const MAX_STATE_KEYS: usize = rekuiper_sql::RuleState::MAX_STATE_KEYS;
+/// Set one below `rekuiper_sql::RuleState::MAX_STATE_KEYS` (10,000) so the
+/// 10,000th distinct key is caught and latched here before `insert_bounded`
+/// can silently evict an existing key.
+pub const MAX_STATE_KEYS: usize = rekuiper_sql::RuleState::MAX_STATE_KEYS - 1;
 
 /// Maximum estimated state size in bytes retained per stateful rule (1 MiB).
 pub const MAX_RULE_STATE_BYTES: usize = 1024 * 1024;
@@ -479,12 +482,14 @@ pub(crate) fn eval_std_select(
         if let Some(err) = state.cap_error.as_ref() {
             return Err(err.clone());
         }
-        let projected =
-            Evaluator::eval_select_filtered_stateful_fallible(stmt, record, &state.inner)?;
-        if stdlib::current_eval_failed() {
+        let eval_res =
+            Evaluator::eval_select_filtered_stateful_fallible(stmt, record, &state.inner);
+        let stdlib_failed = stdlib::current_eval_failed();
+        state.check_and_latch(msg_bytes)?;
+        let projected = eval_res?;
+        if stdlib_failed {
             return Err(eval_error_message());
         }
-        state.check_and_latch(msg_bytes)?;
         let _ = payload_is_object;
         return Ok(projected.map(|row| {
             let mut map: Map<String, Value> = row.into_iter().collect();

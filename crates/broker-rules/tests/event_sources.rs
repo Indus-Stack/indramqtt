@@ -86,10 +86,7 @@ fn add_republish_rule(
 /// produces no inline output — only the queued event is republished.
 async fn drain_through_ingress(engine: &Arc<RuleEngine>, sink: &Arc<CapturingSink>) {
     let broker_sink: Arc<dyn BrokerSink> = sink.clone();
-    let probe = Topic::new("probe/not-an-event").unwrap();
-    let _ = engine
-        .dispatch_ingress(&probe, &Bytes::new(), QoS::AtMostOnce, &broker_sink)
-        .await;
+    engine.drain_events_with_sink(&broker_sink).await;
 }
 
 /// Assert exactly one republish landed, addressed to `republish_to`, and

@@ -97,12 +97,7 @@ fn add_republish_rule(engine: &RuleEngine, id: &str, filter: &str, sql: &str, ou
 }
 
 async fn drain_events(engine: &RuleEngine, sink: &Arc<dyn BrokerSink>) {
-    let trigger = Topic::new("drain/trigger").expect("drain trigger topic");
-    let body = Bytes::from_static(b"{}");
-    let matched = engine
-        .dispatch_ingress(&trigger, &body, QoS::AtMostOnce, sink)
-        .await;
-    assert_eq!(matched, 0, "drain trigger topic must not match test rules");
+    engine.drain_events_with_sink(sink).await;
 }
 
 // Nested dotted placeholder path resolution on republish templates (row 1).
