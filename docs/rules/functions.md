@@ -270,7 +270,7 @@ Aggregates need `GROUP BY` with a window. See [Rule SQL](./sql.md).
 | `acc_distinct_collect` | 1 | Collect unique non-null values in order. | `acc_distinct_collect(val)` |
 | `distinct_acc` | 1 | Alias of `acc_distinct_collect`. | `distinct_acc(val)` |
 
-Stateful functions keep their state in memory for each rule. Each rule has a limit of 10,000 state keys and 4 MiB of state bytes. If a rule exceeds either limit, the broker clears the rule state to reclaim memory, stops returning values for that rule, and increments the rule `failed` and `exception` counters until the rule is updated or deleted. State resets when the rule SQL changes, when the rule or tenant is deleted, or when the broker restarts.
+Stateful functions keep their state in memory for each rule. Limits are 10,000 state keys per rule, 1 MiB per rule, 8 MiB per tenant, and 64 MiB for the broker. When a rule exceeds a limit, the broker clears its state and stops returning values. The broker also increments the `failed` and `exception` counters until you update or delete the rule. State resets when the rule SQL changes, when the rule or tenant is deleted, or when the broker restarts.
 
 ## System
 

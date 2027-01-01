@@ -577,6 +577,9 @@ pub struct InflightMessage {
     pub message_expiry_interval: Option<u32>,
     /// MQTT 5.0 PUBLISH properties preserved across QoS 1 retransmission.
     pub v5_props: StoredV5Props,
+    /// True when this downlink originated from a rule republish action so
+    /// lifecycle events (`message_acked`, `delivery_dropped`) are suppressed.
+    pub from_rule: bool,
 }
 
 impl InflightMessage {
@@ -1019,6 +1022,8 @@ pub struct Qos1DownlinkAlloc {
     pub enqueued_at: Instant,
     pub message_expiry_interval: Option<u32>,
     pub v5_props: StoredV5Props,
+    /// True when this downlink originated from a rule republish action.
+    pub from_rule: bool,
 }
 
 /// All fields of one QoS 2 outbound allocation attempt.
@@ -1678,6 +1683,7 @@ impl Session {
             publish_at_ms: Some(broker_storage::now_ms()),
             message_expiry_interval,
             v5_props,
+            from_rule: false,
         };
         let outcome = self.track_inflight_or_spill(message);
         (pid, outcome)
@@ -2978,6 +2984,7 @@ impl Session {
             enqueued_at,
             message_expiry_interval,
             v5_props: StoredV5Props::default(),
+            from_rule: false,
         })
     }
 
@@ -2998,21 +3005,34 @@ impl Session {
             enqueued_at,
             message_expiry_interval,
             v5_props,
+            from_rule,
         } = alloc;
         let _quota = self.send_quota_lock.lock();
         if expected_conn_id.is_some_and(|cid| *self.conn_id.read() != Some(cid)) {
             return None;
         }
-        if self.protocol_version() != 5 {
-            let result = self.alloc_qos1_downlink_with_props(
-                topic,
+        let alloc_with_origin = || {
+            let pid = self.next_packet_id();
+            if pid == 0 {
+                return (0, InflightTrackOutcome::Dropped);
+            }
+            let message = InflightMessage {
+                packet_id: pid,
+                topic: topic.clone(),
                 qos,
                 retain,
-                payload,
+                payload: payload.clone(),
                 enqueued_at,
+                publish_at_ms: Some(broker_storage::now_ms()),
                 message_expiry_interval,
-                v5_props,
-            );
+                v5_props: v5_props.clone(),
+                from_rule,
+            };
+            let outcome = self.track_inflight_or_spill(message);
+            (pid, outcome)
+        };
+        if self.protocol_version() != 5 {
+            let result = alloc_with_origin();
             if result.0 == 0 {
                 return None;
             }
@@ -3022,15 +3042,7 @@ impl Session {
         if self.unacked_on_conn_len() >= cap {
             return None;
         }
-        let (pid, outcome) = self.alloc_qos1_downlink_with_props(
-            topic,
-            qos,
-            retain,
-            payload,
-            enqueued_at,
-            message_expiry_interval,
-            v5_props,
-        );
+        let (pid, outcome) = alloc_with_origin();
         if pid == 0 || outcome == InflightTrackOutcome::Dropped {
             return None;
         }
@@ -6127,6 +6139,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                from_rule: false,
             }
         }
 
@@ -6197,6 +6210,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                from_rule: false,
             }
         }
 
@@ -6276,6 +6290,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                from_rule: false,
             }
         }
 
@@ -6353,6 +6368,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                from_rule: false,
             });
             let want = match step {
                 0..=2 => InflightTrackOutcome::Tracked,
@@ -6411,6 +6427,7 @@ mod tests {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: StoredV5Props::default(),
+            from_rule: false,
         };
 
         // BEFORE baseline (pre-B4-01 window-only entry point): the legacy
@@ -7664,6 +7681,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                from_rule: false,
             }),
             InflightTrackOutcome::Tracked
         );
@@ -7678,6 +7696,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                from_rule: false,
             }),
             InflightTrackOutcome::Spilled
         );
@@ -7718,6 +7737,7 @@ mod tests {
                 publish_at_ms: None,
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
+                from_rule: false,
             })
             .is_none());
     }
@@ -7969,6 +7989,7 @@ mod tests {
                     publish_at_ms: Some(1_000),
                     message_expiry_interval: if i % 5 == 0 { Some(0) } else { Some(60) },
                     v5_props: StoredV5Props::default(),
+                    from_rule: false,
                 };
                 let _ = s1.track_inflight_or_spill(msg);
                 if i % 3 == 0 {

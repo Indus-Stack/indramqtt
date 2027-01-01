@@ -1567,6 +1567,7 @@ fn build_publish_deliveries_in_tenant(
                                 publish_at_ms: None,
                                 message_expiry_interval: None,
                                 v5_props: broker_session::StoredV5Props::default(),
+                                from_rule: false,
                             }) {
                                 broker_session::InflightTrackOutcome::Tracked => {}
                                 broker_session::InflightTrackOutcome::Spilled => {
@@ -1857,6 +1858,7 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                                         publish_at_ms: None,
                                         message_expiry_interval: None,
                                         v5_props: broker_session::StoredV5Props::default(),
+                                        from_rule: false,
                                     },
                                 ) {
                                     broker_session::InflightTrackOutcome::Tracked => {}

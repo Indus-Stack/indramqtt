@@ -55,7 +55,11 @@ pub fn record_expired_drop(
     let Some(engine) = rules else {
         return;
     };
-    if !engine.is_event_source_selected(EventSource::DeliveryDropped) {
+    let tenant_for_check = session
+        .map(|s| s.tenant_id.read().clone())
+        .unwrap_or_else(|| "default".to_string());
+    if !engine.is_event_source_selected_for_tenant(&tenant_for_check, EventSource::DeliveryDropped)
+    {
         return;
     }
     let (tenant, client_id, username, peerhost) = match session {
@@ -92,11 +96,12 @@ pub fn check_and_drop_expired_inflight(
 ) -> bool {
     let now = broker_storage::now_ms();
     let check_entry = |entry: &broker_session::InflightMessage| {
-        is_expired(entry.publish_at_ms, entry.message_expiry_interval, now)
+        let exp = is_expired(entry.publish_at_ms, entry.message_expiry_interval, now)
             || (entry.message_expiry_interval.is_some()
-                && entry.remaining_expiry_secs().is_none_or(|s| s == 0))
+                && entry.remaining_expiry_secs().is_none_or(|s| s == 0));
+        (exp, entry.from_rule)
     };
-    let expired = session
+    let (expired, from_rule) = session
         .inflight
         .read()
         .iter()
@@ -114,10 +119,11 @@ pub fn check_and_drop_expired_inflight(
                 None
             }
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false));
     if expired {
         let _ = session.ack_inflight(packet_id);
-        record_expired_drop(metrics, Some(session), engine, topic, qos);
+        let event_engine = if from_rule { None } else { engine };
+        record_expired_drop(metrics, Some(session), event_engine, topic, qos);
         true
     } else {
         false

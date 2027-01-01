@@ -120,6 +120,7 @@ async fn tr_037_session_inflight_query_pagination() {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_session::StoredV5Props::default(),
+            from_rule: false,
         }));
     }
 

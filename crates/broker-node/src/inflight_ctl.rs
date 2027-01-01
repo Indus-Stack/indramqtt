@@ -355,6 +355,7 @@ pub(crate) fn redispatch_shared_on_disconnect(
                         enqueued_at: std::time::Instant::now(),
                         message_expiry_interval: expiry,
                         v5_props: stored_v5.clone(),
+                        from_rule: false,
                     },
                 ) else {
                     enqueue_live_mqueue_forced(

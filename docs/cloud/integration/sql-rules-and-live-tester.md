@@ -122,8 +122,8 @@ The broker exposes 219 built-in SQL functions and 11 lifecycle rule events.
 | `replace`                | string     | 3     | No        | Replace all occurrences of a substring.                                    | `replace('aaa', 'a', 'b')`                              |
 | `split`                  | string     | 2     | No        | Split a string on a separator into an array.                               | `split('a,b', ',')`                                     |
 | `reverse`                | string     | 1     | No        | Reverse the characters of a string.                                        | `reverse('abc')`                                        |
-| `substr`                 | string     | 2-3   | No        | Substring with 1-based start and optional length.                          | `substr('abcdef', 2, 3)`                                |
-| `substring`              | string     | 2-3   | No        | Alias of substr.                                                           | `substring('abcdef', 2, 3)`                             |
+| `substr`                 | string     | 2-3   | No        | Substring with 0-based start and optional length.                          | `substr('abcdef', 1, 3)`                                |
+| `substring`              | string     | 2-3   | No        | Substring with 1-based start and optional length.                          | `substring('abcdef', 1, 3)`                             |
 | `startswith`             | string     | 2     | No        | Whether the string starts with the prefix.                                 | `startswith('abc', 'a')`                                |
 | `endswith`               | string     | 2     | No        | Whether the string ends with the suffix.                                   | `endswith('abc', 'c')`                                  |
 | `format_time`            | string     | 2     | No        | Format a datetime or epoch millis with a pattern.                          | `format_time(now(), 'yyyy-MM-dd HH:mm:ss')`             |
@@ -149,7 +149,7 @@ The broker exposes 219 built-in SQL functions and 11 lifecycle rule events.
 | `parsejson`              | array      | 1     | No        | Alias of parse_json.                                                       | `parsejson('{"a":1}')`                                  |
 | `json_parse`             | array      | 1     | No        | Alias of parse_json.                                                       | `json_parse('{"a":1}')`                                 |
 | `array_create`           | array      | 0+    | No        | Create an array from the arguments.                                        | `array_create(1, 2)`                                    |
-| `array_position`         | array      | 2     | No        | 1-based position of a value, or Null.                                      | `array_position([1, 2], 2)`                             |
+| `array_position`         | array      | 2     | No        | 0-based position of a value, or -1 when absent.                            | `array_position([1, 2], 2)`                             |
 | `array_positions`        | array      | 2     | No        | All 0-based index positions of a value in an array.                        | `array_positions([1, 2, 2, 3, 2], 2)`                   |
 | `array_length`           | array      | 1     | No        | Number of elements in the array.                                           | `array_length([1, 2])`                                  |
 | `array_slice`            | array      | 3     | No        | Slice with 1-based inclusive bounds.                                       | `array_slice([1, 2, 3], 1, 2)`                          |
@@ -172,7 +172,7 @@ The broker exposes 219 built-in SQL functions and 11 lifecycle rule events.
 | `repeat`                 | array      | 2     | No        | Repeat a value n times into an array.                                      | `repeat('a', 3)`                                        |
 | `sequence`               | array      | 2-3   | No        | Integer sequence from start to stop with optional step.                    | `sequence(1, 5)`                                        |
 | `kvpair_array_to_obj`    | array      | 1     | No        | Array of {key, value} pairs back to an object.                             | `kvpair_array_to_obj(pairs)`                            |
-| `array_last_position`    | array      | 2     | No        | 1-based index of last occurrence of value; 0 if absent.                    | `array_last_position([1, 2, 1], 1)`                     |
+| `array_last_position`    | array      | 2     | No        | 0-based index of last occurrence of value; -1 if absent.                   | `array_last_position([1, 2, 1], 1)`                     |
 | `array_shuffle`          | array      | 1     | No        | Randomly permute the elements of an array.                                 | `array_shuffle([1, 2, 3])`                              |
 | `array_map`              | array      | 2     | No        | Apply a scalar function to each array element.                             | `array_map('abs', [-1, 2])`                             |
 | `now`                    | datetime   | 0-1   | No        | Current UTC timestamp with optional format or precision.                   | `now()`                                                 |
@@ -185,7 +185,7 @@ The broker exposes 219 built-in SQL functions and 11 lifecycle rule events.
 | `local_time`             | datetime   | 0     | No        | Current local time.                                                        | `local_time()`                                          |
 | `format_date`            | datetime   | 2     | No        | Format epoch millis or RFC3339 with a pattern.                             | `format_date(ts, 'yyyy-MM-dd')`                         |
 | `from_unix_time`         | datetime   | 1-2   | No        | Epoch seconds to timestamp with optional format.                           | `from_unix_time(1700000000)`                            |
-| `date_parse`             | datetime   | 2     | No        | Parse a date string with a format pattern.                                 | `date_parse('2024-01-02', 'yyyy-MM-dd')`                |
+| `date_parse`             | datetime   | 2     | No        | Parse a date string with a strftime format pattern.                        | `date_parse('2024-01-02', '%Y-%m-%d')`                  |
 | `date_add`               | datetime   | 3     | No        | Add n units to a timestamp.                                                | `date_add('day', 1, ts)`                                |
 | `date_diff`              | datetime   | 2-3   | No        | Difference of two timestamps in units.                                     | `date_diff('day', t1, t2)`                              |
 | `date_calc`              | datetime   | 2     | No        | Calculates date based on date and duration string.                         | `date_calc('2019-01-01', '1h30m')`                      |
@@ -230,7 +230,7 @@ The broker exposes 219 built-in SQL functions and 11 lifecycle rule events.
 | `decode`                 | crypto     | 2     | No        | Decode text with the named method.                                         | `decode('YWJj', 'base64')`                              |
 | `base64_decode`          | crypto     | 1     | No        | Base64-decode text.                                                        | `base64_decode('YWJj')`                                 |
 | `compress`               | crypto     | 2     | No        | Compress input with zlib, gzip, flate, or zstd.                            | `compress('abc', 'zlib')`                               |
-| `decompress`             | crypto     | 2     | No        | Decompress input with zlib, gzip, flate, or zstd.                          | `decompress('eJzT0yMAAGUAAM8=', 'zlib')`                |
+| `decompress`             | crypto     | 2     | No        | Decompress input with zlib, gzip, flate, or zstd.                          | `decompress('eJxLTEoGAAJNASc=', 'zlib')`                |
 | `cast`                   | conversion | 1-2   | No        | Convert a value to the target type.                                        | `cast(x, 'bigint')`                                     |
 | `delay`                  | conversion | 2     | No        | Delay rule execution for the specified milliseconds and return value.      | `delay(10, 'ok')`                                       |
 | `unnest`                 | conversion | 1     | No        | Expands an array into multiple rows.                                       | `unnest(arr)`                                           |
@@ -279,9 +279,11 @@ The broker exposes 219 built-in SQL functions and 11 lifecycle rule events.
 | `acc_collect`            | analytic   | 1     | No        | Collects non-nil expression results into an array.                         | `acc_collect(val)`                                      |
 | `acc_distinct_collect`   | analytic   | 1     | No        | Collects unique non-nil expression results into an array preserving order. | `acc_distinct_collect(val)`                             |
 | `distinct_acc`           | analytic   | 1     | No        | Alias of acc_distinct_collect.                                             | `distinct_acc(val)`                                     |
+
+Stateful functions keep their state in memory for each rule. Limits are 10,000 state keys per rule, 1 MiB per rule, 8 MiB per tenant, and 64 MiB for the broker. When a rule exceeds a limit, the broker clears its state and stops returning values. The broker also increments the `failed` and `exception` counters until you update or delete the rule. State resets when the rule SQL changes, when the rule or tenant is deleted, or when the broker restarts.
 | `event_time`             | system     | 0     | No        | Event timestamp of the current record.                                     | `event_time()`                                          |
-| `meta`                   | system     | 1     | No        | Message metadata by key.                                                   | `meta('topic')`                                         |
-| `mqtt`                   | system     | 1     | No        | MQTT message field by key.                                                 | `mqtt('topic')`                                         |
+| `meta`                   | system     | 1     | No        | Message metadata from `__meta__`/`meta` when present, else null (use `topic()` / `msgid()` for MQTT fields). | `meta('id')`                                            |
+| `mqtt`                   | system     | 1     | No        | MQTT metadata from `__mqtt__`/`mqtt` when present, else null (use `topic()` / `msgid()` for MQTT fields).    | `mqtt('topic')`                                         |
 | `rule_id`                | system     | 0     | No        | Id of the executing rule.                                                  | `rule_id()`                                             |
 | `window_end`             | system     | 0     | No        | End bound of the current window.                                           | `window_end()`                                          |
 | `window_start`           | system     | 0     | No        | Start bound of the current window.                                         | `window_start()`                                        |

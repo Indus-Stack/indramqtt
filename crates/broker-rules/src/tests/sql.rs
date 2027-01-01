@@ -695,14 +695,14 @@ async fn test_stateful_state_isolated_per_rule_and_cleared_on_remove() {
 
     assert!(engine.remove_rule(&rule_a.id).unwrap());
     assert!(
-        !engine.analytic_states.read().contains_key(&rule_a.id),
-        "removing rule must drop its analytic state"
+        engine.get_rule(&rule_a.id).is_none(),
+        "removing rule must drop the rule and its analytic state"
     );
 }
 
 #[test]
 fn test_enforce_state_bound_caps_keys_fails_loudly() {
-    let mut state = std_eval::BoundedAnalyticState::new();
+    let mut state = std_eval::BoundedAnalyticState::new_isolated();
     {
         let mut guard = state.inner.state.write();
         for i in 0..=std_eval::MAX_STATE_KEYS {
@@ -710,11 +710,11 @@ fn test_enforce_state_bound_caps_keys_fails_loudly() {
         }
     }
     let err = state
-        .check_and_latch()
+        .check_and_latch(0)
         .expect_err("key cap must fail loudly");
     assert!(err.contains("key cap"), "unexpected err: {err}");
     assert!(state.inner.state.read().is_empty(), "state cleared on cap");
-    assert!(state.check_and_latch().is_err(), "error stays latched");
+    assert!(state.check_and_latch(0).is_err(), "error stays latched");
 }
 
 #[tokio::test]
@@ -769,7 +769,7 @@ async fn test_stateful_memory_cap_fails_loudly_for_collect_distinct_and_map_agg(
             stored.failed_cnt.load(Ordering::Relaxed) >= 1,
             "{name} must record failure when hitting memory cap"
         );
-        let state = engine.analytic_states.read().get(&rule.id).unwrap().clone();
+        let state = stored.analytic_state.as_ref().unwrap().clone();
         let guard = state.lock();
         assert!(
             guard
@@ -814,9 +814,10 @@ async fn test_stateful_state_cleared_on_sql_change_delete_and_tenant_delete() {
             &sink_obj,
         )
         .await;
-    assert!(engine.analytic_states.read().contains_key(&rule.id));
+    let before_state = engine.get_rule(&rule.id).unwrap().analytic_state.unwrap();
+    assert!(before_state.lock().tracked_bytes > 0);
 
-    // (a) SQL change clears state
+    // (a) SQL change replaces the Rule and drops its old state (reclaiming bytes)
     engine
         .replace_rule(
             &rule.id,
@@ -833,29 +834,16 @@ async fn test_stateful_state_cleared_on_sql_change_delete_and_tenant_delete() {
         )
         .unwrap()
         .expect("replace succeeds");
+    let after_replace = engine.get_rule(&rule.id).unwrap().analytic_state.unwrap();
     assert!(
-        !engine.analytic_states.read().contains_key(&rule.id),
-        "SQL change must clear analytic state"
+        !Arc::ptr_eq(&before_state, &after_replace),
+        "SQL change must allocate fresh analytic state"
     );
+    assert_eq!(after_replace.lock().tracked_bytes, 0);
 
-    // Re-populate state, then (c) tenant delete clears state
-    engine
-        .dispatch_ingress_in_tenant(
-            "tenant-life",
-            &topic,
-            &Bytes::from_static(br#"{"v":7}"#),
-            QoS::AtMostOnce,
-            &sink_obj,
-        )
-        .await;
-    assert!(engine.analytic_states.read().contains_key(&rule.id));
-    engine.clear_tenant_analytic_states("tenant-life");
-    assert!(
-        !engine.analytic_states.read().contains_key(&rule.id),
-        "tenant delete must clear analytic state"
-    );
-
-    // Re-populate state, then (b) rule delete clears state
+    // Re-populate state, then (b) rule delete drops the Rule and reclaims bytes
+    drop(before_state);
+    drop(after_replace);
     engine
         .dispatch_ingress_in_tenant(
             "tenant-life",
@@ -865,11 +853,115 @@ async fn test_stateful_state_cleared_on_sql_change_delete_and_tenant_delete() {
             &sink_obj,
         )
         .await;
-    assert!(engine.analytic_states.read().contains_key(&rule.id));
-    assert!(engine.remove_rule(&rule.id).unwrap());
+    let rule_id = rule.id.clone();
+    drop(rule);
+    assert!(engine.stateful_tenant_bytes("tenant-life") > 0);
+    assert!(engine.remove_rule(&rule_id).unwrap());
+    assert_eq!(
+        engine.stateful_tenant_bytes("tenant-life"),
+        0,
+        "rule delete must reclaim tenant bytes on Drop"
+    );
+    assert_eq!(
+        engine.stateful_global_bytes(),
+        0,
+        "rule delete must reclaim global bytes on Drop"
+    );
+}
+
+#[tokio::test]
+async fn test_stateful_tenant_memory_cap_across_multiple_rules_and_drop_reclaims() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let topic = Topic::new("sensors/s1").unwrap();
+    // 9 rules each holding ~950 KiB (under the 1 MiB rule cap) exceed 8 MiB tenant cap.
+    let big = "x".repeat(950 * 1024);
+    let payload = Bytes::from(serde_json::to_vec(&serde_json::json!({"v": big})).unwrap());
+    let mut ids = Vec::new();
+    for i in 0..9 {
+        let r = engine
+            .create_rule_in_tenant(
+                "tenant-cap".to_string(),
+                format!("tenant-cap-{i}"),
+                TopicFilter::new("sensors/+").unwrap(),
+                Some(r#"SELECT acc_collect(v) AS r FROM "sensors/+""#.to_string()),
+                true,
+                vec![RuleAction::Republish {
+                    topic: Topic::new("out/tcap").unwrap(),
+                    qos: QoS::AtMostOnce,
+                }],
+            )
+            .unwrap();
+        ids.push(r.id);
+    }
+    engine
+        .dispatch_ingress_in_tenant("tenant-cap", &topic, &payload, QoS::AtMostOnce, &sink_obj)
+        .await;
+
+    let tenant_errs = ids
+        .iter()
+        .filter(|id| {
+            engine
+                .get_rule(id)
+                .unwrap()
+                .analytic_state
+                .as_ref()
+                .unwrap()
+                .lock()
+                .cap_error
+                .as_deref()
+                .is_some_and(|e| e.contains("tenant memory cap"))
+        })
+        .count();
     assert!(
-        !engine.analytic_states.read().contains_key(&rule.id),
-        "rule delete must clear analytic state"
+        tenant_errs >= 1,
+        "at least one rule must fail with tenant memory cap"
+    );
+    assert!(engine.stateful_tenant_bytes("tenant-cap") <= std_eval::MAX_TENANT_STATE_BYTES);
+
+    for id in &ids {
+        assert!(engine.remove_rule(id).unwrap());
+    }
+    assert_eq!(engine.stateful_tenant_bytes("tenant-cap"), 0);
+    assert_eq!(engine.stateful_global_bytes(), 0);
+}
+
+#[test]
+fn test_per_tenant_event_selection_skips_unselected_tenants() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    engine
+        .create_rule_in_tenant(
+            "tenant-a".to_string(),
+            "deliv-a".to_string(),
+            TopicFilter::new("$events/message_delivered").unwrap(),
+            Some(r#"SELECT clientid FROM "$events/message_delivered""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/a").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(engine.is_event_source_selected_for_tenant("tenant-a", EventSource::MessageDelivered));
+    assert!(!engine.is_event_source_selected_for_tenant("tenant-b", EventSource::MessageDelivered));
+
+    engine.fire_message_delivered_in_tenant(
+        "tenant-b",
+        MessageDeliveredEvent {
+            client_id: "cid-b".to_string(),
+            username: None,
+            peerhost: None,
+            topic: "t/b".to_string(),
+            qos: 0,
+            retain: false,
+            payload: Bytes::from_static(b"hi"),
+            msg_id: None,
+        },
+    );
+    assert!(
+        engine.event_queue.lock().try_dequeue().is_none(),
+        "tenant-b event must not be enqueued when only tenant-a selects message_delivered"
     );
 }
 
@@ -978,8 +1070,8 @@ async fn test_stateless_rule_leaves_analytic_states_empty() {
         )
         .await;
     assert!(
-        engine.analytic_states.read().is_empty(),
-        "stateless rules must never populate analytic_states"
+        rule.analytic_state.is_none(),
+        "stateless rules must never allocate analytic_state"
     );
 }
 
@@ -1041,14 +1133,13 @@ async fn test_event_rules_reconnect_storm_in_tenant_a_does_not_drop_tenant_b() {
     );
     let sink = Arc::new(RecordingSink::default());
     let sink_obj: Arc<dyn BrokerSink> = sink.clone();
-    engine
-        .dispatch_ingress(
-            &Topic::new("trigger/drain").unwrap(),
-            &Bytes::from_static(br#"{}"#),
-            QoS::AtMostOnce,
-            &sink_obj,
-        )
-        .await;
+    let disabled = engine.action_disabled_snapshot();
+    let action_metrics = engine.action_metrics_snapshot();
+    while engine
+        .drain_event_queue(&sink_obj, &disabled, &action_metrics)
+        .await
+        > 0
+    {}
     let b_seen: Vec<String> = sink
         .published
         .lock()
@@ -1175,14 +1266,10 @@ async fn test_event_rules_scoped_per_tenant_and_global_rule_gets_both() {
 
     let sink = Arc::new(TenantSink::default());
     let sink_obj: Arc<dyn BrokerSink> = sink.clone();
-    // Trigger drain_event_queue via a publish.
+    let disabled = engine.action_disabled_snapshot();
+    let action_metrics = engine.action_metrics_snapshot();
     engine
-        .dispatch_ingress(
-            &Topic::new("trigger/drain").unwrap(),
-            &Bytes::from_static(br#"{}"#),
-            QoS::AtMostOnce,
-            &sink_obj,
-        )
+        .drain_event_queue(&sink_obj, &disabled, &action_metrics)
         .await;
 
     let outs = sink.published.lock().unwrap().clone();
@@ -1394,7 +1481,8 @@ fn test_doc_examples_match_broker_behavior() {
         serde_json::json!("abc")
     );
 
-    // Ensure docs/rules/functions.md has no duplicate `substr` entry.
+    // Ensure docs/rules/functions.md has no duplicate `substr` entry and
+    // docs/cloud/integration/sql-rules-and-live-tester.md matches every fixed row.
     let functions_md = include_str!("../../../../docs/rules/functions.md");
     let substr_rows = functions_md
         .lines()
@@ -1404,4 +1492,19 @@ fn test_doc_examples_match_broker_behavior() {
         substr_rows, 1,
         "docs/rules/functions.md must list substr once"
     );
+    let cloud_md = include_str!("../../../../docs/cloud/integration/sql-rules-and-live-tester.md");
+    for expected in [
+        "substr('abcdef', 1, 3)",
+        "substring('abcdef', 1, 3)",
+        "array_position([1, 2], 2)",
+        "array_last_position([1, 2, 1], 1)",
+        "date_parse('2024-01-02', '%Y-%m-%d')",
+        "decompress('eJxLTEoGAAJNASc=', 'zlib')",
+        "1 MiB per rule, 8 MiB per tenant, and 64 MiB for the broker",
+    ] {
+        assert!(
+            cloud_md.contains(expected),
+            "cloud SQL docs missing synced entry: {expected}"
+        );
+    }
 }

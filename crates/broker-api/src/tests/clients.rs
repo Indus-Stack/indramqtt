@@ -267,6 +267,7 @@ async fn inflight_lists_staged_delivery_empty_and_unknown() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_session::StoredV5Props::default(),
+        from_rule: false,
     }));
 
     let (status, body) = server
@@ -311,6 +312,7 @@ async fn inflight_is_paged_with_w0_helper() {
             publish_at_ms: None,
             message_expiry_interval: None,
             v5_props: broker_session::StoredV5Props::default(),
+            from_rule: false,
         }));
     }
 

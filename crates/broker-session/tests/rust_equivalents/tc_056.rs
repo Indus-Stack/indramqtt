@@ -803,6 +803,7 @@ fn tc_056_session_terminate_cleans_stateless_preserves_durable_and_releases_slot
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }));
     assert!(clean.store_qos2_inbound(
         2,
@@ -882,6 +883,7 @@ fn tc_056_session_terminate_cleans_stateless_preserves_durable_and_releases_slot
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }));
     assert!(manager.queue_offline("term-durable", make_queued("durable/t", b"off1")));
     assert!(manager.check_publish_budget("term-durable", 1, 1));

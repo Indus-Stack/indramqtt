@@ -849,9 +849,9 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
     mv02b_wait_success(&server, &token, "mv02b-td-token-act", 1).await;
 
     // The server dies: the forward counts one failure.
-    drop(fake);
+    fake.shutdown().await;
     mv02b_publish(&server, &token, "mv02b/td", "{\"temperature\": 24.5}").await;
-    for _ in 0..100 {
+    for _ in 0..300 {
         let (status, metrics) = server
             .get_auth("/api/v1/actions/mv02b-td-act/metrics", &token)
             .await;
@@ -865,7 +865,7 @@ async fn mv02b_tdengine_delivers_updates_and_recovers_through_the_broker() {
         .get_auth("/api/v1/actions/mv02b-td-act/metrics", &token)
         .await;
     assert_eq!(status, 200);
-    assert_eq!(metrics["metrics"]["failed"], json!(1));
+    assert_eq!(metrics["metrics"]["failed"], json!(1), "metrics={metrics}");
     drop(server);
     drop(registry);
 

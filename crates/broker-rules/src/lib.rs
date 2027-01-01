@@ -1110,6 +1110,12 @@ pub struct Rule {
     /// `changed_cols`). Lets stateless rules skip the state map completely.
     #[serde(skip_serializing)]
     pub has_stateful_fn: bool,
+    /// Bounded per-rule state owned directly by this `Rule`. Replacing or
+    /// deleting the rule or tenant drops the `Rule` and its state so an
+    /// in-flight evaluation on the old `Arc<Rule>` can never recreate state
+    /// for a new or deleted rule.
+    #[serde(skip_serializing)]
+    pub(crate) analytic_state: Option<Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>,
     pub tier: RuleTier,
     pub enabled: bool,
     pub actions: Vec<RuleAction>,
@@ -1528,14 +1534,14 @@ pub struct RuleEngine {
     ingress_sender: StreamSender,
     /// One live rule task per windowed rule (see [`RuleTask`]).
     rule_tasks: RwLock<HashMap<String, RuleTask>>,
-    /// Bounded per-rule state for stateful analytic functions (`acc_*`, `lag`,
-    /// `had_changed`, `changed_col`, `changed_cols`). Only populated for rules
-    /// with `has_stateful_fn == true`; stateless rules never touch this map.
-    /// Bounded to [`std_eval::MAX_STATE_KEYS`] keys and [`std_eval::MAX_STATE_BYTES`] bytes.
-    analytic_states:
-        RwLock<HashMap<String, Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>>,
+    /// Shared per-tenant and broker-wide byte counters for stateful rule state.
+    state_accounting: std_eval::StateByteAccounting,
     /// Bounded, round-robin fair queue for `$events/*` records isolated per tenant.
     event_queue: parking_lot::Mutex<PerTenantEventQueue>,
+    /// Wake signal for the background event-drain task.
+    event_notify: Arc<tokio::sync::Notify>,
+    /// Guards against spawning duplicate background event-drain tasks.
+    event_drain_started: AtomicBool,
     /// Total `$events/*` records dropped because the tenant or global cap was reached.
     event_dropped_total: AtomicU64,
     /// Windowed ingress records dropped because runtime admission failed
@@ -1585,6 +1591,12 @@ pub struct RuleEngine {
     /// `set_rule_enabled` and `seed_from_snapshot`. Its length is
     /// [`EventSource`]'s variant count, not a second hardcoded number.
     event_flags: [AtomicBool; EventSource::COUNT],
+    /// Bitmask of event sources selected by enabled default-tenant (global) rules.
+    global_event_mask: std::sync::atomic::AtomicU16,
+    /// Bitmask of event sources selected by any enabled rule in any tenant.
+    any_event_mask: std::sync::atomic::AtomicU16,
+    /// Per-tenant event-source bitmasks for non-default tenants.
+    tenant_event_masks: RwLock<HashMap<String, u16>>,
     /// Aggregate drain gate (RQ-04): true when at least one event source is
     /// selected by an enabled rule. Lets `dispatch_ingress` skip the
     /// event-queue drain on the publish hot path with one relaxed load and
@@ -2020,8 +2032,10 @@ impl RuleEngine {
             stream_bus,
             ingress_sender,
             rule_tasks: RwLock::new(HashMap::new()),
-            analytic_states: RwLock::new(HashMap::new()),
+            state_accounting: std_eval::StateByteAccounting::new(),
             event_queue: parking_lot::Mutex::new(PerTenantEventQueue::default()),
+            event_notify: Arc::new(tokio::sync::Notify::new()),
+            event_drain_started: AtomicBool::new(false),
             event_dropped_total: AtomicU64::new(0),
             window_executor: RwLock::new(None),
             runtime_feed_dropped: AtomicU64::new(0),
@@ -2035,6 +2049,9 @@ impl RuleEngine {
             transforms: Arc::new(arc_swap::ArcSwap::from(Arc::new(Vec::new()))),
             transform_metrics,
             event_flags: std::array::from_fn(|_| AtomicBool::new(false)),
+            global_event_mask: std::sync::atomic::AtomicU16::new(0),
+            any_event_mask: std::sync::atomic::AtomicU16::new(0),
+            tenant_event_masks: RwLock::new(HashMap::new()),
             event_any_selected: AtomicBool::new(false),
         }
     }
@@ -2078,8 +2095,10 @@ impl RuleEngine {
             stream_bus,
             ingress_sender,
             rule_tasks: RwLock::new(HashMap::new()),
-            analytic_states: RwLock::new(HashMap::new()),
+            state_accounting: std_eval::StateByteAccounting::new(),
             event_queue: parking_lot::Mutex::new(PerTenantEventQueue::default()),
+            event_notify: Arc::new(tokio::sync::Notify::new()),
+            event_drain_started: AtomicBool::new(false),
             event_dropped_total: AtomicU64::new(0),
             window_executor: RwLock::new(None),
             runtime_feed_dropped: AtomicU64::new(0),
@@ -2093,6 +2112,9 @@ impl RuleEngine {
             transforms: Arc::new(arc_swap::ArcSwap::from(Arc::new(Vec::new()))),
             transform_metrics,
             event_flags: std::array::from_fn(|_| AtomicBool::new(false)),
+            global_event_mask: std::sync::atomic::AtomicU16::new(0),
+            any_event_mask: std::sync::atomic::AtomicU16::new(0),
+            tenant_event_masks: RwLock::new(HashMap::new()),
             event_any_selected: AtomicBool::new(false),
         }
     }
@@ -2555,6 +2577,12 @@ impl RuleEngine {
         let has_stateful_fn = parsed_query
             .as_ref()
             .is_some_and(std_eval::stmt_has_stateful_fn);
+        let analytic_state = has_stateful_fn.then(|| {
+            let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
+            Arc::new(parking_lot::Mutex::new(
+                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr),
+            ))
+        });
         let rule = Rule {
             id: id.clone(),
             name,
@@ -2570,6 +2598,7 @@ impl RuleEngine {
             std_has_wildcard,
             std_explicit_keys,
             has_stateful_fn,
+            analytic_state,
             tier,
             enabled,
             actions,
@@ -2735,7 +2764,6 @@ impl RuleEngine {
             task.sink_worker.abort();
         }
         self.rules.write().clear();
-        self.analytic_states.write().clear();
         self.next_id.store(1, Ordering::SeqCst);
         // Re-seeding replaces every rule, so the RQ-04 event flags and the
         // aggregate drain gate must clear too: stale flags from a prior seed
@@ -2744,6 +2772,9 @@ impl RuleEngine {
         for flag in &self.event_flags {
             flag.store(false, Ordering::Relaxed);
         }
+        self.global_event_mask.store(0, Ordering::Relaxed);
+        self.any_event_mask.store(0, Ordering::Relaxed);
+        self.tenant_event_masks.write().clear();
         self.event_any_selected.store(false, Ordering::Relaxed);
         for entry in &conf.rules {
             let topic_filter = TopicFilter::new(&entry.topic_filter).map_err(|e| {
@@ -2912,30 +2943,10 @@ impl RuleEngine {
         }
         let removed = self.rules.write().remove(id).is_some();
         if removed {
-            self.analytic_states.write().remove(id);
             self.refresh_event_flags();
             self.persist()?;
         }
         Ok(removed)
-    }
-
-    /// Clear cached stateful analytic state for every rule owned by `tenant`.
-    /// Called during tenant deletion as defense-in-depth alongside rule removal.
-    pub fn clear_tenant_analytic_states(&self, tenant: &str) {
-        let rule_ids: Vec<String> = self
-            .rules
-            .read()
-            .values()
-            .filter(|r| r.tenant == tenant)
-            .map(|r| r.id.clone())
-            .collect();
-        if rule_ids.is_empty() {
-            return;
-        }
-        let mut states = self.analytic_states.write();
-        for id in rule_ids {
-            states.remove(&id);
-        }
     }
 
     /// Replace a stored rule in full (W3-14, C06-22): recompile the new
@@ -3057,6 +3068,12 @@ impl RuleEngine {
         let has_stateful_fn = parsed_query
             .as_ref()
             .is_some_and(std_eval::stmt_has_stateful_fn);
+        let analytic_state = has_stateful_fn.then(|| {
+            let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
+            Arc::new(parking_lot::Mutex::new(
+                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr),
+            ))
+        });
         let rule = Rule {
             id: id.to_string(),
             name,
@@ -3072,6 +3089,7 @@ impl RuleEngine {
             std_has_wildcard,
             std_explicit_keys,
             has_stateful_fn,
+            analytic_state,
             tier,
             enabled,
             actions,
@@ -3093,9 +3111,6 @@ impl RuleEngine {
             task.sink_worker.abort();
         }
         self.rules.write().insert(id.to_string(), rule_arc.clone());
-        // Reset per-rule analytic state when a rule definition is replaced so
-        // stale state from the previous SQL never leaks into the new query.
-        self.analytic_states.write().remove(id);
         if rule_arc.enabled
             && rule_arc
                 .parsed_query
@@ -3147,17 +3162,34 @@ impl RuleEngine {
     /// Runs on rule mutations only, never on the publish path.
     fn refresh_event_flags(&self) {
         let mut selected = [false; EventSource::COUNT];
+        let mut global_mask = 0u16;
+        let mut any_mask = 0u16;
+        let mut tenant_masks: HashMap<String, u16> = HashMap::new();
         {
             let rules = self.rules.read();
             for rule in rules.values() {
                 if !rule.enabled {
                     continue;
                 }
+                let mut rule_mask = 0u16;
+                if let Some(es) = EventSource::parse(rule.topic_filter.as_str()) {
+                    selected[es as usize] = true;
+                    rule_mask |= 1u16 << (es as u16);
+                }
                 for source in &rule.std_sources {
                     if let StdSource::Event(name) = source {
                         if let Some(es) = EventSource::parse(name) {
                             selected[es as usize] = true;
+                            rule_mask |= 1u16 << (es as u16);
                         }
+                    }
+                }
+                if rule_mask != 0 {
+                    any_mask |= rule_mask;
+                    if rule.tenant == "default" {
+                        global_mask |= rule_mask;
+                    } else {
+                        *tenant_masks.entry(rule.tenant.clone()).or_insert(0) |= rule_mask;
                     }
                 }
             }
@@ -3165,6 +3197,9 @@ impl RuleEngine {
         for (flag, on) in self.event_flags.iter().zip(selected) {
             flag.store(on, Ordering::Relaxed);
         }
+        self.global_event_mask.store(global_mask, Ordering::Relaxed);
+        self.any_event_mask.store(any_mask, Ordering::Relaxed);
+        *self.tenant_event_masks.write() = tenant_masks;
         self.event_any_selected
             .store(selected.iter().any(|b| *b), Ordering::Relaxed);
     }
@@ -3174,6 +3209,24 @@ impl RuleEngine {
     #[inline]
     pub fn is_event_source_selected(&self, source: EventSource) -> bool {
         self.event_flags[source as usize].load(Ordering::Relaxed)
+    }
+
+    /// Check whether any enabled rule in `tenant` (or global `default`)
+    /// selects `source`. Fast-rejects with two atomic loads when unused.
+    #[inline]
+    pub fn is_event_source_selected_for_tenant(&self, tenant: &str, source: EventSource) -> bool {
+        let bit = 1u16 << (source as u16);
+        if self.global_event_mask.load(Ordering::Relaxed) & bit != 0 {
+            return true;
+        }
+        if self.any_event_mask.load(Ordering::Relaxed) & bit == 0 {
+            return false;
+        }
+        let key = normalize_event_tenant(Some(tenant));
+        self.tenant_event_masks
+            .read()
+            .get(key)
+            .is_some_and(|m| m & bit != 0)
     }
 
     /// True when at least one enabled rule selects any event source.
@@ -3189,14 +3242,72 @@ impl RuleEngine {
         self.event_dropped_total.load(Ordering::Relaxed)
     }
 
+    /// Current estimated stateful-rule memory usage in bytes (broker-wide).
+    pub fn stateful_global_bytes(&self) -> usize {
+        self.state_accounting.global_bytes()
+    }
+
+    /// Current estimated stateful-rule memory usage in bytes for one tenant.
+    pub fn stateful_tenant_bytes(&self, tenant: &str) -> usize {
+        self.state_accounting.tenant_bytes(tenant)
+    }
+
+    /// Drain all currently queued event-source records through `sink`.
+    pub async fn drain_events_with_sink(&self, sink: &Arc<dyn BrokerSink>) {
+        let disabled = self.action_disabled_snapshot();
+        let action_metrics = self.action_metrics_snapshot();
+        while self
+            .drain_event_queue(sink, &disabled, &action_metrics)
+            .await
+            > 0
+        {}
+    }
+
+    /// Start the background event-drain task once (no-op if already started
+    /// or if no Tokio runtime is active). Exits automatically when the
+    /// `RuleEngine` is dropped.
+    pub fn start_event_drain_task(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .event_drain_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let notify = self.event_notify.clone();
+        handle.spawn(async move {
+            loop {
+                let notified = notify.notified();
+                let Some(engine) = weak.upgrade() else {
+                    break;
+                };
+                if let Some(sink) = engine.broker_sink() {
+                    let disabled = engine.action_disabled_snapshot();
+                    let action_metrics = engine.action_metrics_snapshot();
+                    while engine
+                        .drain_event_queue(&sink, &disabled, &action_metrics)
+                        .await
+                        > 0
+                    {}
+                }
+                drop(engine);
+                notified.await;
+            }
+        });
+    }
+
     /// Build and fire a tenant-scoped event record for the given source.
-    /// Returns early if no rule selects this source (zero cost).
-    /// The `build_record` closure is only called when the flag is set.
+    /// Returns early if no rule in `tenant` (or global `default`) selects this source.
+    /// The `build_record` closure is only called when selected.
     fn fire_event_in_tenant<F>(&self, tenant: &str, source: EventSource, build_record: F)
     where
         F: FnOnce() -> serde_json::Map<String, serde_json::Value>,
     {
-        if !self.is_event_source_selected(source) {
+        if !self.is_event_source_selected_for_tenant(tenant, source) {
             return;
         }
         let record = build_record();
@@ -3211,7 +3322,9 @@ impl RuleEngine {
             .get("clientid")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        if !self.event_queue.lock().try_push(tenant, event) {
+        if self.event_queue.lock().try_push(tenant, event) {
+            self.event_notify.notify_one();
+        } else {
             self.event_dropped_total.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -4298,23 +4411,7 @@ impl RuleEngine {
         &self,
         rule: &Rule,
     ) -> Option<Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>> {
-        if !rule.has_stateful_fn {
-            return None;
-        }
-        if let Some(existing) = self.analytic_states.read().get(&rule.id).cloned() {
-            return Some(existing);
-        }
-        let mut states = self.analytic_states.write();
-        Some(
-            states
-                .entry(rule.id.clone())
-                .or_insert_with(|| {
-                    Arc::new(parking_lot::Mutex::new(
-                        std_eval::BoundedAnalyticState::new(),
-                    ))
-                })
-                .clone(),
-        )
+        rule.analytic_state.clone()
     }
 
     /// Execute every enabled rule whose filter matches `topic` in the
@@ -4547,17 +4644,9 @@ impl RuleEngine {
                 .await;
             }
         }
-        // Drain pending event-source events so their rule actions run
-        // on the publish path. The gate uses the loads above. The
-        // drain body lives in a cold helper so the hot path keeps
-        // no event code inline. Drain at most EVENT_DRAIN_LIMIT
-        // events per call. Surplus events wait for the next ingress.
-        // Memory-only engines only; spill-backed engines drain
-        // via the spill driver.
-        if events_selected && !spill {
-            self.drain_event_queue(broker_sink, &disabled, &action_metrics)
-                .await;
-        }
+        // Events drain on the dedicated background event-drain task woken by
+        // `event_notify`, never on the publish hot path.
+        let _ = events_selected;
         if !windowed.is_empty() {
             self.feed_rule_runtime(tenant, &windowed, topic, payload, qos)
                 .await;
@@ -4604,7 +4693,7 @@ impl RuleEngine {
         broker_sink: &Arc<dyn BrokerSink>,
         disabled: &HashSet<String>,
         action_metrics: &HashMap<String, Arc<ActionMetrics>>,
-    ) {
+    ) -> u32 {
         // Drain queued per-tenant events fairly (round-robin). Each event
         // matches rules in its own tenant plus global rules in `default`.
         let mut drained = 0u32;
@@ -4697,6 +4786,7 @@ impl RuleEngine {
                 break;
             }
         }
+        drained
     }
 }
 
@@ -6372,8 +6462,13 @@ pub fn try_evaluate_in_tenant(
                     };
                     let _guard = stdlib::RuleContextGuard::enter(ctx);
                     if is_std {
-                        let mut ephemeral_state = std_eval::stmt_has_stateful_fn(&stmt)
-                            .then(std_eval::BoundedAnalyticState::new);
+                        let mut ephemeral_state = std_eval::stmt_has_stateful_fn(&stmt).then(|| {
+                            std_eval::BoundedAnalyticState::new(
+                                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                                Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                            )
+                        });
+                        let msg_bytes = raw_payload.as_deref().map_or(0, str::len);
                         match std_eval::eval_std_select(
                             &stmt,
                             &record,
@@ -6383,6 +6478,7 @@ pub fn try_evaluate_in_tenant(
                             &explicit_keys,
                             payload_is_object,
                             ephemeral_state.as_mut(),
+                            msg_bytes,
                         )? {
                             Some(value) => Ok((true, Some(value))),
                             None => Ok((false, None)),
@@ -6673,6 +6769,7 @@ fn apply_rule(
         &rule.std_explicit_keys,
         payload_is_object,
         state_guard.as_deref_mut(),
+        payload.len(),
     ) {
         Ok(Some(val)) => val,
         Ok(None) => return std_eval::RuleEvalOutcome::NoResult,
@@ -6757,7 +6854,7 @@ fn apply_sql(
                 Ok(row) => row,
                 Err(_) => return std_eval::RuleEvalOutcome::Exception,
             };
-        if state.check_and_latch().is_err() {
+        if state.check_and_latch(payload.len()).is_err() {
             return std_eval::RuleEvalOutcome::Exception;
         }
         row

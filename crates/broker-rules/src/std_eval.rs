@@ -198,76 +198,240 @@ fn expr_has_changed_cols(expr: &Expr) -> bool {
     }
 }
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 /// Maximum number of distinct state keys retained per stateful rule.
 pub const MAX_STATE_KEYS: usize = rekuiper_sql::RuleState::MAX_STATE_KEYS;
 
-/// Maximum estimated state size in bytes retained per stateful rule (4 MiB).
-/// Guards against single-key growth in `acc_collect`, `acc_distinct_collect`,
-/// `distinct_acc`, `acc_map_agg`, and `lag`.
-pub const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum estimated state size in bytes retained per stateful rule (1 MiB).
+pub const MAX_RULE_STATE_BYTES: usize = 1024 * 1024;
 
-/// Per-rule bounded analytic state with a fail-loud cap latch.
+/// Maximum estimated state size in bytes retained per tenant across all rules (8 MiB).
+pub const MAX_TENANT_STATE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum estimated state size in bytes retained across the whole broker (64 MiB).
+pub const MAX_BROKER_STATE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum number of messages between exact state-byte reconciliations.
+/// Bounds synthetic expansion inside a rule (such as `repeat(...)`).
+pub(crate) const STATE_RECONCILE_INTERVAL: u32 = 64;
+
+/// Shared per-tenant and broker-wide byte counters for stateful rule state.
+#[derive(Default)]
+pub(crate) struct StateByteAccounting {
+    global_bytes: Arc<AtomicUsize>,
+    tenants: parking_lot::RwLock<HashMap<String, Arc<AtomicUsize>>>,
+}
+
+impl StateByteAccounting {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn global_bytes(&self) -> usize {
+        self.global_bytes.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn tenant_bytes(&self, tenant: &str) -> usize {
+        self.tenants
+            .read()
+            .get(tenant)
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn handles(&self, tenant: &str) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        if let Some(t) = self.tenants.read().get(tenant).cloned() {
+            return (t, self.global_bytes.clone());
+        }
+        let mut map = self.tenants.write();
+        let t = map
+            .entry(tenant.to_string())
+            .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
+            .clone();
+        (t, self.global_bytes.clone())
+    }
+}
+
+/// Per-rule bounded analytic state with amortized O(1) accounting and a
+/// fail-loud cap latch.
 ///
-/// Once either [`MAX_STATE_KEYS`] or [`MAX_STATE_BYTES`] is exceeded, the
-/// state map is cleared immediately to reclaim memory and `cap_error` is
-/// latched so every subsequent evaluation fails loudly (incrementing
-/// `failed` / `exception`) instead of returning silently truncated numbers.
-/// Replacing the rule SQL, deleting the rule, deleting the tenant, or
-/// restarting the broker discards this entry.
+/// Tracks `tracked_bytes` against three ceilings:
+/// - [`MAX_RULE_STATE_BYTES`] (1 MiB per rule)
+/// - [`MAX_TENANT_STATE_BYTES`] (8 MiB per tenant)
+/// - [`MAX_BROKER_STATE_BYTES`] (64 MiB broker-wide)
+///
+/// On cap exceedance (key count or any byte ceiling), the rule state map is
+/// cleared immediately, `tracked_bytes` is subtracted from tenant and global
+/// counters, and `cap_error` is latched so every subsequent evaluation fails
+/// loudly (incrementing `failed` / `exception`) instead of returning silently
+/// truncated numbers. On [`Drop`], remaining `tracked_bytes` are reclaimed.
 pub(crate) struct BoundedAnalyticState {
     pub(crate) inner: rekuiper_sql::RuleState,
     pub(crate) cap_error: Option<String>,
+    pub(crate) tracked_bytes: usize,
+    pub(crate) unreconciled_bytes: usize,
+    pub(crate) msgs_since_reconcile: u32,
+    tenant_counter: Arc<AtomicUsize>,
+    global_counter: Arc<AtomicUsize>,
+}
+
+impl std::fmt::Debug for BoundedAnalyticState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundedAnalyticState")
+            .field("tracked_bytes", &self.tracked_bytes)
+            .field("cap_error", &self.cap_error)
+            .finish()
+    }
+}
+
+impl Drop for BoundedAnalyticState {
+    fn drop(&mut self) {
+        self.release_tracked();
+    }
 }
 
 impl BoundedAnalyticState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(tenant_counter: Arc<AtomicUsize>, global_counter: Arc<AtomicUsize>) -> Self {
         Self {
             inner: rekuiper_sql::RuleState::new(),
             cap_error: None,
+            tracked_bytes: 0,
+            unreconciled_bytes: 0,
+            msgs_since_reconcile: 0,
+            tenant_counter,
+            global_counter,
         }
     }
 
-    pub(crate) fn check_and_latch(&mut self) -> Result<(), String> {
+    #[cfg(test)]
+    pub(crate) fn new_isolated() -> Self {
+        Self::new(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)))
+    }
+
+    fn release_tracked(&mut self) {
+        if self.tracked_bytes > 0 {
+            let released = self.tracked_bytes;
+            self.tracked_bytes = 0;
+            subtract_sat(&self.tenant_counter, released);
+            subtract_sat(&self.global_counter, released);
+        }
+        self.unreconciled_bytes = 0;
+        self.msgs_since_reconcile = 0;
+    }
+
+    fn apply_delta(&self, old_bytes: usize, new_bytes: usize) {
+        if new_bytes >= old_bytes {
+            let delta = new_bytes - old_bytes;
+            self.tenant_counter.fetch_add(delta, Ordering::Relaxed);
+            self.global_counter.fetch_add(delta, Ordering::Relaxed);
+        } else {
+            let delta = old_bytes - new_bytes;
+            subtract_sat(&self.tenant_counter, delta);
+            subtract_sat(&self.global_counter, delta);
+        }
+    }
+
+    fn recount_bytes(&self) -> usize {
+        let guard = self.inner.state.read();
+        guard
+            .iter()
+            .map(|(k, v)| {
+                k.len()
+                    .saturating_add(48)
+                    .saturating_add(estimate_value_bytes(v))
+            })
+            .fold(0usize, usize::saturating_add)
+    }
+
+    pub(crate) fn check_and_latch(&mut self, msg_bytes: usize) -> Result<(), String> {
         if let Some(err) = self.cap_error.as_ref() {
             return Err(err.clone());
         }
-        let (keys, bytes) = {
-            let guard = self.inner.state.read();
-            let keys = guard.len();
-            let bytes: usize = guard
-                .iter()
-                .map(|(k, v)| k.len().saturating_add(estimate_value_bytes(v)))
-                .fold(0usize, usize::saturating_add);
-            (keys, bytes)
-        };
-        let err = if keys > MAX_STATE_KEYS {
+        let keys = self.inner.state.read().len();
+        if keys > MAX_STATE_KEYS {
+            let msg = format!("stateful rule exceeded state key cap ({keys} > {MAX_STATE_KEYS})");
+            self.inner.state.write().clear();
+            self.release_tracked();
+            self.cap_error = Some(msg.clone());
+            tracing::warn!(error = %msg, "stateful rule hit key limit; cleared state and latched error");
+            return Err(msg);
+        }
+        let added_bound = msg_bytes.saturating_add(64);
+        self.unreconciled_bytes = self.unreconciled_bytes.saturating_add(added_bound);
+        self.msgs_since_reconcile = self.msgs_since_reconcile.saturating_add(1);
+
+        let needs_reconcile = self.tracked_bytes == 0
+            || self.tracked_bytes.saturating_add(self.unreconciled_bytes) > MAX_RULE_STATE_BYTES
+            || self
+                .tenant_counter
+                .load(Ordering::Relaxed)
+                .saturating_add(self.unreconciled_bytes)
+                > MAX_TENANT_STATE_BYTES
+            || self
+                .global_counter
+                .load(Ordering::Relaxed)
+                .saturating_add(self.unreconciled_bytes)
+                > MAX_BROKER_STATE_BYTES
+            || self.msgs_since_reconcile >= STATE_RECONCILE_INTERVAL;
+
+        if !needs_reconcile {
+            return Ok(());
+        }
+
+        let new_bytes = self.recount_bytes();
+        let old_bytes = self.tracked_bytes;
+        self.apply_delta(old_bytes, new_bytes);
+        self.tracked_bytes = new_bytes;
+        self.unreconciled_bytes = 0;
+        self.msgs_since_reconcile = 0;
+
+        let tenant_total = self.tenant_counter.load(Ordering::Relaxed);
+        let global_total = self.global_counter.load(Ordering::Relaxed);
+        let err = if new_bytes > MAX_RULE_STATE_BYTES {
             Some(format!(
-                "stateful rule exceeded state key cap ({keys} > {MAX_STATE_KEYS})"
+                "stateful rule exceeded rule memory cap ({new_bytes} > {MAX_RULE_STATE_BYTES} bytes)"
             ))
-        } else if bytes > MAX_STATE_BYTES {
+        } else if tenant_total > MAX_TENANT_STATE_BYTES {
             Some(format!(
-                "stateful rule exceeded state memory cap ({bytes} > {MAX_STATE_BYTES} bytes)"
+                "stateful rule exceeded tenant memory cap ({tenant_total} > {MAX_TENANT_STATE_BYTES} bytes)"
+            ))
+        } else if global_total > MAX_BROKER_STATE_BYTES {
+            Some(format!(
+                "stateful rule exceeded broker memory cap ({global_total} > {MAX_BROKER_STATE_BYTES} bytes)"
             ))
         } else {
             None
         };
         if let Some(msg) = err {
             self.inner.state.write().clear();
+            self.release_tracked();
             self.cap_error = Some(msg.clone());
-            tracing::warn!(error = %msg, "stateful rule hit state limit; cleared state and latched error");
+            tracing::warn!(error = %msg, "stateful rule hit memory limit; cleared state and latched error");
             return Err(msg);
         }
         Ok(())
     }
 }
 
-/// Fast, allocation-free estimate of a JSON value's memory footprint in bytes.
+fn subtract_sat(counter: &AtomicUsize, amount: usize) {
+    let mut cur = counter.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(amount);
+        match counter.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// Fast, allocation-free estimate of a 64-bit `serde_json::Value` footprint in bytes.
 pub(crate) fn estimate_value_bytes(value: &Value) -> usize {
     match value {
-        Value::Null => 8,
-        Value::Bool(_) => 8,
-        Value::Number(_) => 16,
-        Value::String(s) => s.len().saturating_add(24),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 24,
+        Value::String(s) => 24usize.saturating_add(s.len()),
         Value::Array(items) => items
             .iter()
             .map(estimate_value_bytes)
@@ -275,8 +439,8 @@ pub(crate) fn estimate_value_bytes(value: &Value) -> usize {
         Value::Object(map) => map
             .iter()
             .map(|(k, v)| {
-                k.len()
-                    .saturating_add(24)
+                48usize
+                    .saturating_add(k.len())
                     .saturating_add(estimate_value_bytes(v))
             })
             .fold(24usize, usize::saturating_add),
@@ -287,7 +451,7 @@ pub(crate) fn estimate_value_bytes(value: &Value) -> usize {
 ///
 /// Returns `Ok(None)` when `WHERE` filters the row out or division by zero
 /// drops the row, `Ok(Some(row))` on match, or `Err(msg)` when a function
-/// raises a runtime evaluation error or hits the per-rule state cap.
+/// raises a runtime evaluation error or hits the per-rule/tenant/broker state cap.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_std_select(
     stmt: &SelectStmt,
@@ -298,6 +462,7 @@ pub(crate) fn eval_std_select(
     explicit_keys: &[String],
     payload_is_object: bool,
     analytic_state: Option<&mut BoundedAnalyticState>,
+    msg_bytes: usize,
 ) -> Result<Option<Value>, String> {
     if crate::std_eval_sql::can_eval(stmt) {
         return crate::std_eval_sql::eval_std_select(
@@ -319,7 +484,7 @@ pub(crate) fn eval_std_select(
         if stdlib::current_eval_failed() {
             return Err(eval_error_message());
         }
-        state.check_and_latch()?;
+        state.check_and_latch(msg_bytes)?;
         let _ = payload_is_object;
         return Ok(projected.map(|row| {
             let mut map: Map<String, Value> = row.into_iter().collect();

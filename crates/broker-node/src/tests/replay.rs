@@ -204,6 +204,7 @@ async fn replay_deferred_retransmissions_resume_before_offline_on_puback() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_storage::StoredV5Props::default(),
+        from_rule: false,
     }));
     assert!(sess.track_inflight(broker_session::InflightMessage {
         packet_id: 12,
@@ -215,6 +216,7 @@ async fn replay_deferred_retransmissions_resume_before_offline_on_puback() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_storage::StoredV5Props::default(),
+        from_rule: false,
     }));
     sess.push_offline(QueuedMessage {
         topic: Topic::new("rt/3").unwrap(),
@@ -623,6 +625,7 @@ async fn superseded_subscribe_cannot_consume_replacement_retained_credit() {
             enqueued_at: std::time::Instant::now(),
             message_expiry_interval: None,
             v5_props: broker_storage::StoredV5Props::default(),
+            from_rule: false,
         })
         .is_none());
     assert!(sess
@@ -938,6 +941,7 @@ async fn replay_retransmission_drops_oversized_and_allows_exact_wire_size() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: broker_storage::StoredV5Props::default(),
+        from_rule: false,
     }));
     sess.push_offline(QueuedMessage {
         topic: Topic::new("a").unwrap(),
