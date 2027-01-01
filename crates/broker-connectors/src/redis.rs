@@ -588,8 +588,9 @@ fn map_driver_error(error: redis::RedisError) -> ConnectorError {
 
 /// Parse `redis://[[username:]password@]host[:port][/db]` or
 /// `rediss://[[username:]password@]host[:port][/db]` into
-/// `(host, port, password, database)`. A username rides the URL to the
-/// driver; the local check keeps host, port and database only.
+/// `(host, port, password, database)`. Retained for unit tests only;
+/// production connections use `redis::Client::get_connection_info`.
+#[cfg(test)]
 fn parse_endpoint(endpoint: &str) -> Result<(String, u16, Option<String>, u8)> {
     let rest = endpoint
         .strip_prefix("rediss://")
@@ -647,68 +648,40 @@ fn parse_endpoint(endpoint: &str) -> Result<(String, u16, Option<String>, u8)> {
 /// bounded queue, so no benchmark numbers are needed.
 pub struct DriverRedisTransport {
     client: redis::Client,
-    endpoint: String,
     ssrf: Option<broker_config::SsrfConf>,
+    tls: Option<crate::cloud_tls::TlsClientOptions>,
     conn: Arc<AsyncMutex<Option<redis::aio::MultiplexedConnection>>>,
-}
-
-fn rewrite_redis_endpoint_ip(endpoint: &str, ip: std::net::IpAddr) -> Result<String> {
-    let (scheme, rest) = match endpoint.split_once("://") {
-        Some((s, r)) => (Some(s), r),
-        None => (None, endpoint),
-    };
-    let (authority, tail) = match rest.find(['/', '?']) {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
-    let (userinfo, hostport) = match authority.rfind('@') {
-        Some(idx) => (Some(&authority[..idx]), &authority[idx + 1..]),
-        None => (None, authority),
-    };
-    let port_suffix: String = if let Some(after_bracket) = hostport.strip_prefix('[') {
-        after_bracket
-            .split_once(']')
-            .map(|(_, after)| after.to_string())
-            .unwrap_or_default()
-    } else {
-        hostport
-            .rsplit_once(':')
-            .filter(|(_, p)| p.parse::<u16>().is_ok())
-            .map(|(_, p)| format!(":{p}"))
-            .unwrap_or_default()
-    };
-    let ip_literal = match ip {
-        std::net::IpAddr::V4(v4) => v4.to_string(),
-        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
-    };
-    let mut out = String::new();
-    if let Some(s) = scheme {
-        out.push_str(s);
-        out.push_str("://");
-    }
-    if let Some(u) = userinfo {
-        out.push_str(u);
-        out.push('@');
-    }
-    out.push_str(&ip_literal);
-    out.push_str(&port_suffix);
-    out.push_str(tail);
-    Ok(out)
 }
 
 impl DriverRedisTransport {
     pub fn new(endpoint: &str) -> Result<Self> {
-        // Validate the URL shape now so misconfiguration fails at
-        // connector creation, never at first publish.
-        parse_endpoint(endpoint)?;
-        let client = redis::Client::open(endpoint.to_string())
-            .map_err(|e| ConnectorError::Dispatch(format!("redis invalid endpoint: {e}")))?;
+        let client = redis::Client::open(endpoint.to_string()).map_err(|_| {
+            ConnectorError::Dispatch("redis invalid endpoint configuration".to_string())
+        })?;
+        match &client.get_connection_info().addr {
+            redis::ConnectionAddr::Tcp(host, _) | redis::ConnectionAddr::TcpTls { host, .. }
+                if !host.trim().is_empty() => {}
+            redis::ConnectionAddr::Tcp(_, _) | redis::ConnectionAddr::TcpTls { .. } => {
+                return Err(ConnectorError::Dispatch(
+                    "redis endpoint needs a host".to_string(),
+                ));
+            }
+            redis::ConnectionAddr::Unix(_) => {}
+        }
         Ok(Self {
             client,
-            endpoint: endpoint.to_string(),
             ssrf: None,
+            tls: None,
             conn: shared_redis_conn(endpoint),
         })
+    }
+
+    /// Supply explicit TLS client options (for custom CA or mTLS) when dialing
+    /// `rediss://` endpoints under connect-time address policy.
+    #[must_use]
+    pub fn with_tls(mut self, tls: crate::cloud_tls::TlsClientOptions) -> Self {
+        self.tls = Some(tls);
+        self
     }
 
     /// Enforce connect-time address policy and pin the resolved IP on connect.
@@ -726,24 +699,173 @@ impl DriverRedisTransport {
         if let Some(conn) = guard.clone() {
             return Ok(conn);
         }
-        let client = if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
-            let (host, port, _, _) = parse_endpoint(&self.endpoint)?;
-            let pinned = crate::http_ssrf::resolve_and_validate_ssrf(&host, port, ssrf)
-                .await
-                .map_err(ConnectorError::Connection)?;
-            let pinned_endpoint = rewrite_redis_endpoint_ip(&self.endpoint, pinned.ip())?;
-            redis::Client::open(pinned_endpoint)
-                .map_err(|e| ConnectorError::Dispatch(format!("redis invalid endpoint: {e}")))?
+        let conn = if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let conn_info = self.client.get_connection_info();
+            match &conn_info.addr {
+                redis::ConnectionAddr::Tcp(host, port) => {
+                    let addrs = crate::http_ssrf::resolve_and_validate_ssrf(host, *port, ssrf)
+                        .await
+                        .map_err(ConnectorError::Connection)?;
+                    let mut last_err = None;
+                    let mut connected = None;
+                    for addr in addrs {
+                        let tcp = match tokio::time::timeout(
+                            DRIVER_CONNECT_TIMEOUT,
+                            tokio::net::TcpStream::connect(addr),
+                        )
+                        .await
+                        {
+                            Ok(Ok(stream)) => stream,
+                            Ok(Err(e)) => {
+                                last_err = Some(ConnectorError::Connection(format!(
+                                    "redis driver connect failed: {e}"
+                                )));
+                                continue;
+                            }
+                            Err(_) => {
+                                last_err = Some(ConnectorError::Connection(
+                                    "redis driver connect timeout".to_string(),
+                                ));
+                                continue;
+                            }
+                        };
+                        let _ = tcp.set_nodelay(true);
+                        match tokio::time::timeout(
+                            DRIVER_CONNECT_TIMEOUT,
+                            redis::aio::MultiplexedConnection::new(&conn_info.redis, tcp),
+                        )
+                        .await
+                        {
+                            Ok(Ok((c, driver))) => {
+                                tokio::spawn(driver);
+                                connected = Some(c);
+                                break;
+                            }
+                            Ok(Err(e)) => {
+                                last_err = Some(map_driver_error(e));
+                            }
+                            Err(_) => {
+                                last_err = Some(ConnectorError::Connection(
+                                    "redis driver connect timeout".to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    connected.ok_or_else(|| {
+                        last_err.unwrap_or_else(|| {
+                            ConnectorError::Connection("redis driver connect failed".to_string())
+                        })
+                    })?
+                }
+                redis::ConnectionAddr::TcpTls {
+                    host,
+                    port,
+                    insecure,
+                    ..
+                } => {
+                    let addrs = crate::http_ssrf::resolve_and_validate_ssrf(host, *port, ssrf)
+                        .await
+                        .map_err(ConnectorError::Connection)?;
+                    let mut tls_opts =
+                        self.tls
+                            .clone()
+                            .unwrap_or_else(|| crate::cloud_tls::TlsClientOptions {
+                                enable: true,
+                                verify_peer: !*insecure,
+                                ..Default::default()
+                            });
+                    if *insecure {
+                        tls_opts.verify_peer = false;
+                    }
+                    let tls_config = tls_opts.build_client_config()?;
+                    let server_name = crate::cloud_tls::server_name_for_host(host)?;
+                    let mut last_err = None;
+                    let mut connected = None;
+                    for addr in addrs {
+                        let tcp = match tokio::time::timeout(
+                            DRIVER_CONNECT_TIMEOUT,
+                            tokio::net::TcpStream::connect(addr),
+                        )
+                        .await
+                        {
+                            Ok(Ok(stream)) => stream,
+                            Ok(Err(e)) => {
+                                last_err = Some(ConnectorError::Connection(format!(
+                                    "redis driver connect failed: {e}"
+                                )));
+                                continue;
+                            }
+                            Err(_) => {
+                                last_err = Some(ConnectorError::Connection(
+                                    "redis driver connect timeout".to_string(),
+                                ));
+                                continue;
+                            }
+                        };
+                        let _ = tcp.set_nodelay(true);
+                        let tls_stream = match tokio::time::timeout(
+                            DRIVER_CONNECT_TIMEOUT,
+                            tokio_rustls::TlsConnector::from(Arc::clone(&tls_config))
+                                .connect(server_name.clone(), tcp),
+                        )
+                        .await
+                        {
+                            Ok(Ok(stream)) => stream,
+                            Ok(Err(e)) => {
+                                last_err = Some(ConnectorError::Connection(format!(
+                                    "redis driver TLS handshake failed: {e}"
+                                )));
+                                continue;
+                            }
+                            Err(_) => {
+                                last_err = Some(ConnectorError::Connection(
+                                    "redis driver TLS handshake timeout".to_string(),
+                                ));
+                                continue;
+                            }
+                        };
+                        match tokio::time::timeout(
+                            DRIVER_CONNECT_TIMEOUT,
+                            redis::aio::MultiplexedConnection::new(&conn_info.redis, tls_stream),
+                        )
+                        .await
+                        {
+                            Ok(Ok((c, driver))) => {
+                                tokio::spawn(driver);
+                                connected = Some(c);
+                                break;
+                            }
+                            Ok(Err(e)) => {
+                                last_err = Some(map_driver_error(e));
+                            }
+                            Err(_) => {
+                                last_err = Some(ConnectorError::Connection(
+                                    "redis driver connect timeout".to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    connected.ok_or_else(|| {
+                        last_err.unwrap_or_else(|| {
+                            ConnectorError::Connection("redis driver connect failed".to_string())
+                        })
+                    })?
+                }
+                redis::ConnectionAddr::Unix(_) => {
+                    return Err(ConnectorError::Connection(
+                        "address policy denied unix socket redis target".to_string(),
+                    ));
+                }
+            }
         } else {
-            self.client.clone()
+            tokio::time::timeout(
+                DRIVER_CONNECT_TIMEOUT,
+                self.client.get_multiplexed_async_connection(),
+            )
+            .await
+            .map_err(|_| ConnectorError::Connection("redis driver connect timeout".to_string()))?
+            .map_err(map_driver_error)?
         };
-        let conn = tokio::time::timeout(
-            DRIVER_CONNECT_TIMEOUT,
-            client.get_multiplexed_async_connection(),
-        )
-        .await
-        .map_err(|_| ConnectorError::Connection("redis driver connect timeout".to_string()))?
-        .map_err(map_driver_error)?;
         *guard = Some(conn.clone());
         Ok(conn)
     }

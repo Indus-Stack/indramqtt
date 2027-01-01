@@ -1605,14 +1605,7 @@ impl DriverPgTransport {
         }
     }
 
-    async fn dial(&self) -> Result<tokio_postgres::Client> {
-        let mut cfg = self.pg_config.clone();
-        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
-            let pinned = crate::http_ssrf::resolve_and_validate_ssrf(&self.host, self.port, ssrf)
-                .await
-                .map_err(ConnectorError::Connection)?;
-            cfg.hostaddr(pinned.ip());
-        }
+    async fn dial_with_cfg(&self, cfg: tokio_postgres::Config) -> Result<tokio_postgres::Client> {
         let effective_tls = self.tls.as_ref().filter(|t| t.enable);
         if self.use_tls || effective_tls.is_some() {
             let tls = pg_tls_connector(effective_tls)?;
@@ -1640,6 +1633,27 @@ impl DriverPgTransport {
             });
             Ok(client)
         }
+    }
+
+    async fn dial(&self) -> Result<tokio_postgres::Client> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let addrs = crate::http_ssrf::resolve_and_validate_ssrf(&self.host, self.port, ssrf)
+                .await
+                .map_err(ConnectorError::Connection)?;
+            let mut last_err = None;
+            for addr in addrs {
+                let mut cfg = self.pg_config.clone();
+                cfg.hostaddr(addr.ip());
+                match self.dial_with_cfg(cfg).await {
+                    Ok(client) => return Ok(client),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            return Err(last_err.unwrap_or_else(|| {
+                ConnectorError::Connection("postgres connect failed".to_string())
+            }));
+        }
+        self.dial_with_cfg(self.pg_config.clone()).await
     }
 
     /// Execute one row's bound parameters through the driver's

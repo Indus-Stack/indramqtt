@@ -1859,7 +1859,8 @@ pub async fn build_connector_with_ssrf(
                 // unit tests only.
                 let transport = std::sync::Arc::new(
                     broker_connectors::LapinRabbitTransport::with_pool_size(&config.endpoint, config.pool_size)
-                        .map_err(|e| format!("invalid rabbitmq transport: {e}"))?,
+                        .map_err(|e| format!("invalid rabbitmq transport: {e}"))?
+                        .with_ssrf(ssrf.clone()),
                 );
                 let sink = broker_connectors::RabbitMqSink::new(config, transport)
                     .map_err(|e| format!("invalid rabbitmq sink: {e}"))?;
@@ -1889,7 +1890,8 @@ pub async fn build_connector_with_ssrf(
                         &config.connection_url,
                         config.pool_size,
                     )
-                    .map_err(|e| format!("invalid postgres transport: {e}"))?,
+                    .map_err(|e| format!("invalid postgres transport: {e}"))?
+                    .with_ssrf(ssrf.clone()),
                 );
                 let sink = broker_connectors::PostgreSqlSink::new(config, transport)
                     .map_err(|e| format!("invalid postgres sink: {e}"))?;
@@ -1905,7 +1907,8 @@ pub async fn build_connector_with_ssrf(
                     .map_err(|e| format!("invalid redis config: {e}"))?;
                 let transport = std::sync::Arc::new(
                     broker_connectors::DriverRedisTransport::new(&config.endpoint)
-                        .map_err(|e| format!("invalid redis transport: {e}"))?,
+                        .map_err(|e| format!("invalid redis transport: {e}"))?
+                        .with_ssrf(ssrf.clone()),
                 );
                 let sink = broker_connectors::RedisSink::new(config, transport)
                     .map_err(|e| format!("invalid redis sink: {e}"))?;
@@ -1924,7 +1927,8 @@ pub async fn build_connector_with_ssrf(
                         &config.connection_url,
                         config.pool_size,
                     )
-                    .map_err(|e| format!("invalid mysql transport: {e}"))?,
+                    .map_err(|e| format!("invalid mysql transport: {e}"))?
+                    .with_ssrf(ssrf.clone()),
                 );
                 let sink = broker_connectors::MySqlSink::new(config, transport)
                     .map_err(|e| format!("invalid mysql sink: {e}"))?;
