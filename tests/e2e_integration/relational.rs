@@ -1402,16 +1402,17 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             )
             .await;
             let m = &body["metrics"];
-            let settled = m["matched"].as_u64().unwrap_or(0) >= 1
-                && m["queuing"].as_u64().unwrap_or(0) >= 1
+            let matched = m["matched"].as_u64().unwrap_or(0);
+            let success = m["success"].as_u64().unwrap_or(0);
+            let failed = m["failed"].as_u64().unwrap_or(0);
+            let dropped = m["dropped"].as_u64().unwrap_or(0);
+            let queuing = m["queuing"].as_u64().unwrap_or(0);
+            let settled = matched >= 1
+                && queuing >= 1
                 && m["inflight"].as_u64().unwrap_or(0) == 0
-                && m["retried"].as_u64().unwrap_or(0) >= 1;
+                && m["retried"].as_u64().unwrap_or(0) >= 1
+                && success + failed + dropped + queuing == matched;
             if settled {
-                let matched = m["matched"].as_u64().unwrap_or(0);
-                let success = m["success"].as_u64().unwrap_or(0);
-                let failed = m["failed"].as_u64().unwrap_or(0);
-                let dropped = m["dropped"].as_u64().unwrap_or(0);
-                let queuing = m["queuing"].as_u64().unwrap_or(0);
                 assert!(
                     m.get("retried").and_then(|v| v.as_u64()).is_some(),
                     "{kind} {body}"
@@ -1470,16 +1471,17 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             )
             .await;
             let m = &body["metrics"];
-            let settled = m["matched"].as_u64().unwrap_or(0) >= 2
-                && m["queuing"].as_u64().unwrap_or(0) >= 2
+            let matched = m["matched"].as_u64().unwrap_or(0);
+            let success = m["success"].as_u64().unwrap_or(0);
+            let failed = m["failed"].as_u64().unwrap_or(0);
+            let dropped = m["dropped"].as_u64().unwrap_or(0);
+            let queuing = m["queuing"].as_u64().unwrap_or(0);
+            let settled = matched >= 2
+                && queuing >= 2
                 && m["inflight"].as_u64().unwrap_or(0) == 0
-                && m["retried"].as_u64().unwrap_or(0) >= 1;
+                && m["retried"].as_u64().unwrap_or(0) >= 1
+                && success + failed + dropped + queuing == matched;
             if settled {
-                let matched = m["matched"].as_u64().unwrap_or(0);
-                let success = m["success"].as_u64().unwrap_or(0);
-                let failed = m["failed"].as_u64().unwrap_or(0);
-                let dropped = m["dropped"].as_u64().unwrap_or(0);
-                let queuing = m["queuing"].as_u64().unwrap_or(0);
                 assert!(
                     m.get("retried").and_then(|v| v.as_u64()).is_some(),
                     "{kind} {body}"
@@ -1533,16 +1535,17 @@ async fn mv02a_relational_update_and_restart_for_all_kinds() {
             )
             .await;
             let m = &body["metrics"];
-            let settled = m["matched"].as_u64().unwrap_or(0) >= 3
-                && m["queuing"].as_u64().unwrap_or(0) >= 3
+            let matched = m["matched"].as_u64().unwrap_or(0);
+            let success = m["success"].as_u64().unwrap_or(0);
+            let failed = m["failed"].as_u64().unwrap_or(0);
+            let dropped = m["dropped"].as_u64().unwrap_or(0);
+            let queuing = m["queuing"].as_u64().unwrap_or(0);
+            let settled = matched >= 3
+                && queuing >= 3
                 && m["inflight"].as_u64().unwrap_or(0) == 0
-                && m["retried"].as_u64().unwrap_or(0) >= 1;
+                && m["retried"].as_u64().unwrap_or(0) >= 1
+                && success + failed + dropped + queuing == matched;
             if settled {
-                let matched = m["matched"].as_u64().unwrap_or(0);
-                let success = m["success"].as_u64().unwrap_or(0);
-                let failed = m["failed"].as_u64().unwrap_or(0);
-                let dropped = m["dropped"].as_u64().unwrap_or(0);
-                let queuing = m["queuing"].as_u64().unwrap_or(0);
                 assert!(
                     m.get("retried").and_then(|v| v.as_u64()).is_some(),
                     "{kind} {body}"
