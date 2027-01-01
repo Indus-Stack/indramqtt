@@ -84,8 +84,7 @@ flowchart LR
 | `replace` | 3 | Replace all occurrences. | `replace('aaa', 'a', 'b')` |
 | `split` | 2 | Split on a separator. | `split('a,b', ',')` |
 | `reverse` | 1 | Reverse characters. | `reverse('abc')` |
-| `substr` | 2-3 | Substring, 1-based start. | `substr('abcdef', 2, 3)` |
-| `substring` | 2-3 | Alias of `substr`. | `substring('abcdef', 2, 3)` |
+| `substring` | 2-3 | Substring, 1-based start. | `substring('abcdef', 1, 3)` |
 | `startswith` | 2 | Prefix check. | `startswith('abc', 'a')` |
 | `endswith` | 2 | Suffix check. | `endswith('abc', 'c')` |
 
@@ -110,7 +109,7 @@ flowchart LR
 | `parsejson` | 1 | Alias of `parse_json`. | `parsejson('{"a":1}')` |
 | `json_parse` | 1 | Alias of `parse_json`. | `json_parse('{"a":1}')` |
 | `array_create` | 0+ | Array from arguments. | `array_create(1, 2)` |
-| `array_position` | 2 | 1-based position, or null. | `array_position([1, 2], 2)` |
+| `array_position` | 2 | 0-based position, or -1 when absent. | `array_position([1, 2], 2)` |
 | `array_length` | 1 | Element count. | `array_length([1, 2])` |
 | `array_slice` | 3 | Slice, 1-based inclusive bounds. | `array_slice([1, 2, 3], 1, 2)` |
 | `array_concat` | 2 | Concatenate two arrays. | `array_concat([1], [2])` |
@@ -135,7 +134,7 @@ flowchart LR
 | `object` | 2 | Build object from keys array and values array. | `object(['a', 'b'], [1, 2])` |
 | `items` | 1 | Object to array of key-value pair arrays. | `items(obj)` |
 | `array_positions` | 2 | All 0-based positions of a value. | `array_positions([1, 2, 2, 3, 2], 2)` |
-| `array_last_position` | 2 | 1-based index of last match; 0 when absent. | `array_last_position([1, 2, 1], 1)` |
+| `array_last_position` | 2 | 0-based index of last match; -1 when absent. | `array_last_position([1, 2, 1], 1)` |
 | `array_shuffle` | 1 | Randomly permute array elements. | `array_shuffle([1, 2, 3])` |
 | `array_map` | 2 | Apply a scalar function to each element. | `array_map('abs', [-1, 2])` |
 
@@ -153,7 +152,7 @@ flowchart LR
 | `local_time` | 0 | Current local time. | `local_time()` |
 | `format_date` | 2 | Format epoch millis with a pattern. | `format_date(now(), 'yyyy-MM-dd')` |
 | `from_unix_time` | 1-2 | Epoch seconds to timestamp. | `from_unix_time(1700000000)` |
-| `date_parse` | 2 | Parse text with a pattern. | `date_parse('2024-01-01', 'yyyy-MM-dd')` |
+| `date_parse` | 2 | Parse text with a strftime pattern. | `date_parse('2024-01-02', '%Y-%m-%d')` |
 | `date_add` | 3 | Add n units to a timestamp. | `date_add(now(), 1, 'day')` |
 | `date_diff` | 3 | Difference in units. | `date_diff(t1, t2, 'hour')` |
 | `year` | 1 | Year of a timestamp. | `year(ts)` |
@@ -276,8 +275,8 @@ Aggregates need `GROUP BY` with a window. See [Rule SQL](./sql.md).
 | Function | Arity | What it does | Call shape |
 |---|---|---|---|
 | `event_time` | 0 | Event time of the record. | `event_time()` |
-| `meta` | 1 | Message metadata by key. | `meta('id')` |
-| `mqtt` | 1 | MQTT message field by key. | `mqtt('topic')` |
+| `meta` | 1 | Message metadata from `__meta__`/`meta` when present, else null (use `topic()` / `msgid()` for MQTT fields). | `meta('id')` |
+| `mqtt` | 1 | MQTT metadata from `__mqtt__`/`mqtt` when present, else null (use `topic()` / `msgid()` for MQTT fields). | `mqtt('topic')` |
 | `rule_id` | 0 | Id of the running rule. | `rule_id()` |
 | `window_end` | 0 | End bound of the window. | `window_end()` |
 | `window_start` | 0 | Start bound of the window. | `window_start()` |
@@ -415,7 +414,7 @@ These broker functions read the current message and client. They take no payload
 | `term_encode` | Encode a value to binary term form. | `term_encode(obj)` |
 | `term_decode` | Decode binary term form. | `term_decode(bytes)` |
 | `compress` | Compress input with zlib, gzip, flate, or zstd. | `compress('abc', 'zlib')` |
-| `decompress` | Decompress input with zlib, gzip, flate, or zstd. | `decompress('eJzT0yMAAGUAAM8=', 'zlib')` |
+| `decompress` | Decompress input with zlib, gzip, flate, or zstd. | `decompress('eJxLTEoGAAJNASc=', 'zlib')` |
 
 ## Date extras
 

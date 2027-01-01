@@ -323,6 +323,9 @@ pub struct StreamEvent {
     pub payload: Bytes,
     pub timestamp_millis: i64,
     pub client_id: Option<String>,
+    /// Tenant of the client that produced this event. `None` normalizes to
+    /// the default tenant.
+    pub tenant: Option<String>,
 }
 
 impl StreamEvent {
@@ -336,8 +339,75 @@ impl StreamEvent {
             payload,
             timestamp_millis,
             client_id: None,
+            tenant: None,
         }
     }
+}
+
+/// Per-tenant event cap so a reconnect storm in one tenant cannot fill the
+/// shared event queue for other tenants.
+pub const EVENT_QUEUE_PER_TENANT_CAP: usize = 128;
+
+/// Hard global ceiling across all tenants in the event queue.
+pub const EVENT_QUEUE_TOTAL_CAP: usize = 4096;
+
+/// Bounded, round-robin fair queue for rule event sources (`$events/*`).
+/// One tenant hitting `EVENT_QUEUE_PER_TENANT_CAP` drops only its own newest
+/// events; dequeue rotates across tenants so no noisy tenant starves others.
+#[derive(Default)]
+struct PerTenantEventQueue {
+    queues: HashMap<String, VecDeque<StreamEvent>>,
+    order: VecDeque<String>,
+    total_len: usize,
+}
+
+impl PerTenantEventQueue {
+    fn try_push(&mut self, tenant: &str, mut event: StreamEvent) -> bool {
+        if self.total_len >= EVENT_QUEUE_TOTAL_CAP {
+            return false;
+        }
+        let tenant_key = normalize_event_tenant(Some(tenant));
+        let queue = self.queues.entry(tenant_key.to_string()).or_default();
+        if queue.len() >= EVENT_QUEUE_PER_TENANT_CAP {
+            return false;
+        }
+        let was_empty = queue.is_empty();
+        event.tenant = Some(tenant_key.to_string());
+        queue.push_back(event);
+        self.total_len += 1;
+        if was_empty {
+            self.order.push_back(tenant_key.to_string());
+        }
+        true
+    }
+
+    fn try_dequeue(&mut self) -> Option<StreamEvent> {
+        while let Some(tenant_key) = self.order.pop_front() {
+            let Some(queue) = self.queues.get_mut(&tenant_key) else {
+                continue;
+            };
+            let Some(event) = queue.pop_front() else {
+                self.queues.remove(&tenant_key);
+                continue;
+            };
+            self.total_len = self.total_len.saturating_sub(1);
+            if queue.is_empty() {
+                self.queues.remove(&tenant_key);
+            } else {
+                self.order.push_back(tenant_key);
+            }
+            return Some(event);
+        }
+        None
+    }
+}
+
+#[inline]
+fn normalize_event_tenant(tenant: Option<&str>) -> &str {
+    tenant
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("default")
 }
 
 #[async_trait]
@@ -1453,6 +1523,15 @@ pub struct RuleEngine {
     ingress_sender: StreamSender,
     /// One live rule task per windowed rule (see [`RuleTask`]).
     rule_tasks: RwLock<HashMap<String, RuleTask>>,
+    /// Bounded per-rule state for stateful analytic functions (`acc_*`, `lag`,
+    /// `had_changed`, `changed_col`, `changed_cols`). Only populated for rules
+    /// whose parsed SQL contains an analytic call; stateless rules never touch
+    /// this map. Each entry is bounded to [`rekuiper_sql::RuleState::MAX_STATE_KEYS`].
+    analytic_states: RwLock<HashMap<String, Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>>>,
+    /// Bounded, round-robin fair queue for `$events/*` records isolated per tenant.
+    event_queue: parking_lot::Mutex<PerTenantEventQueue>,
+    /// Total `$events/*` records dropped because the tenant or global cap was reached.
+    event_dropped_total: AtomicU64,
     /// Windowed ingress records dropped because runtime admission failed
     /// (the rule task closed mid-admission). Counted with a warning; bus
     /// backpressure awaits capacity instead of dropping on full.
@@ -1935,6 +2014,9 @@ impl RuleEngine {
             stream_bus,
             ingress_sender,
             rule_tasks: RwLock::new(HashMap::new()),
+            analytic_states: RwLock::new(HashMap::new()),
+            event_queue: parking_lot::Mutex::new(PerTenantEventQueue::default()),
+            event_dropped_total: AtomicU64::new(0),
             window_executor: RwLock::new(None),
             runtime_feed_dropped: AtomicU64::new(0),
             window_channel_depth: AtomicUsize::new(window_channel_depth.max(1)),
@@ -1990,6 +2072,9 @@ impl RuleEngine {
             stream_bus,
             ingress_sender,
             rule_tasks: RwLock::new(HashMap::new()),
+            analytic_states: RwLock::new(HashMap::new()),
+            event_queue: parking_lot::Mutex::new(PerTenantEventQueue::default()),
+            event_dropped_total: AtomicU64::new(0),
             window_executor: RwLock::new(None),
             runtime_feed_dropped: AtomicU64::new(0),
             window_channel_depth: AtomicUsize::new(window_channel_depth.max(1)),
@@ -2640,6 +2725,7 @@ impl RuleEngine {
             task.sink_worker.abort();
         }
         self.rules.write().clear();
+        self.analytic_states.write().clear();
         self.next_id.store(1, Ordering::SeqCst);
         // Re-seeding replaces every rule, so the RQ-04 event flags and the
         // aggregate drain gate must clear too: stale flags from a prior seed
@@ -2816,6 +2902,7 @@ impl RuleEngine {
         }
         let removed = self.rules.write().remove(id).is_some();
         if removed {
+            self.analytic_states.write().remove(id);
             self.refresh_event_flags();
             self.persist()?;
         }
@@ -2973,6 +3060,9 @@ impl RuleEngine {
             task.sink_worker.abort();
         }
         self.rules.write().insert(id.to_string(), rule_arc.clone());
+        // Reset per-rule analytic state when a rule definition is replaced so
+        // stale state from the previous SQL never leaks into the new query.
+        self.analytic_states.write().remove(id);
         if rule_arc.enabled
             && rule_arc
                 .parsed_query
@@ -3061,10 +3151,15 @@ impl RuleEngine {
         self.event_any_selected.load(Ordering::Relaxed)
     }
 
-    /// Build and fire an event record for the given source.
+    /// Total `$events/*` records dropped by the bounded per-tenant event queue.
+    pub fn event_queue_dropped(&self) -> u64 {
+        self.event_dropped_total.load(Ordering::Relaxed)
+    }
+
+    /// Build and fire a tenant-scoped event record for the given source.
     /// Returns early if no rule selects this source (zero cost).
     /// The `build_record` closure is only called when the flag is set.
-    fn fire_event<F>(&self, source: EventSource, build_record: F)
+    fn fire_event_in_tenant<F>(&self, tenant: &str, source: EventSource, build_record: F)
     where
         F: FnOnce() -> serde_json::Map<String, serde_json::Value>,
     {
@@ -3078,14 +3173,23 @@ impl RuleEngine {
         // INVARIANT: event record is a broker-constructed map containing only JSON-serializable values.
         #[allow(clippy::expect_used)]
         let payload = Bytes::from(serde_json::to_vec(&record).expect("event record serializes"));
-        // Enqueue for deferred action execution only: matching, matchedCnt
-        // accounting and rule actions all happen once, in the drain loop of
-        // dispatch_ingress (the broker's publish path). fire_event itself
-        // stays synchronous and never snapshots the rule table.
-        let event = StreamEvent::new(topic, payload);
-        // Push to the bounded ingress queue for durability and deferred
-        // action execution; try_push never blocks.
-        let _ = self.input.try_push(event);
+        let mut event = StreamEvent::new(topic, payload);
+        event.client_id = record
+            .get("clientid")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        if !self.event_queue.lock().try_push(tenant, event) {
+            self.event_dropped_total.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Fire `$events/schema_validation_failed` inside the given tenant.
+    pub fn fire_schema_validation_failed_in_tenant(
+        &self,
+        tenant: &str,
+        record: serde_json::Map<String, serde_json::Value>,
+    ) {
+        self.fire_event_in_tenant(tenant, EventSource::SchemaValidationFailed, || record);
     }
 
     /// List all event sources served by this broker (RQ-04).
@@ -3106,7 +3210,12 @@ impl RuleEngine {
 
     /// Fire $events/client_connected
     pub fn fire_client_connected(&self, event: ClientConnectedEvent) {
-        self.fire_event(EventSource::ClientConnected, || {
+        self.fire_client_connected_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_connected inside a specific tenant.
+    pub fn fire_client_connected_in_tenant(&self, tenant: &str, event: ClientConnectedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientConnected, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3144,7 +3253,12 @@ impl RuleEngine {
 
     /// Fire $events/client_disconnected
     pub fn fire_client_disconnected(&self, event: ClientDisconnectedEvent) {
-        self.fire_event(EventSource::ClientDisconnected, || {
+        self.fire_client_disconnected_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_disconnected inside a specific tenant.
+    pub fn fire_client_disconnected_in_tenant(&self, tenant: &str, event: ClientDisconnectedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientDisconnected, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3172,7 +3286,12 @@ impl RuleEngine {
 
     /// Fire $events/client_connack
     pub fn fire_client_connack(&self, event: ClientConnackEvent) {
-        self.fire_event(EventSource::ClientConnack, || {
+        self.fire_client_connack_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_connack inside a specific tenant.
+    pub fn fire_client_connack_in_tenant(&self, tenant: &str, event: ClientConnackEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientConnack, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3198,7 +3317,16 @@ impl RuleEngine {
 
     /// Fire $events/client_check_authz_complete
     pub fn fire_client_check_authz_complete(&self, event: ClientCheckAuthzCompleteEvent) {
-        self.fire_event(EventSource::ClientCheckAuthzComplete, || {
+        self.fire_client_check_authz_complete_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_check_authz_complete inside a specific tenant.
+    pub fn fire_client_check_authz_complete_in_tenant(
+        &self,
+        tenant: &str,
+        event: ClientCheckAuthzCompleteEvent,
+    ) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientCheckAuthzComplete, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3233,7 +3361,12 @@ impl RuleEngine {
 
     /// Fire $events/session_subscribed
     pub fn fire_session_subscribed(&self, event: SessionSubscribedEvent) {
-        self.fire_event(EventSource::SessionSubscribed, || {
+        self.fire_session_subscribed_in_tenant("default", event);
+    }
+
+    /// Fire $events/session_subscribed inside a specific tenant.
+    pub fn fire_session_subscribed_in_tenant(&self, tenant: &str, event: SessionSubscribedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::SessionSubscribed, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3262,7 +3395,16 @@ impl RuleEngine {
 
     /// Fire $events/session_unsubscribed
     pub fn fire_session_unsubscribed(&self, event: SessionUnsubscribedEvent) {
-        self.fire_event(EventSource::SessionUnsubscribed, || {
+        self.fire_session_unsubscribed_in_tenant("default", event);
+    }
+
+    /// Fire $events/session_unsubscribed inside a specific tenant.
+    pub fn fire_session_unsubscribed_in_tenant(
+        &self,
+        tenant: &str,
+        event: SessionUnsubscribedEvent,
+    ) {
+        self.fire_event_in_tenant(tenant, EventSource::SessionUnsubscribed, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3281,7 +3423,12 @@ impl RuleEngine {
 
     /// Fire $events/message_delivered
     pub fn fire_message_delivered(&self, event: MessageDeliveredEvent) {
-        self.fire_event(EventSource::MessageDelivered, || {
+        self.fire_message_delivered_in_tenant("default", event);
+    }
+
+    /// Fire $events/message_delivered inside a specific tenant.
+    pub fn fire_message_delivered_in_tenant(&self, tenant: &str, event: MessageDeliveredEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::MessageDelivered, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3312,7 +3459,12 @@ impl RuleEngine {
 
     /// Fire $events/message_acked
     pub fn fire_message_acked(&self, event: MessageAckedEvent) {
-        self.fire_event(EventSource::MessageAcked, || {
+        self.fire_message_acked_in_tenant("default", event);
+    }
+
+    /// Fire $events/message_acked inside a specific tenant.
+    pub fn fire_message_acked_in_tenant(&self, tenant: &str, event: MessageAckedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::MessageAcked, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3339,7 +3491,12 @@ impl RuleEngine {
 
     /// Fire $events/message_dropped
     pub fn fire_message_dropped(&self, event: MessageDroppedEvent) {
-        self.fire_event(EventSource::MessageDropped, || {
+        self.fire_message_dropped_in_tenant("default", event);
+    }
+
+    /// Fire $events/message_dropped inside a specific tenant.
+    pub fn fire_message_dropped_in_tenant(&self, tenant: &str, event: MessageDroppedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::MessageDropped, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3369,7 +3526,12 @@ impl RuleEngine {
 
     /// Fire $events/delivery_dropped
     pub fn fire_delivery_dropped(&self, event: DeliveryDroppedEvent) {
-        self.fire_event(EventSource::DeliveryDropped, || {
+        self.fire_delivery_dropped_in_tenant("default", event);
+    }
+
+    /// Fire $events/delivery_dropped inside a specific tenant.
+    pub fn fire_delivery_dropped_in_tenant(&self, tenant: &str, event: DeliveryDroppedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::DeliveryDropped, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -4099,6 +4261,28 @@ async fn rule_sink_loop(mut sink_rx: mpsc::Receiver<SinkRow>, bridge: BrokerRule
 const EVENT_DRAIN_LIMIT: u32 = 64;
 
 impl RuleEngine {
+    fn rule_analytic_state(
+        &self,
+        rule: &Rule,
+    ) -> Option<Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>> {
+        let stmt = rule.parsed_query.as_ref()?;
+        if !std_eval::stmt_has_stateful_fn(stmt) {
+            return None;
+        }
+        if let Some(existing) = self.analytic_states.read().get(&rule.id).cloned() {
+            return Some(existing);
+        }
+        let mut states = self.analytic_states.write();
+        Some(
+            states
+                .entry(rule.id.clone())
+                .or_insert_with(|| {
+                    Arc::new(parking_lot::Mutex::new(rekuiper_sql::RuleState::new()))
+                })
+                .clone(),
+        )
+    }
+
     /// Execute every enabled rule whose filter matches `topic` in the
     /// default tenant. Pre-tenancy callers use this; it keeps their
     /// behaviour. Tenant callers use `dispatch_ingress_in_tenant`.
@@ -4293,19 +4477,21 @@ impl RuleEngine {
             let Some(sender) = sender_meta.as_ref() else {
                 continue;
             };
-            let outputs = match apply_rule(rule, topic, payload, qos, sender) {
-                std_eval::RuleEvalOutcome::Rows(rows) => rows,
-                std_eval::RuleEvalOutcome::NoResult => {
-                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                    rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-                std_eval::RuleEvalOutcome::Exception => {
-                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                    rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-            };
+            let analytic_state = self.rule_analytic_state(rule);
+            let outputs =
+                match apply_rule(rule, topic, payload, qos, sender, analytic_state.as_ref()) {
+                    std_eval::RuleEvalOutcome::Rows(rows) => rows,
+                    std_eval::RuleEvalOutcome::NoResult => {
+                        rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                        rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    std_eval::RuleEvalOutcome::Exception => {
+                        rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                        rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                };
             rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
             for data in outputs {
                 run_actions_in_tenant(
@@ -4385,19 +4571,20 @@ impl RuleEngine {
         disabled: &HashSet<String>,
         action_metrics: &HashMap<String, Arc<ActionMetrics>>,
     ) {
-        // Kernel events carry no tenant. Only rules of the default
-        // tenant react to them, so a tenant rule never sees them.
-        let tenant = "default";
+        // Drain queued per-tenant events fairly (round-robin). Each event
+        // matches rules in its own tenant plus global rules in `default`.
         let mut drained = 0u32;
         while drained < EVENT_DRAIN_LIMIT {
-            if let Some(event) = self.input.try_dequeue().await {
+            let next_event = self.event_queue.lock().try_dequeue();
+            if let Some(event) = next_event {
+                let event_tenant = normalize_event_tenant(event.tenant.as_deref());
                 let matched_evt: Vec<Arc<Rule>> = {
                     let rules = self.rules.read();
                     rules
                         .values()
                         .filter(|r| {
                             r.enabled
-                                && (r.tenant == tenant || r.tenant == "default")
+                                && (r.tenant == event_tenant || r.tenant == "default")
                                 && rule_matches_ingress(r, &event.topic)
                         })
                         .cloned()
@@ -4419,12 +4606,14 @@ impl RuleEngine {
                         clientid: event.client_id.clone(),
                         ..Default::default()
                     };
+                    let analytic_state = self.rule_analytic_state(rule);
                     let outputs = match apply_rule(
                         rule,
                         &event.topic,
                         &event.payload,
                         QoS::AtMostOnce,
                         &event_sender,
+                        analytic_state.as_ref(),
                     ) {
                         std_eval::RuleEvalOutcome::Rows(rows) => rows,
                         std_eval::RuleEvalOutcome::NoResult => {
@@ -4461,7 +4650,7 @@ impl RuleEngine {
                 }
                 if !windowed_for_event.is_empty() {
                     self.feed_rule_runtime(
-                        tenant,
+                        event_tenant,
                         &windowed_for_event,
                         &event.topic,
                         &event.payload,
@@ -6149,6 +6338,8 @@ pub fn try_evaluate_in_tenant(
                     };
                     let _guard = stdlib::RuleContextGuard::enter(ctx);
                     if is_std {
+                        let ephemeral_state = std_eval::stmt_has_stateful_fn(&stmt)
+                            .then(rekuiper_sql::RuleState::new);
                         match std_eval::eval_std_select(
                             &stmt,
                             &record,
@@ -6157,6 +6348,7 @@ pub fn try_evaluate_in_tenant(
                             has_wildcard,
                             &explicit_keys,
                             payload_is_object,
+                            ephemeral_state.as_ref(),
                         )? {
                             Some(value) => Ok((true, Some(value))),
                             None => Ok((false, None)),
@@ -6344,6 +6536,7 @@ fn apply_rule(
     payload: &Bytes,
     qos: QoS,
     sender: &IngressSenderMeta,
+    analytic_state: Option<&Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>>,
 ) -> std_eval::RuleEvalOutcome {
     let stmt = match rule.parsed_query.as_ref() {
         Some(stmt) => stmt,
@@ -6377,11 +6570,18 @@ fn apply_rule(
         }
         let mut out = Vec::with_capacity(rows.len());
         for mut row in rows {
-            for key in ["clientid", "username", "id", "peerhost"] {
-                if injected.iter().any(|k| k == key)
-                    && !rule.std_explicit_keys.iter().any(|k| k == key)
-                {
-                    row.shift_remove(key);
+            // When `DO` is present, `expand_foreach_rows` builds a fresh row
+            // containing only the fields the user named, so every user-aliased
+            // field (including `id`, `clientid`, `username`, `topic`, `qos`,
+            // `payload`, `peerhost`) must stay. Only strip injected sender
+            // metadata when `DO` is omitted.
+            if plan.fields.is_none() {
+                for key in ["clientid", "username", "id", "peerhost"] {
+                    if injected.iter().any(|k| k == key)
+                        && !rule.std_explicit_keys.iter().any(|k| k == key)
+                    {
+                        row.shift_remove(key);
+                    }
                 }
             }
             if let Ok(bytes) = serde_json::to_vec(&serde_json::Value::Object(row)) {
@@ -6403,6 +6603,7 @@ fn apply_rule(
             &rule.tenant,
             Some(topic),
             Some(qos),
+            analytic_state,
         );
     }
     let (record, injected, payload_is_object) =
@@ -6428,6 +6629,7 @@ fn apply_rule(
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
+    let state_guard = analytic_state.map(|s| s.lock());
     let value = match std_eval::eval_std_select(
         stmt,
         &record,
@@ -6436,6 +6638,7 @@ fn apply_rule(
         rule.std_has_wildcard,
         &rule.std_explicit_keys,
         payload_is_object,
+        state_guard.as_deref(),
     ) {
         Ok(Some(val)) => val,
         Ok(None) => return std_eval::RuleEvalOutcome::NoResult,
@@ -6488,6 +6691,7 @@ fn apply_sql(
     tenant: &str,
     topic: Option<&Topic>,
     qos: Option<QoS>,
+    analytic_state: Option<&Arc<parking_lot::Mutex<rekuiper_sql::RuleState>>>,
 ) -> std_eval::RuleEvalOutcome {
     let stmt = match parsed {
         None => return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]),
@@ -6509,7 +6713,16 @@ fn apply_sql(
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
-    let projected = Evaluator::eval_select(stmt, &record);
+    let projected = if let Some(state_lock) = analytic_state {
+        let state = state_lock.lock();
+        let row = Evaluator::eval_select_filtered_stateful_fallible(stmt, &record, &state)
+            .ok()
+            .flatten();
+        std_eval::enforce_state_bound(&state);
+        row
+    } else {
+        Evaluator::eval_select(stmt, &record)
+    };
     if stdlib::current_eval_failed() {
         return std_eval::RuleEvalOutcome::Exception;
     }

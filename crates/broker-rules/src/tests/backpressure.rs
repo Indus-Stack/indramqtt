@@ -13,12 +13,14 @@ async fn test_event_input_mock() {
         payload: Bytes::from_static(b"{\"temp\": 23}"),
         timestamp_millis: 1700000000,
         client_id: Some("c1".to_string()),
+        tenant: None,
     };
     let event2 = StreamEvent {
         topic: Topic::new("sensors/temp").unwrap(),
         payload: Bytes::from_static(b"{\"temp\": 24}"),
         timestamp_millis: 1700000001,
         client_id: Some("c1".to_string()),
+        tenant: None,
     };
 
     let outcome1 = EventInput::push(input.as_ref(), event1).await.unwrap();
@@ -38,6 +40,7 @@ async fn test_event_input_mock() {
         payload: Bytes::from_static(b"{\"temp\": 25}"),
         timestamp_millis: 1700000002,
         client_id: Some("c1".to_string()),
+        tenant: None,
     };
     let outcome3 = EventInput::push(input.as_ref(), event3).await.unwrap();
     assert_eq!(outcome3, PushOutcome::Enqueued);
@@ -422,6 +425,7 @@ async fn test_spill_workload_timings() {
             payload: Bytes::from(payload.into_bytes()),
             timestamp_millis: 1700000000,
             client_id: None,
+            tenant: None,
         };
         assert_eq!(
             input_base.push(event).await.expect("memory admits"),
@@ -458,6 +462,7 @@ async fn test_spill_workload_timings() {
             payload: Bytes::from(payload.into_bytes()),
             timestamp_millis: 1700000000,
             client_id: None,
+            tenant: None,
         };
         match input.push(event).await.expect("spill admits") {
             PushOutcome::Enqueued => {}

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::{BrokerFrame, OpCode, Shared};
 use broker_observability::Metrics;
 use broker_protocol::{QoS, Topic};
-use broker_rules::{RuleEngine, StreamEvent};
+use broker_rules::RuleEngine;
 use broker_session::Session;
 
 /// Rejection reason code sent in DISCONNECT on validation failure.
@@ -91,6 +91,7 @@ pub async fn validate_publish(
 
 /// Validates republished message from a rule action.
 pub async fn validate_republish(
+    tenant: &str,
     topic: &str,
     payload: &[u8],
     metrics: &Metrics,
@@ -122,7 +123,7 @@ pub async fn validate_republish(
                 );
             }
 
-            fire_republish_failed_event(engine, topic, payload, &validation_name);
+            fire_republish_failed_event(engine, tenant, topic, payload, &validation_name);
 
             if failure_action == "ignore" {
                 Ok(())
@@ -187,14 +188,22 @@ fn fire_validation_failed_event(
         serde_json::Value::String(validation.to_string()),
     );
 
-    let record_bytes = Bytes::from(serde_json::to_vec(&map).unwrap_or_default());
-    if let Ok(event_topic) = Topic::new("$events/schema_validation_failed".to_string()) {
-        let stream_event = StreamEvent::new(event_topic, record_bytes);
-        let _ = shared.engine.input().try_push(stream_event);
-    }
+    let tenant = publisher_session
+        .as_ref()
+        .map(|session| session.tenant_id.read().clone())
+        .unwrap_or_else(|| "default".to_string());
+    shared
+        .engine
+        .fire_schema_validation_failed_in_tenant(&tenant, map);
 }
 
-fn fire_republish_failed_event(engine: &RuleEngine, topic: &str, payload: &[u8], validation: &str) {
+fn fire_republish_failed_event(
+    engine: &RuleEngine,
+    tenant: &str,
+    topic: &str,
+    payload: &[u8],
+    validation: &str,
+) {
     let publish_received_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -224,11 +233,7 @@ fn fire_republish_failed_event(engine: &RuleEngine, topic: &str, payload: &[u8],
         serde_json::Value::String(validation.to_string()),
     );
 
-    let record_bytes = Bytes::from(serde_json::to_vec(&map).unwrap_or_default());
-    if let Ok(event_topic) = Topic::new("$events/schema_validation_failed".to_string()) {
-        let stream_event = StreamEvent::new(event_topic, record_bytes);
-        let _ = engine.input().try_push(stream_event);
-    }
+    engine.fire_schema_validation_failed_in_tenant(tenant, map);
 }
 
 fn order_validation_disconnect(shared: &Shared, conn_id: u64) {

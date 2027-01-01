@@ -1378,32 +1378,32 @@ async fn apply_bind_request(
             .as_ref()
             .map(|s| s.tenant_id.read().clone())
             .unwrap_or_else(|| broker_session::tenant::DEFAULT_TENANT_ID.to_string());
-        if is_default_tenant(tenant.as_str()) {
-            let connected_at_ms = session
-                .and_then(|s| *s.connected_at_ms.read())
-                .unwrap_or_else(now_ms);
-            shared
-                .engine
-                .fire_client_connected(broker_rules::ClientConnectedEvent {
-                    client_id: req.client_id.clone(),
-                    username: req.username.clone(),
-                    peerhost: req.peerhost.clone(),
-                    keepalive: req.keepalive_secs,
-                    proto_ver: req.protocol_version,
-                    clean_start: req.clean_start,
-                    conn_ack_code: return_code,
-                    connected_at: i64::try_from(connected_at_ms).unwrap_or(i64::MAX),
-                });
-            shared
-                .engine
-                .fire_client_connack(broker_rules::ClientConnackEvent {
-                    client_id: req.client_id.clone(),
-                    username: req.username.clone(),
-                    peerhost: req.peerhost.clone(),
-                    return_code,
-                    session_present,
-                });
-        }
+        let connected_at_ms = session
+            .and_then(|s| *s.connected_at_ms.read())
+            .unwrap_or_else(now_ms);
+        shared.engine.fire_client_connected_in_tenant(
+            tenant.as_str(),
+            broker_rules::ClientConnectedEvent {
+                client_id: req.client_id.clone(),
+                username: req.username.clone(),
+                peerhost: req.peerhost.clone(),
+                keepalive: req.keepalive_secs,
+                proto_ver: req.protocol_version,
+                clean_start: req.clean_start,
+                conn_ack_code: return_code,
+                connected_at: i64::try_from(connected_at_ms).unwrap_or(i64::MAX),
+            },
+        );
+        shared.engine.fire_client_connack_in_tenant(
+            tenant.as_str(),
+            broker_rules::ClientConnackEvent {
+                client_id: req.client_id.clone(),
+                username: req.username.clone(),
+                peerhost: req.peerhost.clone(),
+                return_code,
+                session_present,
+            },
+        );
     }
     reply
 }
@@ -4276,19 +4276,20 @@ fn fire_delivery_dropped_on_route_fail(
     }) else {
         return;
     };
-    if !session.tenant_is_default.load(Ordering::Relaxed) {
-        return;
-    }
+    let tenant = session.tenant_id.read().clone();
     let username = session.username.read().clone();
     let peerhost = session.peerhost.read().clone();
-    engine.fire_delivery_dropped(broker_rules::DeliveryDroppedEvent {
-        client_id: session.client_id.clone(),
-        username,
-        peerhost,
-        topic,
-        qos,
-        reason: reason.to_string(),
-    });
+    engine.fire_delivery_dropped_in_tenant(
+        &tenant,
+        broker_rules::DeliveryDroppedEvent {
+            client_id: session.client_id.clone(),
+            username,
+            peerhost,
+            topic,
+            qos,
+            reason: reason.to_string(),
+        },
+    );
 }
 
 /// Route one PublishIn fan-out and note slow backpressure (F1-03, T-73;
@@ -6116,6 +6117,7 @@ impl BrokerSink for InMemoryBrokerSink {
         retain: bool,
     ) -> Result<(), broker_rules::RuleEngineError> {
         schema_validation::validate_republish(
+            tenant,
             topic.as_str(),
             &payload,
             &self.metrics,
@@ -6141,6 +6143,7 @@ impl BrokerSink for InMemoryBrokerSink {
         message: broker_rules::RepublishMessage,
     ) -> Result<(), broker_rules::RuleEngineError> {
         schema_validation::validate_republish(
+            tenant,
             message.topic.as_str(),
             &message.payload,
             &self.metrics,
@@ -7107,12 +7110,12 @@ async fn apply_subscribe(
             if shared
                 .engine
                 .is_event_source_selected(broker_rules::EventSource::ClientCheckAuthzComplete)
-                && is_default_tenant(&tenant)
             {
                 if let Some(session) = owner.as_ref() {
                     let username = session.username.read().clone();
                     let peerhost = session.peerhost.read().clone();
-                    shared.engine.fire_client_check_authz_complete(
+                    shared.engine.fire_client_check_authz_complete_in_tenant(
+                        &tenant,
                         broker_rules::ClientCheckAuthzCompleteEvent {
                             client_id: client_id.clone(),
                             username,
@@ -7160,12 +7163,12 @@ async fn apply_subscribe(
                     {
                         if shared.engine.is_event_source_selected(
                             broker_rules::EventSource::ClientCheckAuthzComplete,
-                        ) && is_default_tenant(&tenant)
-                        {
+                        ) {
                             if let Some(session) = owner.as_ref() {
                                 let username = session.username.read().clone();
                                 let peerhost = session.peerhost.read().clone();
-                                shared.engine.fire_client_check_authz_complete(
+                                shared.engine.fire_client_check_authz_complete_in_tenant(
+                                    &tenant,
                                     broker_rules::ClientCheckAuthzCompleteEvent {
                                         client_id: client_id.clone(),
                                         username,
@@ -7572,12 +7575,12 @@ async fn apply_subscribe(
         if shared
             .engine
             .is_event_source_selected(broker_rules::EventSource::ClientCheckAuthzComplete)
-            && is_default_tenant(&tenant)
         {
             if let Some(session) = owner.as_ref() {
                 let username = session.username.read().clone();
                 let peerhost = session.peerhost.read().clone();
-                shared.engine.fire_client_check_authz_complete(
+                shared.engine.fire_client_check_authz_complete_in_tenant(
+                    &tenant,
                     broker_rules::ClientCheckAuthzCompleteEvent {
                         client_id: client_id.clone(),
                         username,
@@ -7595,14 +7598,13 @@ async fn apply_subscribe(
         if shared
             .engine
             .is_event_source_selected(broker_rules::EventSource::SessionSubscribed)
-            && is_default_tenant(&tenant)
         {
             if let Some(session) = owner.as_ref() {
                 let username = session.username.read().clone();
                 let peerhost = session.peerhost.read().clone();
-                shared
-                    .engine
-                    .fire_session_subscribed(broker_rules::SessionSubscribedEvent {
+                shared.engine.fire_session_subscribed_in_tenant(
+                    &tenant,
+                    broker_rules::SessionSubscribedEvent {
                         client_id: client_id.clone(),
                         username,
                         peerhost,
@@ -7611,7 +7613,8 @@ async fn apply_subscribe(
                         nl: u8::from(no_local),
                         rap: u8::from(rap),
                         rh,
-                    });
+                    },
+                );
             }
         }
         retained.extend(filter_retained);
@@ -7724,19 +7727,19 @@ async fn apply_unsubscribe(frame: &BrokerFrame, shared: &Shared) -> Option<Broke
         if shared
             .engine
             .is_event_source_selected(broker_rules::EventSource::SessionUnsubscribed)
-            && is_default_tenant(&tenant)
         {
             {
                 let username = session.username.read().clone();
                 let peerhost = session.peerhost.read().clone();
-                shared
-                    .engine
-                    .fire_session_unsubscribed(broker_rules::SessionUnsubscribedEvent {
+                shared.engine.fire_session_unsubscribed_in_tenant(
+                    &tenant,
+                    broker_rules::SessionUnsubscribedEvent {
                         client_id: client_id.clone(),
                         username,
                         peerhost,
                         topic: inner.as_str().to_string(),
-                    });
+                    },
+                );
             }
         }
         shared
@@ -8553,9 +8556,9 @@ async fn apply_publish(
             if shared
                 .engine
                 .is_event_source_selected(broker_rules::EventSource::ClientCheckAuthzComplete)
-                && is_default_tenant(tenant)
             {
-                shared.engine.fire_client_check_authz_complete(
+                shared.engine.fire_client_check_authz_complete_in_tenant(
+                    tenant,
                     broker_rules::ClientCheckAuthzCompleteEvent {
                         client_id: publisher.clone(),
                         username: username.clone(),
@@ -8611,9 +8614,9 @@ async fn apply_publish(
                     {
                         if shared.engine.is_event_source_selected(
                             broker_rules::EventSource::ClientCheckAuthzComplete,
-                        ) && is_default_tenant(tenant)
-                        {
-                            shared.engine.fire_client_check_authz_complete(
+                        ) {
+                            shared.engine.fire_client_check_authz_complete_in_tenant(
+                                tenant,
                                 broker_rules::ClientCheckAuthzCompleteEvent {
                                     client_id: publisher.clone(),
                                     username: username.clone(),
@@ -8686,9 +8689,9 @@ async fn apply_publish(
                 {
                     if shared.engine.is_event_source_selected(
                         broker_rules::EventSource::ClientCheckAuthzComplete,
-                    ) && is_default_tenant(tenant)
-                    {
-                        shared.engine.fire_client_check_authz_complete(
+                    ) {
+                        shared.engine.fire_client_check_authz_complete_in_tenant(
+                            tenant,
                             broker_rules::ClientCheckAuthzCompleteEvent {
                                 client_id: publisher.clone(),
                                 username,
@@ -8731,7 +8734,6 @@ async fn apply_publish(
         if shared
             .engine
             .is_event_source_selected(broker_rules::EventSource::ClientCheckAuthzComplete)
-            && is_default_tenant(tenant)
         {
             let (username, peerhost) = match publisher_session.as_ref() {
                 Some(session) => (
@@ -8751,7 +8753,8 @@ async fn apply_publish(
             } else {
                 "local"
             };
-            shared.engine.fire_client_check_authz_complete(
+            shared.engine.fire_client_check_authz_complete_in_tenant(
+                tenant,
                 broker_rules::ClientCheckAuthzCompleteEvent {
                     client_id: publisher.clone(),
                     username,
@@ -8786,7 +8789,6 @@ async fn apply_publish(
         if shared
             .engine
             .is_event_source_selected(broker_rules::EventSource::MessageDropped)
-            && is_default_tenant(tenant)
         {
             let (client_id, username, peerhost) = match publisher_session.as_ref() {
                 Some(session) => (
@@ -8796,9 +8798,9 @@ async fn apply_publish(
                 ),
                 None => (String::new(), None, None),
             };
-            shared
-                .engine
-                .fire_message_dropped(broker_rules::MessageDroppedEvent {
+            shared.engine.fire_message_dropped_in_tenant(
+                tenant,
+                broker_rules::MessageDroppedEvent {
                     client_id,
                     username,
                     peerhost,
@@ -8806,7 +8808,8 @@ async fn apply_publish(
                     qos: qos_raw,
                     reason: "quota_exceeded".to_string(),
                     pub_props: v5_props.to_pub_props_json(),
-                });
+                },
+            );
         }
         let protocol_version = publisher_session
             .as_ref()
@@ -10327,12 +10330,11 @@ fn build_downlink_frames_with_publisher_and_props(
                                     use broker_rules::EventSource;
                                     if engine
                                         .is_event_source_selected(EventSource::MessageDelivered)
-                                        && is_default_tenant(&sub.tenant)
-                                        && is_default_tenant(publisher_tenant)
                                     {
                                         let username = session.username.read().clone();
                                         let peerhost = session.peerhost.read().clone();
-                                        engine.fire_message_delivered(
+                                        engine.fire_message_delivered_in_tenant(
+                                            &sub.tenant,
                                             broker_rules::MessageDeliveredEvent {
                                                 client_id: sub.client_id.to_string(),
                                                 username,
@@ -10394,12 +10396,11 @@ fn build_downlink_frames_with_publisher_and_props(
                                 if let Some(engine) = engine {
                                     use broker_rules::EventSource;
                                     if engine.is_event_source_selected(EventSource::MessageDropped)
-                                        && is_default_tenant(&sub.tenant)
-                                        && is_default_tenant(publisher_tenant)
                                     {
                                         let username = session.username.read().clone();
                                         let peerhost = session.peerhost.read().clone();
-                                        engine.fire_message_dropped(
+                                        engine.fire_message_dropped_in_tenant(
+                                            &sub.tenant,
                                             broker_rules::MessageDroppedEvent {
                                                 client_id: sub.client_id.to_string(),
                                                 username,
@@ -10440,11 +10441,9 @@ fn build_downlink_frames_with_publisher_and_props(
                     if want_events {
                         if let Some(engine) = engine {
                             use broker_rules::EventSource;
-                            if engine.is_event_source_selected(EventSource::MessageDelivered)
-                                && is_default_tenant(&sub.tenant)
-                                && is_default_tenant(publisher_tenant)
-                            {
-                                engine.fire_message_delivered(
+                            if engine.is_event_source_selected(EventSource::MessageDelivered) {
+                                engine.fire_message_delivered_in_tenant(
+                                    &sub.tenant,
                                     broker_rules::MessageDeliveredEvent {
                                         client_id: sub.client_id.to_string(),
                                         username: None,
@@ -10770,17 +10769,17 @@ fn apply_unbind(frame: &BrokerFrame, shared: &Shared) {
         if shared
             .engine
             .is_event_source_selected(broker_rules::EventSource::ClientDisconnected)
-            && is_default_tenant(&event_tenant)
         {
-            shared
-                .engine
-                .fire_client_disconnected(broker_rules::ClientDisconnectedEvent {
+            shared.engine.fire_client_disconnected_in_tenant(
+                &event_tenant,
+                broker_rules::ClientDisconnectedEvent {
                     client_id: client_id.clone(),
                     username,
                     peerhost,
                     reason: "normal".to_string(),
                     disconnect_code: None,
-                });
+                },
+            );
         }
     }
     shared.conns.unregister(frame.header.conn_id);
@@ -10897,17 +10896,17 @@ async fn apply_disconnect(frame: &BrokerFrame, shared: &Shared) -> Vec<(u64, Bro
     if shared
         .engine
         .is_event_source_selected(broker_rules::EventSource::ClientDisconnected)
-        && is_default_tenant(&tenant)
     {
-        shared
-            .engine
-            .fire_client_disconnected(broker_rules::ClientDisconnectedEvent {
+        shared.engine.fire_client_disconnected_in_tenant(
+            &tenant,
+            broker_rules::ClientDisconnectedEvent {
                 client_id: client_id.clone(),
                 username: username.clone(),
                 peerhost: peerhost.clone(),
                 reason: "tcp_close".to_string(),
                 disconnect_code: None,
-            });
+            },
+        );
     }
     let Some(will) = will else {
         return Vec::new();
@@ -11070,20 +11069,21 @@ fn apply_puback(frame: &BrokerFrame, shared: &Shared) {
     if shared
         .engine
         .is_event_source_selected(broker_rules::EventSource::MessageAcked)
-        && session.tenant_is_default.load(Ordering::Relaxed)
     {
+        let tenant = session.tenant_id.read().clone();
         let username = session.username.read().clone();
         let peerhost = session.peerhost.read().clone();
-        shared
-            .engine
-            .fire_message_acked(broker_rules::MessageAckedEvent {
+        shared.engine.fire_message_acked_in_tenant(
+            &tenant,
+            broker_rules::MessageAckedEvent {
                 client_id: session.client_id.clone(),
                 username,
                 peerhost,
                 topic: entry.topic.to_string(),
                 qos: u8::from(entry.qos),
                 msg_id: packet_id,
-            });
+            },
+        );
     }
     // Honour `enable=false`: recording is gated on the flag the API
     // exposes, read atomically with no lock.

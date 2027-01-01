@@ -474,3 +474,578 @@ fn test_fallback_sql_depth_bound_rejects_objects_lexer_tricks_and_unions() {
         );
     }
 }
+
+async fn run_seq(sql: &str, payloads: &[&str]) -> Vec<serde_json::Value> {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let (sink, sink_obj) = sql_rule(&engine, sql, "out/stateful");
+    let topic = Topic::new("sensors/s1").unwrap();
+    for p in payloads {
+        engine
+            .dispatch_ingress(
+                &topic,
+                &Bytes::from(p.to_string()),
+                QoS::AtMostOnce,
+                &sink_obj,
+            )
+            .await;
+    }
+    published_json(&sink)
+}
+
+#[tokio::test]
+async fn test_stateful_all_15_functions_persist_across_messages() {
+    let seq = [
+        r#"{"v":5,"k":"a","ts":1}"#,
+        r#"{"v":5,"k":"b","ts":3}"#,
+        r#"{"v":8,"k":"a","ts":2}"#,
+        r#"{"v":8,"k":"c","ts":5}"#,
+        r#"{"v":3,"k":"b","ts":4}"#,
+    ];
+
+    // 1. acc_sum
+    let rows = run_seq(r#"SELECT acc_sum(payload.v) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<i64> = rows.iter().map(|r| r["r"].as_i64().unwrap()).collect();
+    assert_eq!(got, vec![5, 10, 18, 26, 29], "acc_sum");
+
+    // 2. acc_count
+    let rows = run_seq(r#"SELECT acc_count(v) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<i64> = rows.iter().map(|r| r["r"].as_i64().unwrap()).collect();
+    assert_eq!(got, vec![1, 2, 3, 4, 5], "acc_count");
+
+    // 3. acc_avg
+    let rows = run_seq(r#"SELECT acc_avg(v) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<f64> = rows.iter().map(|r| r["r"].as_f64().unwrap()).collect();
+    assert_eq!(got, vec![5.0, 5.0, 6.0, 6.5, 5.8], "acc_avg");
+
+    // 4. acc_min
+    let rows = run_seq(r#"SELECT acc_min(v) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<i64> = rows.iter().map(|r| r["r"].as_i64().unwrap()).collect();
+    assert_eq!(got, vec![5, 5, 5, 5, 3], "acc_min");
+
+    // 5. acc_max
+    let rows = run_seq(r#"SELECT acc_max(v) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<i64> = rows.iter().map(|r| r["r"].as_i64().unwrap()).collect();
+    assert_eq!(got, vec![5, 5, 8, 8, 8], "acc_max");
+
+    // 6. acc_min_by
+    let rows = run_seq(r#"SELECT acc_min_by(v, ts) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<i64> = rows.iter().map(|r| r["r"].as_i64().unwrap()).collect();
+    assert_eq!(got, vec![5, 5, 5, 5, 5], "acc_min_by");
+
+    // 7. acc_max_by
+    let rows = run_seq(r#"SELECT acc_max_by(v, ts) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<i64> = rows.iter().map(|r| r["r"].as_i64().unwrap()).collect();
+    assert_eq!(got, vec![5, 5, 5, 8, 8], "acc_max_by");
+
+    // 8. acc_map_agg
+    let rows = run_seq(r#"SELECT acc_map_agg(k, v) AS r FROM "sensors/+""#, &seq).await;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[4]["r"],
+        serde_json::json!([
+            {"key": "a", "value": 8},
+            {"key": "b", "value": 3},
+            {"key": "c", "value": 8}
+        ]),
+        "acc_map_agg"
+    );
+
+    // 9. acc_collect
+    let rows = run_seq(r#"SELECT acc_collect(v) AS r FROM "sensors/+""#, &seq).await;
+    assert_eq!(
+        rows[4]["r"],
+        serde_json::json!([5, 5, 8, 8, 3]),
+        "acc_collect"
+    );
+
+    // 10. acc_distinct_collect
+    let rows = run_seq(
+        r#"SELECT acc_distinct_collect(v) AS r FROM "sensors/+""#,
+        &seq,
+    )
+    .await;
+    assert_eq!(
+        rows[4]["r"],
+        serde_json::json!([5, 8, 3]),
+        "acc_distinct_collect"
+    );
+
+    // 11. distinct_acc (alias)
+    let rows = run_seq(r#"SELECT distinct_acc(v) AS r FROM "sensors/+""#, &seq).await;
+    assert_eq!(rows[4]["r"], serde_json::json!([5, 8, 3]), "distinct_acc");
+
+    // 12. lag
+    let rows = run_seq(r#"SELECT lag(payload.v, 1) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<serde_json::Value> = rows.iter().map(|r| r["r"].clone()).collect();
+    assert_eq!(
+        got,
+        vec![
+            serde_json::Value::Null,
+            serde_json::json!(5),
+            serde_json::json!(5),
+            serde_json::json!(8),
+            serde_json::json!(8),
+        ],
+        "lag"
+    );
+
+    // 13. had_changed (in WHERE)
+    let rows = run_seq(
+        r#"SELECT payload.v AS v FROM "sensors/+" WHERE had_changed(payload.v)"#,
+        &seq,
+    )
+    .await;
+    let got: Vec<i64> = rows.iter().map(|r| r["v"].as_i64().unwrap()).collect();
+    assert_eq!(got, vec![5, 8, 3], "had_changed");
+
+    // 14. changed_col
+    let rows = run_seq(r#"SELECT changed_col(v) AS r FROM "sensors/+""#, &seq).await;
+    let got: Vec<serde_json::Value> = rows.iter().map(|r| r["r"].clone()).collect();
+    assert_eq!(
+        got,
+        vec![
+            serde_json::json!(5),
+            serde_json::Value::Null,
+            serde_json::json!(8),
+            serde_json::Value::Null,
+            serde_json::json!(3),
+        ],
+        "changed_col"
+    );
+
+    // 15. changed_cols
+    let rows = run_seq(r#"SELECT changed_cols('', true, v) FROM "sensors/+""#, &seq).await;
+    assert_eq!(rows.len(), 5, "changed_cols emits one row per message");
+    assert_eq!(rows[0], serde_json::json!({"v": 5}));
+    assert_eq!(rows[1], serde_json::json!({}));
+    assert_eq!(rows[2], serde_json::json!({"v": 8}));
+    assert_eq!(rows[3], serde_json::json!({}));
+    assert_eq!(rows[4], serde_json::json!({"v": 3}));
+}
+
+#[tokio::test]
+async fn test_stateful_state_isolated_per_rule_and_cleared_on_remove() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let rule_a = engine
+        .create_rule(
+            "r-a".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) AS r FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/a").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    engine
+        .create_rule(
+            "r-b".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) AS r FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/b").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let topic = Topic::new("sensors/s1").unwrap();
+
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"v":10}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"v":20}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+
+    let outs = sink.published.lock().unwrap().clone();
+    let a_vals: Vec<i64> = outs
+        .iter()
+        .filter(|(t, _, _, _)| t.as_str() == "out/a")
+        .map(|(_, p, _, _)| {
+            serde_json::from_slice::<serde_json::Value>(p).unwrap()["r"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    let b_vals: Vec<i64> = outs
+        .iter()
+        .filter(|(t, _, _, _)| t.as_str() == "out/b")
+        .map(|(_, p, _, _)| {
+            serde_json::from_slice::<serde_json::Value>(p).unwrap()["r"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(a_vals, vec![10, 30]);
+    assert_eq!(b_vals, vec![10, 30]);
+
+    assert!(engine.remove_rule(&rule_a.id).unwrap());
+    assert!(
+        !engine.analytic_states.read().contains_key(&rule_a.id),
+        "removing rule must drop its analytic state"
+    );
+}
+
+#[test]
+fn test_enforce_state_bound_caps_keys() {
+    let state = rekuiper_sql::RuleState::new();
+    {
+        let mut guard = state.state.write();
+        for i in 0..(rekuiper_sql::RuleState::MAX_STATE_KEYS + 250) {
+            guard.insert(format!("changed_cols:0:k{i}:"), serde_json::json!(i));
+        }
+    }
+    std_eval::enforce_state_bound(&state);
+    assert!(state.state.read().len() <= rekuiper_sql::RuleState::MAX_STATE_KEYS);
+}
+
+#[tokio::test]
+async fn test_event_rules_scoped_per_tenant_and_global_rule_gets_both() {
+    #[derive(Default)]
+    struct TenantSink {
+        published: std::sync::Mutex<Vec<(String, Topic, Bytes)>>,
+    }
+
+    #[async_trait]
+    impl BrokerSink for TenantSink {
+        async fn publish(
+            &self,
+            topic: Topic,
+            payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> Result<(), RuleEngineError> {
+            self.published
+                .lock()
+                .unwrap()
+                .push(("default".to_string(), topic, payload));
+            Ok(())
+        }
+
+        async fn publish_in_tenant(
+            &self,
+            tenant: &str,
+            topic: Topic,
+            payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> Result<(), RuleEngineError> {
+            self.published
+                .lock()
+                .unwrap()
+                .push((tenant.to_string(), topic, payload));
+            Ok(())
+        }
+    }
+
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let evt_filter = TopicFilter::new("$events/client_disconnected").unwrap();
+    let sql = Some(r#"SELECT clientid, reason FROM "$events/client_disconnected""#.to_string());
+
+    engine
+        .create_rule_in_tenant(
+            "tenant-a".to_string(),
+            "disc-a".to_string(),
+            evt_filter.clone(),
+            sql.clone(),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/disc-a").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    engine
+        .create_rule_in_tenant(
+            "tenant-b".to_string(),
+            "disc-b".to_string(),
+            evt_filter.clone(),
+            sql.clone(),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/disc-b").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    engine
+        .create_rule_in_tenant(
+            "default".to_string(),
+            "disc-global".to_string(),
+            evt_filter,
+            sql,
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/disc-global").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    engine.fire_client_disconnected_in_tenant(
+        "tenant-a",
+        ClientDisconnectedEvent {
+            client_id: "cid-a".to_string(),
+            username: Some("user-a".to_string()),
+            peerhost: Some("10.0.0.1".to_string()),
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+    engine.fire_client_disconnected_in_tenant(
+        "tenant-b",
+        ClientDisconnectedEvent {
+            client_id: "cid-b".to_string(),
+            username: Some("user-b".to_string()),
+            peerhost: Some("10.0.0.2".to_string()),
+            reason: "tcp_close".to_string(),
+            disconnect_code: None,
+        },
+    );
+
+    let sink = Arc::new(TenantSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    // Trigger drain_event_queue via a publish.
+    engine
+        .dispatch_ingress(
+            &Topic::new("trigger/drain").unwrap(),
+            &Bytes::from_static(br#"{}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+
+    let outs = sink.published.lock().unwrap().clone();
+    let for_topic = |want: &str| -> Vec<(String, serde_json::Value)> {
+        outs.iter()
+            .filter(|(_, t, _)| t.as_str() == want)
+            .map(|(tenant, _, p)| {
+                (
+                    tenant.clone(),
+                    serde_json::from_slice::<serde_json::Value>(p).unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    let a_rows = for_topic("evt/disc-a");
+    assert_eq!(a_rows.len(), 1);
+    assert_eq!(a_rows[0].0, "tenant-a");
+    assert_eq!(a_rows[0].1["clientid"], "cid-a");
+    assert_eq!(a_rows[0].1["reason"], "normal");
+
+    let b_rows = for_topic("evt/disc-b");
+    assert_eq!(b_rows.len(), 1);
+    assert_eq!(b_rows[0].0, "tenant-b");
+    assert_eq!(b_rows[0].1["clientid"], "cid-b");
+    assert_eq!(b_rows[0].1["reason"], "tcp_close");
+
+    let g_rows = for_topic("evt/disc-global");
+    assert_eq!(g_rows.len(), 2);
+    assert!(g_rows.iter().all(|(t, _)| t == "default"));
+    let mut g_cids: Vec<&str> = g_rows
+        .iter()
+        .map(|(_, v)| v["clientid"].as_str().unwrap())
+        .collect();
+    g_cids.sort();
+    assert_eq!(g_cids, vec!["cid-a", "cid-b"]);
+}
+
+#[test]
+fn test_event_queue_fairness_and_per_tenant_cap() {
+    let mut q = PerTenantEventQueue::default();
+    let topic = Topic::new("$events/client_disconnected").unwrap();
+    let mut dropped_a = 0usize;
+    for i in 0..(EVENT_QUEUE_PER_TENANT_CAP + 50) {
+        let mut ev = StreamEvent::new(topic.clone(), Bytes::from(format!("{{\"i\":{i}}}")));
+        ev.client_id = Some(format!("a-{i}"));
+        if !q.try_push("tenant-a", ev) {
+            dropped_a += 1;
+        }
+    }
+    assert_eq!(
+        dropped_a, 50,
+        "tenant-a excess events must be dropped at cap"
+    );
+
+    for i in 0..2 {
+        let mut ev = StreamEvent::new(topic.clone(), Bytes::from(format!("{{\"i\":{i}}}")));
+        ev.client_id = Some(format!("b-{i}"));
+        assert!(
+            q.try_push("tenant-b", ev),
+            "tenant-b must not be starved by tenant-a"
+        );
+    }
+
+    // Round-robin: first dequeue tenant-a, second dequeue tenant-b.
+    let first = q.try_dequeue().unwrap();
+    let second = q.try_dequeue().unwrap();
+    assert_eq!(first.tenant.as_deref(), Some("tenant-a"));
+    assert_eq!(second.tenant.as_deref(), Some("tenant-b"));
+    assert_eq!(second.client_id.as_deref(), Some("b-0"));
+}
+
+#[tokio::test]
+async fn test_foreach_preserves_all_reserved_do_field_names() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sql = r#"FOREACH payload.list DO item.id AS id, item.clientid AS clientid, item.username AS username, item.topic AS topic, item.qos AS qos, item.payload AS payload, item.peerhost AS peerhost FROM "l/a""#;
+    engine
+        .create_rule(
+            "foreach-reserved".to_string(),
+            TopicFilter::new("l/a").unwrap(),
+            Some(sql.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/foreach").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let sender = IngressSenderMeta {
+        clientid: Some("sender-cid".to_string()),
+        username: Some("sender-user".to_string()),
+        id: Some("sender-msg-id".to_string()),
+        peerhost: Some("192.0.2.1".to_string()),
+    };
+    let payload = serde_json::json!({
+        "list": [{
+            "id": "item-1",
+            "clientid": "item-cid",
+            "username": "item-user",
+            "topic": "item/topic",
+            "qos": 2,
+            "payload": "item-body",
+            "peerhost": "198.51.100.7"
+        }]
+    });
+    engine
+        .dispatch_ingress_message_with_sender(
+            "default",
+            &Topic::new("l/a").unwrap(),
+            &Bytes::from(serde_json::to_vec(&payload).unwrap()),
+            QoS::AtLeastOnce,
+            false,
+            &sender,
+            &sink_obj,
+        )
+        .await;
+
+    let rows = published_json(&sink);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "item-1");
+    assert_eq!(rows[0]["clientid"], "item-cid");
+    assert_eq!(rows[0]["username"], "item-user");
+    assert_eq!(rows[0]["topic"], "item/topic");
+    assert_eq!(rows[0]["qos"], 2);
+    assert_eq!(rows[0]["payload"], "item-body");
+    assert_eq!(rows[0]["peerhost"], "198.51.100.7");
+}
+
+#[tokio::test]
+async fn test_foreach_without_do_still_strips_injected_sender_metadata() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sql = r#"FOREACH payload.list FROM "l/b""#;
+    engine
+        .create_rule(
+            "foreach-no-do".to_string(),
+            TopicFilter::new("l/b").unwrap(),
+            Some(sql.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/foreach-no-do").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let sender = IngressSenderMeta {
+        clientid: Some("sender-cid".to_string()),
+        username: Some("sender-user".to_string()),
+        id: Some("sender-msg-id".to_string()),
+        peerhost: Some("192.0.2.1".to_string()),
+    };
+    let payload = serde_json::json!({
+        "list": [{"t": 20}]
+    });
+    engine
+        .dispatch_ingress_message_with_sender(
+            "default",
+            &Topic::new("l/b").unwrap(),
+            &Bytes::from(serde_json::to_vec(&payload).unwrap()),
+            QoS::AtMostOnce,
+            false,
+            &sender,
+            &sink_obj,
+        )
+        .await;
+
+    let rows = published_json(&sink);
+    assert_eq!(rows.len(), 1);
+    let obj = rows[0].as_object().unwrap();
+    for key in ["clientid", "username", "id", "peerhost"] {
+        assert!(
+            !obj.contains_key(key),
+            "expected {key} stripped when DO is omitted"
+        );
+    }
+}
+
+#[test]
+fn test_doc_examples_match_broker_behavior() {
+    let empty = serde_json::json!({});
+    let eval = |expr: &str| -> serde_json::Value {
+        let sql = format!(r#"SELECT {expr} AS r FROM "t/a""#);
+        let (matched, row) =
+            try_evaluate(Some(&sql), Some("t/a"), "t/a", &empty).expect("doc example evaluates");
+        assert!(matched, "doc example did not match: {expr}");
+        row.unwrap()["r"].clone()
+    };
+
+    assert_eq!(eval("substr('abcdef', 1, 3)"), serde_json::json!("bcd"));
+    assert_eq!(eval("substring('abcdef', 1, 3)"), serde_json::json!("abc"));
+    assert_eq!(eval("array_position([1, 2], 2)"), serde_json::json!(1));
+    assert_eq!(
+        eval("array_last_position([1, 2, 1], 1)"),
+        serde_json::json!(2)
+    );
+    assert_eq!(
+        eval("date_parse('2024-01-02', '%Y-%m-%d')"),
+        serde_json::json!(1_704_153_600_000_i64)
+    );
+    assert_eq!(eval("meta('id')"), serde_json::Value::Null);
+    assert_eq!(eval("mqtt('topic')"), serde_json::Value::Null);
+    assert_eq!(
+        eval("decompress('eJxLTEoGAAJNASc=', 'zlib')"),
+        serde_json::json!("abc")
+    );
+
+    // Ensure docs/rules/functions.md has no duplicate `substr` entry.
+    let functions_md = include_str!("../../../../docs/rules/functions.md");
+    let substr_rows = functions_md
+        .lines()
+        .filter(|line| line.starts_with("| `substr` |"))
+        .count();
+    assert_eq!(
+        substr_rows, 1,
+        "docs/rules/functions.md must list substr once"
+    );
+}

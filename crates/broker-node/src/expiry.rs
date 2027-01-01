@@ -14,7 +14,6 @@ use broker_session::{PendingReplayItem, QueuedMessage, Session, SessionManager};
 use broker_storage::{MemoryStore, RetainedStore};
 use brokerlink::BrokerFrame;
 use bytes::Bytes;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// Return `true` when the message identified by `publish_at_ms` and
@@ -59,27 +58,26 @@ pub fn record_expired_drop(
     if !engine.is_event_source_selected(EventSource::DeliveryDropped) {
         return;
     }
-    let (client_id, username, peerhost) = match session {
-        Some(session) => {
-            if !session.tenant_is_default.load(Ordering::Relaxed) {
-                return;
-            }
-            (
-                session.client_id.clone(),
-                session.username.read().clone(),
-                session.peerhost.read().clone(),
-            )
-        }
-        None => (String::new(), None, None),
+    let (tenant, client_id, username, peerhost) = match session {
+        Some(session) => (
+            session.tenant_id.read().clone(),
+            session.client_id.clone(),
+            session.username.read().clone(),
+            session.peerhost.read().clone(),
+        ),
+        None => ("default".to_string(), String::new(), None, None),
     };
-    engine.fire_delivery_dropped(broker_rules::DeliveryDroppedEvent {
-        client_id,
-        username,
-        peerhost,
-        topic: topic.to_string(),
-        qos,
-        reason: "expired".to_string(),
-    });
+    engine.fire_delivery_dropped_in_tenant(
+        &tenant,
+        broker_rules::DeliveryDroppedEvent {
+            client_id,
+            username,
+            peerhost,
+            topic: topic.to_string(),
+            qos,
+            reason: "expired".to_string(),
+        },
+    );
 }
 
 /// Check whether a QoS 1 inflight message has expired, drop it, and record the drop.

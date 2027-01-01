@@ -135,11 +135,95 @@ pub(crate) fn set_nested_path(map: &mut Map<String, Value>, path: &[&str], value
     }
 }
 
+/// Returns `true` when `stmt` uses any stateful analytic function, including
+/// `changed_cols` (which `rekuiper_sql::Evaluator::stmt_has_analytic` omits).
+pub(crate) fn stmt_has_stateful_fn(stmt: &SelectStmt) -> bool {
+    Evaluator::stmt_has_analytic(stmt)
+        || stmt.fields.iter().any(expr_has_changed_cols)
+        || stmt
+            .where_clause
+            .as_ref()
+            .is_some_and(expr_has_changed_cols)
+}
+
+fn expr_has_changed_cols(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { name, args } => {
+            name.eq_ignore_ascii_case("changed_cols") || args.iter().any(expr_has_changed_cols)
+        }
+        Expr::Over {
+            call,
+            partition_by,
+            when,
+        } => {
+            expr_has_changed_cols(call)
+                || partition_by.as_deref().is_some_and(expr_has_changed_cols)
+                || when.as_deref().is_some_and(expr_has_changed_cols)
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            expr_has_changed_cols(left) || expr_has_changed_cols(right)
+        }
+        Expr::UnaryOp { expr, .. }
+        | Expr::IsNull { expr, .. }
+        | Expr::FieldAccess { parent: expr, .. } => expr_has_changed_cols(expr),
+        Expr::Index { base, index } => expr_has_changed_cols(base) || expr_has_changed_cols(index),
+        Expr::Slice { base, lo, hi } => {
+            expr_has_changed_cols(base)
+                || lo.as_deref().is_some_and(expr_has_changed_cols)
+                || hi.as_deref().is_some_and(expr_has_changed_cols)
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            expr_has_changed_cols(expr) || expr_has_changed_cols(low) || expr_has_changed_cols(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            expr_has_changed_cols(expr) || list.iter().any(expr_has_changed_cols)
+        }
+        Expr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            operand.as_deref().is_some_and(expr_has_changed_cols)
+                || when_clauses
+                    .iter()
+                    .any(|(c, r)| expr_has_changed_cols(c) || expr_has_changed_cols(r))
+                || else_clause.as_deref().is_some_and(expr_has_changed_cols)
+        }
+        Expr::WildcardModified { replace, .. } => {
+            replace.iter().any(|(e, _)| expr_has_changed_cols(e))
+        }
+        Expr::Wildcard | Expr::Identifier(_) | Expr::Literal(_) => false,
+    }
+}
+
+/// Enforce the per-rule state key ceiling for analytic functions that insert
+/// directly into the state map (for example `changed_cols`).
+pub(crate) fn enforce_state_bound(state: &rekuiper_sql::RuleState) {
+    let len = state.state.read().len();
+    if len <= rekuiper_sql::RuleState::MAX_STATE_KEYS {
+        return;
+    }
+    let mut guard = state.state.write();
+    while guard.len() > rekuiper_sql::RuleState::MAX_STATE_KEYS {
+        let Some(evict_key) = guard
+            .keys()
+            .find(|k| !k.starts_with("__") && !k.starts_with("$$"))
+            .cloned()
+        else {
+            break;
+        };
+        guard.remove(&evict_key);
+    }
+}
+
 /// Evaluate one standard-dialect `SELECT` statement against one record.
 ///
 /// Returns `Ok(None)` when `WHERE` filters the row out or division by zero
 /// drops the row, `Ok(Some(row))` on match, or `Err(msg)` when a function
 /// raises a runtime evaluation error.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_std_select(
     stmt: &SelectStmt,
     record: &Map<String, Value>,
@@ -148,6 +232,7 @@ pub(crate) fn eval_std_select(
     has_wildcard: bool,
     explicit_keys: &[String],
     payload_is_object: bool,
+    analytic_state: Option<&rekuiper_sql::RuleState>,
 ) -> Result<Option<Value>, String> {
     if crate::std_eval_sql::can_eval(stmt) {
         return crate::std_eval_sql::eval_std_select(
@@ -159,6 +244,19 @@ pub(crate) fn eval_std_select(
             explicit_keys,
             payload_is_object,
         );
+    }
+    if let Some(state) = analytic_state {
+        let projected = Evaluator::eval_select_filtered_stateful_fallible(stmt, record, state)?;
+        if stdlib::current_eval_failed() {
+            return Err(eval_error_message());
+        }
+        enforce_state_bound(state);
+        let _ = payload_is_object;
+        return Ok(projected.map(|row| {
+            let mut map: Map<String, Value> = row.into_iter().collect();
+            strip_injected_keys(&mut map, has_wildcard, explicit_keys, injected, false);
+            Value::Object(map)
+        }));
     }
     if uses_engine_select(stmt) {
         let projected = Evaluator::eval_select(stmt, record);

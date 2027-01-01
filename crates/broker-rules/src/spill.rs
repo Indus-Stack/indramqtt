@@ -324,6 +324,7 @@ fn decode_body(body: &[u8]) -> io::Result<StreamEvent> {
         payload,
         timestamp_millis,
         client_id,
+        tenant: None,
     })
 }
 
@@ -934,6 +935,7 @@ mod spill_unit_tests {
             payload: Bytes::copy_from_slice(payload),
             timestamp_millis: 1700000000,
             client_id: Some("c1".to_string()),
+            tenant: None,
         }
     }
 

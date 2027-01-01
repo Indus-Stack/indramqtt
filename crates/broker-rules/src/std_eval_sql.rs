@@ -80,7 +80,9 @@ fn expr_needs_streaming(expr: &Expr) -> bool {
     }
     match expr {
         Expr::Call { name, args } => {
-            Evaluator::is_aggregate_call(name) || args.iter().any(expr_needs_streaming)
+            name.eq_ignore_ascii_case("changed_cols")
+                || Evaluator::is_aggregate_call(name)
+                || args.iter().any(expr_needs_streaming)
         }
         Expr::BinaryOp { left, right, .. } => {
             expr_needs_streaming(left) || expr_needs_streaming(right)
