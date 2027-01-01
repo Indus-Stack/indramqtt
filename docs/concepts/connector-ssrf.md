@@ -10,11 +10,13 @@ The SSRF request-filter guard runs in two places:
 - On the management plane during `POST /api/v1/connectors` (create) and
   `PUT /api/v1/connectors/{id}` (update) for HTTP (`webhook`) and MQTT
   connectors.
-- At connect time for HTTP, MQTT, the PostgreSQL family (`pgsql`, `postgres`,
-  `alloydb`, `cockroachdb`, `redshift`, `timescaledb`), MySQL (`mysql`), Redis
-  (`redis`), and RabbitMQ (`rabbitmq`) sinks. Those sinks resolve hostnames,
-  validate every address against the policy, and pin the validated IP on
-  connect while keeping the original hostname for TLS verification.
+- At connect time for HTTP, MQTT bridge, the PostgreSQL family (`pgsql`,
+  `postgres`, `alloydb`, `cockroachdb`, `redshift`, `timescaledb`), MySQL
+  (`mysql`), Redis (`redis`), RabbitMQ (`rabbitmq`), OpenTSDB, TDengine,
+  IoTDB, Doris, Datalayers, Timestream, Elasticsearch, Azure Blob, BigQuery,
+  Azure Event Hubs, and OCI Streaming sinks. Those sinks resolve hostnames,
+  validate every address against the policy, and pin validated IPs on connect
+  while keeping the original hostname for TLS verification.
 
 ## Decision flowchart
 

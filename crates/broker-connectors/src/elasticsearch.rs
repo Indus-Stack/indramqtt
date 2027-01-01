@@ -666,6 +666,7 @@ impl ElasticsearchTransport for MockElasticsearchTransport {
 /// bounded by `batch_size`, default 500); no background queue.
 pub struct DriverElasticsearchTransport {
     client: elasticsearch::Elasticsearch,
+    ssrf_client: Option<(reqwest::Client, String, broker_config::SsrfConf)>,
     timeout: Duration,
 }
 
@@ -679,6 +680,33 @@ impl DriverElasticsearchTransport {
         })?;
         Ok(Self {
             client: elasticsearch::Elasticsearch::new(transport),
+            ssrf_client: None,
+            timeout: config.timeout(),
+        })
+    }
+
+    /// Build a transport that routes bulk writes through a connect-time
+    /// SSRF-guarded HTTP client when `ssrf.enable` is true.
+    pub fn new_with_ssrf(
+        config: &ElasticsearchSinkConfig,
+        ssrf: &broker_config::SsrfConf,
+    ) -> Result<Self> {
+        config.validate()?;
+        let endpoint = config.endpoint.trim_end_matches('/').to_string();
+        let transport = elasticsearch::http::transport::Transport::single_node(endpoint.as_str())
+            .map_err(|e| {
+            ConnectorError::Connection(format!("elasticsearch driver transport: {e}"))
+        })?;
+        let ssrf_client = if ssrf.enable {
+            let client = crate::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+                .map_err(|e| ConnectorError::Connection(e.to_string()))?;
+            Some((client, format!("{endpoint}/_bulk"), ssrf.clone()))
+        } else {
+            None
+        };
+        Ok(Self {
+            client: elasticsearch::Elasticsearch::new(transport),
+            ssrf_client,
             timeout: config.timeout(),
         })
     }
@@ -693,6 +721,37 @@ impl DriverElasticsearchTransport {
 #[async_trait]
 impl ElasticsearchTransport for DriverElasticsearchTransport {
     async fn bulk_post(&self, body: Vec<u8>, auth: Option<String>) -> Result<BulkOutcome> {
+        if let Some((client, bulk_url, ssrf)) = &self.ssrf_client {
+            crate::http_ssrf::validate_http_url(bulk_url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+            let mut req = client
+                .post(bulk_url)
+                .header(reqwest::header::CONTENT_TYPE, "application/x-ndjson")
+                .timeout(self.timeout)
+                .body(body);
+            if let Some(value) = auth {
+                let header_value: reqwest::header::HeaderValue = value.parse().map_err(|_| {
+                    ConnectorError::Dispatch(
+                        "elasticsearch authorization header is not ASCII".to_string(),
+                    )
+                })?;
+                req = req.header(reqwest::header::AUTHORIZATION, header_value);
+            }
+            let response = req.send().await.map_err(|e| {
+                ConnectorError::Connection(format!("elasticsearch bulk failed: {e}"))
+            })?;
+            let status = response.status().as_u16();
+            return Ok(match status {
+                200..=299 => match response.text().await {
+                    Ok(text) => BulkOutcome::Indexed {
+                        body: text.into_bytes(),
+                    },
+                    Err(e) => BulkOutcome::IndexedUnverified(e.to_string()),
+                },
+                429 | 503 => BulkOutcome::Retryable(status),
+                _ => BulkOutcome::Failed(status),
+            });
+        }
         use elasticsearch::http::Method;
         let mut headers = http::HeaderMap::new();
         if let Some(value) = auth {

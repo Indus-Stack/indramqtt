@@ -301,14 +301,19 @@ async fn opentsdb_sink_uses_the_connector_settings_and_refuses_the_missing_field
         "opentsdb:up",
         serde_json::json!({"metric": "m", "value": "${payload.temp}"}),
     );
-    let error = build_opentsdb_sink(&rec, &serde_json::json!({}))
-        .err()
-        .expect("a missing server refuses");
+    let error = build_opentsdb_sink(
+        &rec,
+        &serde_json::json!({}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing server refuses");
     assert!(error.contains("server"), "{error}");
     let bare = mv02b_record("act", "opentsdb", "opentsdb:up", serde_json::json!({}));
     let error = build_opentsdb_sink(
         &bare,
         &serde_json::json!({"server": "http://127.0.0.1:4242"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a metric missing in both refuses");
@@ -317,12 +322,17 @@ async fn opentsdb_sink_uses_the_connector_settings_and_refuses_the_missing_field
     let sink = build_opentsdb_sink(
         &bare,
         &serde_json::json!({"server": "http://127.0.0.1:4242", "metric": "m", "value": "temperature"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("connector fields cover a bare action");
     assert_eq!(sink.kind(), "opentsdb");
     for endpoint in ["http://127.0.0.1:4242", "telnet://127.0.0.1:4242"] {
-        let sink = build_opentsdb_sink(&rec, &serde_json::json!({"server": endpoint}))
-            .expect("both wire schemes build");
+        let sink = build_opentsdb_sink(
+            &rec,
+            &serde_json::json!({"server": endpoint}),
+            &broker_config::SsrfConf::default(),
+        )
+        .expect("both wire schemes build");
         assert_eq!(sink.kind(), "opentsdb");
     }
 }
@@ -340,14 +350,19 @@ async fn tdengine_sink_uses_the_connector_settings_and_refuses_the_missing_field
             "tags": {"location": "room1"},
         }),
     );
-    let error = build_tdengine_sink(&rec, &serde_json::json!({"database": "power"}))
-        .err()
-        .expect("a missing server refuses");
+    let error = build_tdengine_sink(
+        &rec,
+        &serde_json::json!({"database": "power"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing server refuses");
     assert!(error.contains("server"), "{error}");
     let bare = mv02b_record("act", "tdengine", "tdengine:up", serde_json::json!({}));
     let error = build_tdengine_sink(
         &bare,
         &serde_json::json!({"server": "127.0.0.1:6041", "database": "power"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a stable missing in both refuses");
@@ -361,6 +376,7 @@ async fn tdengine_sink_uses_the_connector_settings_and_refuses_the_missing_field
     let sink = build_tdengine_sink(
         &rec,
         &serde_json::json!({"server": "127.0.0.1:6041", "database": "power"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a full tdengine pair builds");
     assert_eq!(sink.kind(), "tdengine");
@@ -382,7 +398,7 @@ async fn mv02b_connector_level_settings_apply_and_refuse() {
         "metrics": {"m": "1"}, "tags": {"t": "2"}});
     let mut half = base.clone();
     half["username"] = serde_json::json!("u");
-    let error = build_tdengine_sink(&rec, &half)
+    let error = build_tdengine_sink(&rec, &half, &broker_config::SsrfConf::default())
         .err()
         .expect("a half credential pair refuses");
     assert!(error.contains("together"), "{error}");
@@ -390,13 +406,14 @@ async fn mv02b_connector_level_settings_apply_and_refuse() {
     both["username"] = serde_json::json!("u");
     both["password"] = serde_json::json!("p");
     both["token"] = serde_json::json!("tok");
-    let error = build_tdengine_sink(&rec, &both)
+    let error = build_tdengine_sink(&rec, &both, &broker_config::SsrfConf::default())
         .err()
         .expect("a token mixed with Basic refuses");
     assert!(error.contains("token"), "{error}");
     let mut token = base.clone();
     token["token"] = serde_json::json!("tok");
-    let sink = build_tdengine_sink(&rec, &token).expect("a token builds");
+    let sink = build_tdengine_sink(&rec, &token, &broker_config::SsrfConf::default())
+        .expect("a token builds");
     assert_eq!(sink.kind(), "tdengine");
     // GreptimeDB: the build reads the connector precision and format; an
     // unknown connector value refuses the build.
@@ -425,6 +442,7 @@ async fn mv02b_connector_level_settings_apply_and_refuse() {
         &serde_json::json!({"database": "db", "table": "m", "region": "r",
             "access_key_id": "k", "secret_access_key": "s",
             "measures": {"f": "DOUBLE"}, "precision": "fortnight"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("an unknown connector precision refuses");
@@ -435,6 +453,7 @@ async fn mv02b_connector_level_settings_apply_and_refuse() {
         &serde_json::json!({"database": "db", "table": "m", "region": "r",
             "access_key_id": "k", "secret_access_key": "s",
             "measures": {"f": "DOUBLE"}, "precision": "us"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a connector precision builds");
     assert_eq!(sink.kind(), "timestream");
@@ -451,6 +470,7 @@ async fn iotdb_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
     let error = build_iotdb_sink(
         &rec,
         &serde_json::json!({"endpoint": "http://127.0.0.1:6667", "username": "root"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a missing password refuses");
@@ -459,6 +479,7 @@ async fn iotdb_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
     let error = build_iotdb_sink(
         &bare,
         &serde_json::json!({"endpoint": "http://127.0.0.1:6667", "username": "root", "password": "root"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a device missing in both refuses");
@@ -478,6 +499,7 @@ async fn iotdb_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
     let sink = build_iotdb_sink(
         &rec,
         &serde_json::json!({"endpoint": "http://127.0.0.1:6667", "username": "root", "password": "root"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a full iotdb pair builds");
     assert_eq!(sink.kind(), "iotdb");
@@ -491,14 +513,19 @@ async fn doris_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
         "doris:up",
         serde_json::json!({"table": "events"}),
     );
-    let error = build_doris_sink(&rec, &serde_json::json!({"database": "db"}))
-        .err()
-        .expect("a missing server refuses");
+    let error = build_doris_sink(
+        &rec,
+        &serde_json::json!({"database": "db"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing server refuses");
     assert!(error.contains("server"), "{error}");
     let bare = mv02b_record("act", "doris", "doris:up", serde_json::json!({}));
     let error = build_doris_sink(
         &bare,
         &serde_json::json!({"server": "127.0.0.1", "database": "db"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a table missing in both refuses");
@@ -512,6 +539,7 @@ async fn doris_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
     let sink = build_doris_sink(
         &rec,
         &serde_json::json!({"server": "127.0.0.1", "database": "db"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a full doris pair builds");
     assert_eq!(sink.kind(), "doris");
@@ -525,14 +553,19 @@ async fn datalayers_sink_uses_the_connector_settings_and_refuses_the_missing_fie
         "datalayers:up",
         serde_json::json!({"table": "events"}),
     );
-    let error = build_datalayers_sink(&rec, &serde_json::json!({"server": "127.0.0.1:8360"}))
-        .err()
-        .expect("a missing database refuses");
+    let error = build_datalayers_sink(
+        &rec,
+        &serde_json::json!({"server": "127.0.0.1:8360"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing database refuses");
     assert!(error.contains("database"), "{error}");
     let bare = mv02b_record("act", "datalayers", "datalayers:up", serde_json::json!({}));
     let error = build_datalayers_sink(
         &bare,
         &serde_json::json!({"server": "127.0.0.1:8360", "database": "db"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a table missing in both refuses");
@@ -540,6 +573,7 @@ async fn datalayers_sink_uses_the_connector_settings_and_refuses_the_missing_fie
     let error = build_datalayers_sink(
         &rec,
         &serde_json::json!({"server": "127.0.0.1:8360", "database": "db", "auth_token": "t", "username": "u"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("conflicting auth modes refuse");
@@ -547,6 +581,7 @@ async fn datalayers_sink_uses_the_connector_settings_and_refuses_the_missing_fie
     let sink = build_datalayers_sink(
         &rec,
         &serde_json::json!({"server": "127.0.0.1:8360", "database": "db"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a full datalayers pair builds");
     assert_eq!(sink.kind(), "datalayers");
@@ -561,8 +596,12 @@ async fn datalayers_sink_defaults_server() {
         serde_json::json!({"table": "events"}),
     );
     // No server field: the default 127.0.0.1:8361 is used.
-    let sink = build_datalayers_sink(&rec, &serde_json::json!({"database": "db"}))
-        .expect("default server builds");
+    let sink = build_datalayers_sink(
+        &rec,
+        &serde_json::json!({"database": "db"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .expect("default server builds");
     assert_eq!(sink.kind(), "datalayers");
 }
 
@@ -577,13 +616,14 @@ async fn timestream_sink_uses_the_connector_settings_and_refuses_the_missing_fie
     let error = build_timestream_sink(
         &rec,
         &serde_json::json!({"database": "db", "region": "us-east-1", "access_key_id": "k"}),
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("a missing secret refuses");
     assert!(error.contains("secret_access_key"), "{error}");
     let bare = mv02b_record("act", "timestream", "timestream:up", serde_json::json!({}));
     let full_connector = serde_json::json!({"database": "db", "region": "us-east-1", "access_key_id": "k", "secret_access_key": "s"});
-    let error = build_timestream_sink(&bare, &full_connector)
+    let error = build_timestream_sink(&bare, &full_connector, &broker_config::SsrfConf::default())
         .err()
         .expect("a table missing in both refuses");
     assert!(error.contains("table"), "{error}");
@@ -595,6 +635,7 @@ async fn timestream_sink_uses_the_connector_settings_and_refuses_the_missing_fie
             serde_json::json!({"table": "t"}),
         ),
         &full_connector,
+        &broker_config::SsrfConf::default(),
     )
     .err()
     .expect("measures missing in both refuse");
@@ -608,6 +649,7 @@ async fn timestream_sink_uses_the_connector_settings_and_refuses_the_missing_fie
     let sink = build_timestream_sink(
         &rec,
         &serde_json::json!({"database": "db", "region": "us-east-1", "access_key_id": "k", "secret_access_key": "s"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a full timestream pair builds");
     assert_eq!(sink.kind(), "timestream");

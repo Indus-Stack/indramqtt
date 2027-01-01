@@ -655,6 +655,7 @@ pub struct SdkBigQueryTransport {
     skip_invalid_rows: bool,
     client: reqwest::Client,
     timeout: Duration,
+    ssrf: Option<broker_config::SsrfConf>,
     driver: tokio::sync::OnceCell<gcp_bigquery_client::Client>,
 }
 
@@ -668,8 +669,15 @@ impl SdkBigQueryTransport {
             skip_invalid_rows: config.skip_invalid_rows,
             client,
             timeout: config.timeout(),
+            ssrf: None,
             driver: tokio::sync::OnceCell::new(),
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     /// Test hook proving `new` stores the configured timeout; the
@@ -750,6 +758,13 @@ impl BigQueryTransport for SdkBigQueryTransport {
         rows: Vec<BigQueryRowEntry>,
         _token: &str,
     ) -> Result<BigQueryInsertResponse> {
+        if let (Some(ssrf), Some(endpoint)) = (
+            self.ssrf.as_ref().filter(|s| s.enable),
+            self.endpoint.as_deref(),
+        ) {
+            broker_connectors::http_ssrf::validate_http_url(endpoint, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let driver = self.driver_client().await?;
         let request =
             driver_insert_request(self.ignore_unknown_values, self.skip_invalid_rows, &rows)?;

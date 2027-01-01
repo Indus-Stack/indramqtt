@@ -438,6 +438,7 @@ pub struct HttpAzureEventHubsTransport {
     url: String,
     client: reqwest::Client,
     timeout: Duration,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl HttpAzureEventHubsTransport {
@@ -447,7 +448,14 @@ impl HttpAzureEventHubsTransport {
             url: config.send_url(),
             timeout: config.timeout(),
             client,
+            ssrf: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 }
 
@@ -459,6 +467,10 @@ impl AzureEventHubsTransport for HttpAzureEventHubsTransport {
         events: Vec<AzureEventItem>,
         sas_token: &str,
     ) -> Result<()> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&self.url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let timeout = self.timeout;
         let response = tokio::time::timeout(
             timeout,

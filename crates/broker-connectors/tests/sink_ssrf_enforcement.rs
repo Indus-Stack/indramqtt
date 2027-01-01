@@ -797,3 +797,201 @@ async fn postgres_sink_connects_to_allowed_hostname_plain_and_tls() {
     let _ = std::fs::remove_file(&ca_path);
     let _ = std::fs::remove_file(&bad_ca_path);
 }
+
+#[tokio::test]
+async fn mqtt_bridge_sink_blocks_denied_loopback_plain_and_tls() {
+    use broker_connectors::mqtt_bridge::{
+        MqttBridgeSinkConfig, MqttBridgeTransport, RumqttcMqttBridgeTransport,
+    };
+    let (port, hits, task) = bind_capture_listener().await;
+    for scheme in ["mqtt", "mqtts"] {
+        let cfg: MqttBridgeSinkConfig = serde_json::from_value(serde_json::json!({
+            "broker_address": format!("{scheme}://127.0.0.1:{port}"),
+            "client_id": "ssrf-test-bridge"
+        }))
+        .expect("mqtt bridge config");
+        let transport = RumqttcMqttBridgeTransport::new(&cfg)
+            .expect("build mqtt bridge transport")
+            .with_ssrf(broker_config::SsrfConf::default());
+        let err = transport
+            .connect()
+            .await
+            .expect_err("loopback mqtt bridge must be refused");
+        assert!(
+            err.to_string().to_lowercase().contains("address policy"),
+            "{scheme} unexpected error: {err}"
+        );
+    }
+    task.abort();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+async fn spawn_mock_mqtt_tls(
+    acceptor: std::sync::Arc<tokio_rustls::TlsAcceptor>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mqtt tls mock");
+    let port = listener.local_addr().expect("mqtt addr").port();
+    let task = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut buf = [0u8; 256];
+                if tls.read(&mut buf).await.unwrap_or(0) > 0 {
+                    // MQTT 3.1.1 CONNACK: packet type 0x20, remaining len 2, flags 0, rc 0
+                    let _ = tls.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
+                }
+            });
+        }
+    });
+    (port, task)
+}
+
+#[tokio::test]
+async fn mqtt_bridge_sink_tls_verifies_dns_hostname_when_pinned_to_ip() {
+    use broker_connectors::cloud_tls::TlsClientOptions;
+    use broker_connectors::mqtt_bridge::{
+        MqttBridgeSinkConfig, MqttBridgeTransport, RumqttcMqttBridgeTransport,
+    };
+
+    let (_pem, acceptor, ca_path) = build_dns_only_tls("localhost");
+    let (port, task) = spawn_mock_mqtt_tls(acceptor).await;
+    let mut cfg: MqttBridgeSinkConfig = serde_json::from_value(serde_json::json!({
+        "broker_address": format!("mqtts://localhost:{port}"),
+        "client_id": "ssrf-test-bridge-tls"
+    }))
+    .expect("mqtts bridge config");
+    cfg.tls = Some(TlsClientOptions {
+        enable: true,
+        verify_peer: true,
+        ca_cert_file: Some(ca_path.clone()),
+        ..Default::default()
+    });
+    let transport = RumqttcMqttBridgeTransport::new(&cfg)
+        .expect("build mqtts bridge transport")
+        .with_ssrf(allow_loopback_ssrf());
+    transport
+        .connect()
+        .await
+        .expect("matching DNS-only cert must pass mqtts bridge TLS verification");
+    task.abort();
+
+    let (_bad_pem, bad_acceptor, bad_ca_path) = build_dns_only_tls("wrong.mqtt.test");
+    let (bad_port, bad_task) = spawn_mock_mqtt_tls(bad_acceptor).await;
+    let mut bad_cfg: MqttBridgeSinkConfig = serde_json::from_value(serde_json::json!({
+        "broker_address": format!("mqtts://localhost:{bad_port}"),
+        "client_id": "ssrf-test-bridge-bad-tls"
+    }))
+    .expect("bad mqtts bridge config");
+    bad_cfg.tls = Some(TlsClientOptions {
+        enable: true,
+        verify_peer: true,
+        ca_cert_file: Some(bad_ca_path.clone()),
+        ..Default::default()
+    });
+    let bad_transport = RumqttcMqttBridgeTransport::new(&bad_cfg)
+        .expect("build bad mqtts bridge transport")
+        .with_ssrf(allow_loopback_ssrf());
+    assert!(
+        bad_transport.connect().await.is_err(),
+        "mismatched DNS cert must fail mqtts bridge TLS verification"
+    );
+    bad_task.abort();
+    let _ = std::fs::remove_file(&ca_path);
+    let _ = std::fs::remove_file(&bad_ca_path);
+}
+
+#[tokio::test]
+async fn opentsdb_sink_blocks_denied_loopback_http_and_telnet() {
+    use broker_connectors::opentsdb::{
+        NetworkOpenTsdbTransport, OpenTsdbConfig, OpenTsdbDataPoint, OpenTsdbTransport,
+    };
+    let (port, hits, task) = bind_capture_listener().await;
+    let ssrf = broker_config::SsrfConf::default();
+
+    let http_cfg: OpenTsdbConfig = serde_json::from_value(serde_json::json!({
+        "endpoint": format!("http://127.0.0.1:{port}"),
+        "metric_template": "m",
+        "value_field": "value"
+    }))
+    .expect("opentsdb http config");
+    let http_transport =
+        NetworkOpenTsdbTransport::new_with_ssrf(&http_cfg, &ssrf).expect("build opentsdb http");
+    let point = OpenTsdbDataPoint {
+        metric: "m".to_string(),
+        timestamp: 1,
+        value: 1.0,
+        tags: std::collections::HashMap::new(),
+    };
+    let http_err = http_transport
+        .put_http(&[point], false)
+        .await
+        .expect_err("loopback opentsdb http must be refused");
+    assert!(
+        http_err.to_string().to_lowercase().contains("ssrf")
+            || http_err.to_string().to_lowercase().contains("denied")
+            || http_err
+                .to_string()
+                .to_lowercase()
+                .contains("error sending"),
+        "unexpected opentsdb http error: {http_err}"
+    );
+
+    let telnet_cfg: OpenTsdbConfig = serde_json::from_value(serde_json::json!({
+        "endpoint": format!("telnet://127.0.0.1:{port}"),
+        "protocol": "telnet",
+        "metric_template": "m",
+        "value_field": "value"
+    }))
+    .expect("opentsdb telnet config");
+    let telnet_transport =
+        NetworkOpenTsdbTransport::new_with_ssrf(&telnet_cfg, &ssrf).expect("build opentsdb telnet");
+    let telnet_err = telnet_transport
+        .put_telnet("put m 1 1 host=a\n")
+        .await
+        .expect_err("loopback opentsdb telnet must be refused");
+    assert!(
+        telnet_err
+            .to_string()
+            .to_lowercase()
+            .contains("address policy"),
+        "unexpected opentsdb telnet error: {telnet_err}"
+    );
+
+    task.abort();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "elasticsearch")]
+#[tokio::test]
+async fn elasticsearch_sink_blocks_denied_loopback_without_connecting() {
+    use broker_connectors::elasticsearch::{
+        DriverElasticsearchTransport, ElasticsearchSinkConfig, ElasticsearchTransport,
+    };
+    let (port, hits, task) = bind_capture_listener().await;
+    let cfg: ElasticsearchSinkConfig = serde_json::from_value(serde_json::json!({
+        "endpoint": format!("http://127.0.0.1:{port}"),
+        "index_template": "events"
+    }))
+    .expect("elasticsearch config");
+    let transport =
+        DriverElasticsearchTransport::new_with_ssrf(&cfg, &broker_config::SsrfConf::default())
+            .expect("build elasticsearch transport");
+    let err = transport
+        .bulk_post(b"{}\n".to_vec(), None)
+        .await
+        .expect_err("loopback elasticsearch must be refused");
+    task.abort();
+    assert!(
+        err.to_string().to_lowercase().contains("ssrf")
+            || err.to_string().to_lowercase().contains("denied")
+            || err.to_string().to_lowercase().contains("error sending"),
+        "unexpected elasticsearch error: {err}"
+    );
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

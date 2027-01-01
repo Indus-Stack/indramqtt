@@ -1179,3 +1179,172 @@ async fn direct_build_connector_with_ssrf_blocks_loopback_sinks() {
     accept_task.abort();
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn enterprise_http_and_alloydb_sinks_block_loopback_without_connecting() {
+    use broker_connectors_enterprise::alloydb::{
+        AlloydbAuth, AlloydbConfig, AlloydbTransport, PgDriverAlloydbTransport,
+    };
+    use broker_connectors_enterprise::datalayers::{DatalayersConfig, HttpDatalayersTransport};
+    use broker_connectors_enterprise::doris::{
+        DorisAuth, DorisHeaders, DorisSinkConfig, DorisTransport, HttpDorisTransport,
+    };
+    use broker_connectors_enterprise::iotdb::{
+        HttpIotDbTransport, IotDbAuth, IotDbDataType, IotDbSinkConfig, IotDbTabletRequest,
+        IotDbTransport,
+    };
+    use broker_connectors_enterprise::tdengine::{
+        HttpTdengineTransport, TdengineAuth, TdengineSinkConfig, TdengineTransport,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let ssrf = broker_config::SsrfConf::default();
+    let client = broker_connectors::http_ssrf::build_http_client(
+        &ssrf,
+        Some(std::time::Duration::from_secs(2)),
+    )
+    .expect("build ssrf http client");
+
+    // TDengine HTTP
+    let td_cfg: TdengineSinkConfig = serde_json::from_value(json!({
+        "endpoint": format!("http://127.0.0.1:{port}"),
+        "database": "iot",
+        "stable_name": "meters",
+        "subtable_template": "d_${client_id}"
+    }))
+    .expect("tdengine config");
+    let td = HttpTdengineTransport::new(&td_cfg, client.clone())
+        .expect("tdengine transport")
+        .with_ssrf(ssrf.clone());
+    assert!(td
+        .execute_sql(
+            "iot",
+            "INSERT INTO t VALUES (NOW, 1)",
+            &TdengineAuth::Basic {
+                username: "root".to_string(),
+                password: "pw".to_string(),
+            },
+        )
+        .await
+        .is_err());
+
+    // IoTDB HTTP
+    let iot_cfg: IotDbSinkConfig = serde_json::from_value(json!({
+        "endpoint": format!("http://127.0.0.1:{port}/rest/v2"),
+        "device_path_template": "root.sg.d1",
+        "auth": { "username": "root", "password": "pw" },
+        "measurements": ["m"],
+        "data_types": ["FLOAT"]
+    }))
+    .expect("iotdb config");
+    let iot = HttpIotDbTransport::new(&iot_cfg, client.clone())
+        .expect("iotdb transport")
+        .with_ssrf(ssrf.clone());
+    let req = IotDbTabletRequest {
+        device: "root.sg.d1".to_string(),
+        is_aligned: false,
+        timestamps: vec![1],
+        measurements: vec!["m".to_string()],
+        data_types: vec![IotDbDataType::Float],
+        values: vec![vec![json!(1.0)]],
+    };
+    assert!(iot
+        .insert_tablet(
+            req,
+            &IotDbAuth {
+                username: "root".to_string(),
+                password: "pw".to_string(),
+            },
+        )
+        .await
+        .is_err());
+
+    // Doris HTTP
+    let doris_cfg: DorisSinkConfig = serde_json::from_value(json!({
+        "fe_host": "127.0.0.1",
+        "http_port": port,
+        "database": "db",
+        "table_template": "t",
+        "auth": { "username": "root", "password": "pw" }
+    }))
+    .expect("doris config");
+    let doris = HttpDorisTransport::new(&doris_cfg, client.clone())
+        .expect("doris transport")
+        .with_ssrf(ssrf.clone());
+    let hdrs = DorisHeaders {
+        format: "json".to_string(),
+        strip_outer_array: true,
+        label: "ssrf-test".to_string(),
+        jsonpaths: None,
+        max_filter_ratio: None,
+    };
+    assert!(doris
+        .stream_load(
+            "db",
+            "t",
+            b"[]",
+            &hdrs,
+            &DorisAuth {
+                username: "root".to_string(),
+                password: "pw".to_string(),
+            },
+        )
+        .await
+        .is_err());
+
+    // Datalayers HTTP
+    let dl_cfg: DatalayersConfig = serde_json::from_value(json!({
+        "endpoint": format!("http://127.0.0.1:{port}"),
+        "database": "db",
+        "table": "t"
+    }))
+    .expect("datalayers config");
+    let dl = HttpDatalayersTransport::with_client(&dl_cfg, client).with_ssrf(ssrf.clone());
+    assert!(dl.execute_sql("SELECT 1").await.is_err());
+
+    // AlloyDB PostgreSQL wire transport
+    let alloy_cfg = AlloydbConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        database: "db".to_string(),
+        username: "postgres".to_string(),
+        auth: AlloydbAuth::Password {
+            password: "pw".to_string(),
+        },
+        table: "events".to_string(),
+        column_mappings: Vec::new(),
+        batch_size: Some(1),
+        buffer_capacity: None,
+        timeout_ms: Some(2000),
+        tls: None,
+        ca_bundle_pem: None,
+        tls_ca_file: None,
+    };
+    let alloy = PgDriverAlloydbTransport::new(&alloy_cfg).with_ssrf(ssrf);
+    let err = alloy
+        .execute("SELECT 1", &[])
+        .await
+        .expect_err("alloydb loopback must be refused");
+    assert!(
+        err.to_string().to_lowercase().contains("address policy"),
+        "unexpected alloydb error: {err}"
+    );
+
+    accept_task.abort();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

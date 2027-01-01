@@ -4052,7 +4052,8 @@ pub async fn register_live_sink_with_tenant(
                 tls_ca_file: None,
             };
             let transport = Arc::new(
-                broker_connectors_enterprise::alloydb::PgDriverAlloydbTransport::new(&config),
+                broker_connectors_enterprise::alloydb::PgDriverAlloydbTransport::new(&config)
+                    .with_ssrf(ssrf.clone()),
             );
             if let Some(sink) = record_sink_error!(
                 broker_connectors_enterprise::alloydb::AlloydbSink::new(config, transport)

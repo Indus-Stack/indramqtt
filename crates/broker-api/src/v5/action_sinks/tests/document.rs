@@ -142,9 +142,13 @@ fn elasticsearch_sink_uses_the_action_target_and_refuses_the_missing_fields() {
         "elasticsearch:up",
         serde_json::json!({"index": "events", "id": "${topic}"}),
     );
-    let error = build_elasticsearch_sink(&rec, &serde_json::json!({"server": "127.0.0.1:9200"}))
-        .err()
-        .expect("a missing action refuses");
+    let error = build_elasticsearch_sink(
+        &rec,
+        &serde_json::json!({"server": "127.0.0.1:9200"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing action refuses");
     assert!(error.contains("action"), "{error}");
     let no_index = mv02b_record(
         "act",
@@ -152,10 +156,13 @@ fn elasticsearch_sink_uses_the_action_target_and_refuses_the_missing_fields() {
         "elasticsearch:up",
         serde_json::json!({"action": "create"}),
     );
-    let error =
-        build_elasticsearch_sink(&no_index, &serde_json::json!({"server": "127.0.0.1:9200"}))
-            .err()
-            .expect("a missing index refuses");
+    let error = build_elasticsearch_sink(
+        &no_index,
+        &serde_json::json!({"server": "127.0.0.1:9200"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing index refuses");
     assert!(error.contains("index"), "{error}");
     let no_id = mv02b_record(
         "act",
@@ -163,9 +170,13 @@ fn elasticsearch_sink_uses_the_action_target_and_refuses_the_missing_fields() {
         "elasticsearch:up",
         serde_json::json!({"action": "update", "index": "events"}),
     );
-    let error = build_elasticsearch_sink(&no_id, &serde_json::json!({"server": "127.0.0.1:9200"}))
-        .err()
-        .expect("an update without an id refuses");
+    let error = build_elasticsearch_sink(
+        &no_id,
+        &serde_json::json!({"server": "127.0.0.1:9200"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("an update without an id refuses");
     assert!(error.contains("id"), "{error}");
     let sink = build_elasticsearch_sink(
         &mv02b_record(
@@ -175,6 +186,7 @@ fn elasticsearch_sink_uses_the_action_target_and_refuses_the_missing_fields() {
             serde_json::json!({"action": "create", "index": "events", "id": "${topic}"}),
         ),
         &serde_json::json!({"server": "127.0.0.1:9200"}),
+        &broker_config::SsrfConf::default(),
     )
     .expect("a full elasticsearch pair builds");
     assert_eq!(sink.kind(), "elasticsearch");
@@ -200,9 +212,13 @@ fn elasticsearch_sink_uses_the_action_target_and_refuses_the_missing_fields() {
         "elasticsearch:up",
         serde_json::json!({"action": "create", "index": "events", "doc": "not json ${topic}"}),
     );
-    let error = build_elasticsearch_sink(&bad, &serde_json::json!({"server": "127.0.0.1:9200"}))
-        .err()
-        .expect("a non-JSON document template refuses");
+    let error = build_elasticsearch_sink(
+        &bad,
+        &serde_json::json!({"server": "127.0.0.1:9200"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a non-JSON document template refuses");
     assert!(error.contains("doc_template"), "{error}");
 }
 

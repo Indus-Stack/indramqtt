@@ -523,8 +523,12 @@ async fn cx09_timestream_seconds_and_influxdb_rejection() {
         .connectors
         .get("ts-sec")
         .expect("stored timestream connector");
-    let ts_sink = broker_api::v5::action_sinks::build_timestream_sink(&ts_action, &ts_connector)
-        .expect("build timestream sink");
+    let ts_sink = broker_api::v5::action_sinks::build_timestream_sink(
+        &ts_action,
+        &ts_connector,
+        &broker_config::SsrfConf::default(),
+    )
+    .expect("build timestream sink");
     assert_eq!(
         ts_sink.config().time_unit,
         broker_connectors_enterprise::timestream::TimestreamTimeUnit::Seconds

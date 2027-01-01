@@ -568,6 +568,7 @@ impl TdengineTransport for MockTdengineTransport {
 pub struct HttpTdengineTransport {
     url: String,
     client: reqwest::Client,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl HttpTdengineTransport {
@@ -576,13 +577,24 @@ impl HttpTdengineTransport {
         Ok(Self {
             url: config.insert_url(),
             client,
+            ssrf: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 }
 
 #[async_trait]
 impl TdengineTransport for HttpTdengineTransport {
     async fn execute_sql(&self, _database: &str, sql: &str, auth: &TdengineAuth) -> Result<usize> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&self.url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let response = self
             .client
             .post(&self.url)

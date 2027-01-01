@@ -636,6 +636,7 @@ pub fn container_string_to_sign(
 pub struct HttpAzureBlobTransport {
     config: AzureBlobSinkConfig,
     client: reqwest::Client,
+    ssrf: Option<broker_config::SsrfConf>,
 }
 
 impl HttpAzureBlobTransport {
@@ -644,7 +645,14 @@ impl HttpAzureBlobTransport {
         Ok(Self {
             config: config.clone(),
             client,
+            ssrf: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     pub fn config(&self) -> &AzureBlobSinkConfig {
@@ -693,12 +701,17 @@ impl AzureBlobTransport for HttpAzureBlobTransport {
     /// counts as success. Called on every sink flush so restored sinks
     /// self-heal without management I/O.
     async fn ensure_container(&self) -> Result<()> {
+        let url = self.container_url();
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let millis = now_millis();
         let date = crate::oci_streaming::rfc1123_date(millis);
         let authorization = self.container_authorization(&date).await?;
         let mut request = self
             .client
-            .put(self.container_url())
+            .put(url)
             .header("x-ms-version", AZURE_STORAGE_VERSION)
             .header("x-ms-date", &date)
             .header(reqwest::header::CONTENT_LENGTH, "0");
@@ -747,6 +760,10 @@ impl AzureBlobTransport for HttpAzureBlobTransport {
         date: &str,
         authorization: Option<&str>,
     ) -> Result<()> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            broker_connectors::http_ssrf::validate_http_url(&put.url, ssrf)
+                .map_err(ConnectorError::Connection)?;
+        }
         let mut request = self
             .client
             .put(&put.url)

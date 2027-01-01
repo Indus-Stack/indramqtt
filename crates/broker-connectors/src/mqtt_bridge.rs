@@ -657,6 +657,7 @@ pub struct RumqttcMqttBridgeTransport {
     inflight: u16,
     channel_cap: usize,
     tls_transport: Option<crate::mqtt_tls_transport::TlsMqttBridgeTransport>,
+    ssrf: Option<broker_config::SsrfConf>,
     state: tokio::sync::Mutex<Option<RumqttcInner>>,
     publish_gate: Arc<tokio::sync::Mutex<()>>,
     conn_gen: AtomicU64,
@@ -684,10 +685,22 @@ impl RumqttcMqttBridgeTransport {
             inflight: driver_inflight_cap(config),
             channel_cap: driver_channel_cap(config),
             tls_transport,
+            ssrf: None,
             state: tokio::sync::Mutex::new(None),
             publish_gate: Arc::new(tokio::sync::Mutex::new(())),
             conn_gen: AtomicU64::new(0),
         })
+    }
+
+    /// Enforce connect-time address policy and pin validated IPs on both plain
+    /// TCP and TLS bridge connections.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        if let Some(tls) = self.tls_transport.take() {
+            self.tls_transport = Some(tls.with_ssrf(ssrf.clone()));
+        }
+        self.ssrf = Some(ssrf);
+        self
     }
 }
 
@@ -721,190 +734,227 @@ impl MqttBridgeTransport for RumqttcMqttBridgeTransport {
         let healthy = Arc::new(AtomicBool::new(true));
         let ack_notify = Arc::new(tokio::sync::Notify::new());
         let unhealthy_notify = Arc::new(tokio::sync::Notify::new());
-        let pump_ack_seq = Arc::clone(&ack_seq);
-        let pump_healthy = Arc::clone(&healthy);
-        let pump_ack_notify = Arc::clone(&ack_notify);
-        let pump_unhealthy_notify = Arc::clone(&unhealthy_notify);
-        // 4. Bounded 5s CONNECT/CONNACK handshake (without holding the state lock).
-        let inner = if self.v50 {
-            let mut options = rumqttc::v5::MqttOptions::new(
-                self.client_id.clone(),
-                self.endpoint.host.clone(),
-                self.endpoint.port,
-            );
-            options.set_keep_alive(Duration::from_secs(u64::from(self.keep_alive_secs)));
-            options.set_clean_start(self.clean_start);
-            if let Some(username) = &self.username {
-                options
-                    .set_credentials(username.clone(), self.password.clone().unwrap_or_default());
-            }
-            options.set_outgoing_inflight_upper_limit(self.inflight);
-            let (client, mut eventloop) = rumqttc::v5::AsyncClient::new(options, self.channel_cap);
-            // Drive CONNECT/CONNACK once inline so auth refusals and
-            // unreachable brokers fail here instead of hiding behind
-            // the background pump. 5s matches the legacy TCP dial
-            // timeout: the protocol requirement is a bounded
-            // handshake, not a specific value.
-            let connect_res = tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    match eventloop.poll().await {
-                        Ok(rumqttc::v5::Event::Incoming(
-                            rumqttc::v5::mqttbytes::v5::Packet::ConnAck(_),
-                        )) => break Ok(()),
-                        Ok(_) => continue,
-                        Err(e) => break Err(e),
-                    }
+        // 4. Resolve and validate target addresses when SSRF policy is enabled.
+        let targets: Vec<(String, u16)> =
+            if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+                crate::http_ssrf::resolve_and_validate_ssrf(
+                    &self.endpoint.host,
+                    self.endpoint.port,
+                    ssrf,
+                )
+                .await
+                .map_err(ConnectorError::Connection)?
+                .into_iter()
+                .map(|addr| (addr.ip().to_string(), addr.port()))
+                .collect()
+            } else {
+                vec![(self.endpoint.host.clone(), self.endpoint.port)]
+            };
+        // 5. Bounded 5s CONNECT/CONNACK handshake across validated targets.
+        let mut last_err = None;
+        let mut connected_inner = None;
+        for (target_host, target_port) in targets {
+            let pump_ack_seq = Arc::clone(&ack_seq);
+            let pump_healthy = Arc::clone(&healthy);
+            let pump_ack_notify = Arc::clone(&ack_notify);
+            let pump_unhealthy_notify = Arc::clone(&unhealthy_notify);
+            if self.v50 {
+                let mut options =
+                    rumqttc::v5::MqttOptions::new(self.client_id.clone(), target_host, target_port);
+                options.set_keep_alive(Duration::from_secs(u64::from(self.keep_alive_secs)));
+                options.set_clean_start(self.clean_start);
+                if let Some(username) = &self.username {
+                    options.set_credentials(
+                        username.clone(),
+                        self.password.clone().unwrap_or_default(),
+                    );
                 }
-            })
-            .await;
-            match connect_res {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    return Err(ConnectorError::Connection(format!(
-                        "mqtt bridge connect failed: {e}"
-                    )))
-                }
-                Err(_) => return Err(ConnectorError::Connection("v5 connect timeout".to_string())),
-            }
-            RumqttcInner::V50 {
-                client,
-                _pump: tokio::spawn(async move {
+                options.set_outgoing_inflight_upper_limit(self.inflight);
+                let (client, mut eventloop) =
+                    rumqttc::v5::AsyncClient::new(options, self.channel_cap);
+                let connect_res = tokio::time::timeout(Duration::from_secs(5), async {
                     loop {
                         match eventloop.poll().await {
-                            Ok(event) => match event {
-                                rumqttc::v5::Event::Incoming(
-                                    rumqttc::v5::mqttbytes::v5::Packet::PubAck(ack),
-                                ) => {
-                                    use rumqttc::v5::mqttbytes::v5::PubAckReason;
-                                    if ack.reason == PubAckReason::Success
-                                        || ack.reason == PubAckReason::NoMatchingSubscribers
-                                    {
-                                        pump_ack_seq.fetch_add(1, Ordering::Relaxed);
-                                        pump_ack_notify.notify_waiters();
-                                    } else {
-                                        pump_healthy.store(false, Ordering::Release);
-                                        pump_unhealthy_notify.notify_waiters();
-                                        pump_ack_notify.notify_waiters();
-                                        break;
-                                    }
-                                }
-                                rumqttc::v5::Event::Incoming(
-                                    rumqttc::v5::mqttbytes::v5::Packet::PubRec(rec),
-                                ) => {
-                                    use rumqttc::v5::mqttbytes::v5::PubRecReason;
-                                    if rec.reason != PubRecReason::Success
-                                        && rec.reason != PubRecReason::NoMatchingSubscribers
-                                    {
-                                        pump_healthy.store(false, Ordering::Release);
-                                        pump_unhealthy_notify.notify_waiters();
-                                        pump_ack_notify.notify_waiters();
-                                        break;
-                                    }
-                                }
-                                rumqttc::v5::Event::Incoming(
-                                    rumqttc::v5::mqttbytes::v5::Packet::PubComp(comp),
-                                ) => {
-                                    use rumqttc::v5::mqttbytes::v5::PubCompReason;
-                                    if comp.reason == PubCompReason::Success {
-                                        pump_ack_seq.fetch_add(1, Ordering::Relaxed);
-                                        pump_ack_notify.notify_waiters();
-                                    } else {
-                                        pump_healthy.store(false, Ordering::Release);
-                                        pump_unhealthy_notify.notify_waiters();
-                                        pump_ack_notify.notify_waiters();
-                                        break;
-                                    }
-                                }
-                                rumqttc::v5::Event::Incoming(
-                                    rumqttc::v5::mqttbytes::v5::Packet::Disconnect(_),
-                                ) => {
-                                    pump_healthy.store(false, Ordering::Release);
-                                    pump_unhealthy_notify.notify_waiters();
-                                    pump_ack_notify.notify_waiters();
-                                    break;
-                                }
-                                _ => {}
-                            },
-                            Err(_) => {
-                                pump_healthy.store(false, Ordering::Release);
-                                pump_unhealthy_notify.notify_waiters();
-                                pump_ack_notify.notify_waiters();
-                                break;
-                            }
+                            Ok(rumqttc::v5::Event::Incoming(
+                                rumqttc::v5::mqttbytes::v5::Packet::ConnAck(_),
+                            )) => break Ok(()),
+                            Ok(_) => continue,
+                            Err(e) => break Err(e),
                         }
                     }
-                }),
-                conn_gen,
-                healthy,
-                ack_seq,
-                ack_notify,
-                unhealthy_notify,
-            }
-        } else {
-            let mut options = rumqttc::MqttOptions::new(
-                self.client_id.clone(),
-                self.endpoint.host.clone(),
-                self.endpoint.port,
-            );
-            options.set_keep_alive(Duration::from_secs(u64::from(self.keep_alive_secs)));
-            options.set_clean_session(self.clean_start);
-            if let Some(username) = &self.username {
-                options
-                    .set_credentials(username.clone(), self.password.clone().unwrap_or_default());
-            }
-            options.set_inflight(self.inflight);
-            let (client, mut eventloop) = rumqttc::AsyncClient::new(options, self.channel_cap);
-            let connect_res = tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    match eventloop.poll().await {
-                        Ok(rumqttc::Event::Incoming(rumqttc::Packet::ConnAck(_))) => break Ok(()),
-                        Ok(_) => continue,
-                        Err(e) => break Err(e),
+                })
+                .await;
+                match connect_res {
+                    Ok(Ok(())) => {
+                        connected_inner = Some(RumqttcInner::V50 {
+                            client,
+                            _pump: tokio::spawn(async move {
+                                loop {
+                                    match eventloop.poll().await {
+                                        Ok(event) => match event {
+                                            rumqttc::v5::Event::Incoming(
+                                                rumqttc::v5::mqttbytes::v5::Packet::PubAck(ack),
+                                            ) => {
+                                                use rumqttc::v5::mqttbytes::v5::PubAckReason;
+                                                if ack.reason == PubAckReason::Success
+                                                    || ack.reason
+                                                        == PubAckReason::NoMatchingSubscribers
+                                                {
+                                                    pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                                    pump_ack_notify.notify_waiters();
+                                                } else {
+                                                    pump_healthy.store(false, Ordering::Release);
+                                                    pump_unhealthy_notify.notify_waiters();
+                                                    pump_ack_notify.notify_waiters();
+                                                    break;
+                                                }
+                                            }
+                                            rumqttc::v5::Event::Incoming(
+                                                rumqttc::v5::mqttbytes::v5::Packet::PubRec(rec),
+                                            ) => {
+                                                use rumqttc::v5::mqttbytes::v5::PubRecReason;
+                                                if rec.reason != PubRecReason::Success
+                                                    && rec.reason
+                                                        != PubRecReason::NoMatchingSubscribers
+                                                {
+                                                    pump_healthy.store(false, Ordering::Release);
+                                                    pump_unhealthy_notify.notify_waiters();
+                                                    pump_ack_notify.notify_waiters();
+                                                    break;
+                                                }
+                                            }
+                                            rumqttc::v5::Event::Incoming(
+                                                rumqttc::v5::mqttbytes::v5::Packet::PubComp(comp),
+                                            ) => {
+                                                use rumqttc::v5::mqttbytes::v5::PubCompReason;
+                                                if comp.reason == PubCompReason::Success {
+                                                    pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                                    pump_ack_notify.notify_waiters();
+                                                } else {
+                                                    pump_healthy.store(false, Ordering::Release);
+                                                    pump_unhealthy_notify.notify_waiters();
+                                                    pump_ack_notify.notify_waiters();
+                                                    break;
+                                                }
+                                            }
+                                            rumqttc::v5::Event::Incoming(
+                                                rumqttc::v5::mqttbytes::v5::Packet::Disconnect(_),
+                                            ) => {
+                                                pump_healthy.store(false, Ordering::Release);
+                                                pump_unhealthy_notify.notify_waiters();
+                                                pump_ack_notify.notify_waiters();
+                                                break;
+                                            }
+                                            _ => {}
+                                        },
+                                        Err(_) => {
+                                            pump_healthy.store(false, Ordering::Release);
+                                            pump_unhealthy_notify.notify_waiters();
+                                            pump_ack_notify.notify_waiters();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }),
+                            conn_gen,
+                            healthy: Arc::clone(&healthy),
+                            ack_seq: Arc::clone(&ack_seq),
+                            ack_notify: Arc::clone(&ack_notify),
+                            unhealthy_notify: Arc::clone(&unhealthy_notify),
+                        });
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        last_err = Some(ConnectorError::Connection(format!(
+                            "mqtt bridge connect failed: {e}"
+                        )));
+                    }
+                    Err(_) => {
+                        last_err =
+                            Some(ConnectorError::Connection("v5 connect timeout".to_string()));
                     }
                 }
-            })
-            .await;
-            match connect_res {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    return Err(ConnectorError::Connection(format!(
-                        "mqtt bridge connect failed: {e}"
-                    )))
+            } else {
+                let mut options =
+                    rumqttc::MqttOptions::new(self.client_id.clone(), target_host, target_port);
+                options.set_keep_alive(Duration::from_secs(u64::from(self.keep_alive_secs)));
+                options.set_clean_session(self.clean_start);
+                if let Some(username) = &self.username {
+                    options.set_credentials(
+                        username.clone(),
+                        self.password.clone().unwrap_or_default(),
+                    );
                 }
-                Err(_) => return Err(ConnectorError::Connection("v3 connect timeout".to_string())),
-            }
-            RumqttcInner::V311 {
-                client,
-                _pump: tokio::spawn(async move {
+                options.set_inflight(self.inflight);
+                let (client, mut eventloop) = rumqttc::AsyncClient::new(options, self.channel_cap);
+                let connect_res = tokio::time::timeout(Duration::from_secs(5), async {
                     loop {
                         match eventloop.poll().await {
-                            Ok(event) => match event {
-                                rumqttc::Event::Incoming(rumqttc::Packet::PubAck(_)) => {
-                                    pump_ack_seq.fetch_add(1, Ordering::Relaxed);
-                                    pump_ack_notify.notify_waiters();
-                                }
-                                rumqttc::Event::Incoming(rumqttc::Packet::PubComp(_)) => {
-                                    pump_ack_seq.fetch_add(1, Ordering::Relaxed);
-                                    pump_ack_notify.notify_waiters();
-                                }
-                                _ => {}
-                            },
-                            Err(_) => {
-                                pump_healthy.store(false, Ordering::Release);
-                                pump_unhealthy_notify.notify_waiters();
-                                pump_ack_notify.notify_waiters();
-                                break;
+                            Ok(rumqttc::Event::Incoming(rumqttc::Packet::ConnAck(_))) => {
+                                break Ok(())
                             }
+                            Ok(_) => continue,
+                            Err(e) => break Err(e),
                         }
                     }
-                }),
-                conn_gen,
-                healthy,
-                ack_seq,
-                ack_notify,
-                unhealthy_notify,
+                })
+                .await;
+                match connect_res {
+                    Ok(Ok(())) => {
+                        connected_inner = Some(RumqttcInner::V311 {
+                            client,
+                            _pump: tokio::spawn(async move {
+                                loop {
+                                    match eventloop.poll().await {
+                                        Ok(event) => match event {
+                                            rumqttc::Event::Incoming(rumqttc::Packet::PubAck(
+                                                _,
+                                            )) => {
+                                                pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                                pump_ack_notify.notify_waiters();
+                                            }
+                                            rumqttc::Event::Incoming(rumqttc::Packet::PubComp(
+                                                _,
+                                            )) => {
+                                                pump_ack_seq.fetch_add(1, Ordering::Relaxed);
+                                                pump_ack_notify.notify_waiters();
+                                            }
+                                            _ => {}
+                                        },
+                                        Err(_) => {
+                                            pump_healthy.store(false, Ordering::Release);
+                                            pump_unhealthy_notify.notify_waiters();
+                                            pump_ack_notify.notify_waiters();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }),
+                            conn_gen,
+                            healthy: Arc::clone(&healthy),
+                            ack_seq: Arc::clone(&ack_seq),
+                            ack_notify: Arc::clone(&ack_notify),
+                            unhealthy_notify: Arc::clone(&unhealthy_notify),
+                        });
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        last_err = Some(ConnectorError::Connection(format!(
+                            "mqtt bridge connect failed: {e}"
+                        )));
+                    }
+                    Err(_) => {
+                        last_err =
+                            Some(ConnectorError::Connection("v3 connect timeout".to_string()));
+                    }
+                }
             }
-        };
+        }
+        let inner = connected_inner.ok_or_else(|| {
+            last_err.unwrap_or_else(|| {
+                ConnectorError::Connection("mqtt bridge connect failed".to_string())
+            })
+        })?;
         *state_guard = Some(inner);
         Ok(())
     }

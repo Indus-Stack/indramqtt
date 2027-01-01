@@ -17,7 +17,8 @@ use tokio::sync::{watch, Mutex};
 use tokio_rustls::client::TlsStream;
 
 use crate::cloud_tls::{
-    encode_mqtt_connect, mqtt_connect_over_tls, tls_dial, TlsClientOptions, TlsSourcePolicy,
+    encode_mqtt_connect, mqtt_connect_over_tls, tls_dial, tls_dial_with_ssrf, TlsClientOptions,
+    TlsSourcePolicy,
 };
 use crate::mqtt_bridge::{
     BridgeEndpoint, MqttBridgeProtocol, MqttBridgeSinkConfig, MqttBridgeTransport,
@@ -178,6 +179,7 @@ pub struct TlsMqttBridgeTransport {
     keep_alive_secs: u16,
     v50: bool,
     tls_config: Arc<ClientConfig>,
+    ssrf: Option<broker_config::SsrfConf>,
     stream: Mutex<Option<TlsStream<TcpStream>>>,
 }
 
@@ -250,8 +252,17 @@ impl TlsMqttBridgeTransport {
             keep_alive_secs,
             v50,
             tls_config,
+            ssrf: None,
             stream: Mutex::new(None),
         })
+    }
+
+    /// Enforce connect-time address policy and pin validated IPs while keeping
+    /// the original hostname for TLS SNI and certificate verification.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 }
 
@@ -262,13 +273,14 @@ impl MqttBridgeTransport for TlsMqttBridgeTransport {
         if guard.is_some() {
             return Ok(());
         }
-        let mut tls = tls_dial(
+        let mut tls = tls_dial_with_ssrf(
             &self.endpoint.host,
             self.endpoint.port,
             Arc::clone(&self.tls_config),
             TLS_CONNECT_TIMEOUT,
             TLS_CONNECT_TIMEOUT,
             "mqtts bridge",
+            self.ssrf.as_ref(),
         )
         .await?;
         if self.v50 {

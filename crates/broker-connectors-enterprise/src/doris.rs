@@ -508,6 +508,7 @@ pub struct HttpDorisTransport {
     fe_host: String,
     client: reqwest::Client,
     timeout: Duration,
+    ssrf: Option<broker_config::SsrfConf>,
     redirects: AtomicU64,
 }
 
@@ -520,8 +521,15 @@ impl HttpDorisTransport {
             fe_host: config.fe_host.clone(),
             client,
             timeout: config.timeout(),
+            ssrf: None,
             redirects: AtomicU64::new(0),
         })
+    }
+
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     pub fn base_url(&self) -> &str {
@@ -554,6 +562,10 @@ impl DorisTransport for HttpDorisTransport {
         };
         let mut url = format!("{}/api/{}/{}/_stream_load", self.base, db, table);
         for _ in 0..=MAX_REDIRECT_HOPS {
+            if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+                broker_connectors::http_ssrf::validate_http_url(&url, ssrf)
+                    .map_err(ConnectorError::Connection)?;
+            }
             let mut request = self
                 .client
                 .put(&url)

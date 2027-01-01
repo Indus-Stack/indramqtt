@@ -1702,23 +1702,23 @@ pub(crate) fn build_action_sink_with_dir(
         "clickhouse" => build_clickhouse_sink(record, connector_doc, ssrf).map(Some),
         "influxdb" => build_influxdb_sink(record, connector_doc, ssrf).map(Some),
         "greptimedb" => build_greptimedb_sink(record, connector_doc, ssrf).map(Some),
-        "opentsdb" => build_opentsdb_sink(record, connector_doc).map(Some),
-        "tdengine" => build_tdengine_sink(record, connector_doc).map(Some),
-        "iotdb" => build_iotdb_sink(record, connector_doc).map(Some),
-        "doris" => build_doris_sink(record, connector_doc).map(Some),
-        "datalayers" => build_datalayers_sink(record, connector_doc).map(Some),
-        "timestream" => build_timestream_sink(record, connector_doc)
+        "opentsdb" => build_opentsdb_sink(record, connector_doc, ssrf).map(Some),
+        "tdengine" => build_tdengine_sink(record, connector_doc, ssrf).map(Some),
+        "iotdb" => build_iotdb_sink(record, connector_doc, ssrf).map(Some),
+        "doris" => build_doris_sink(record, connector_doc, ssrf).map(Some),
+        "datalayers" => build_datalayers_sink(record, connector_doc, ssrf).map(Some),
+        "timestream" => build_timestream_sink(record, connector_doc, ssrf)
             .map(|sink| Some(sink as Arc<dyn broker_connectors::Sink>)),
         "cassandra" => build_cassandra_sink(record, connector_doc).map(Some),
         "mongodb" => build_mongodb_sink(record, connector_doc).map(Some),
         "couchbase" => build_couchbase_sink(record, connector_doc).map(Some),
-        "elasticsearch" => build_elasticsearch_sink(record, connector_doc).map(Some),
+        "elasticsearch" => build_elasticsearch_sink(record, connector_doc, ssrf).map(Some),
         "s3" => build_s3_object_sink(record, connector_doc, opts).map(Some),
-        "azure_blob" => build_azure_blob_sink(record, connector_doc, opts).map(Some),
+        "azure_blob" => build_azure_blob_sink(record, connector_doc, opts, ssrf).map(Some),
         "dynamodb" => build_dynamodb_sink(record, connector_doc)
             .map(|s| Some(s as Arc<dyn broker_connectors::Sink>)),
         "rabbitmq" => build_rabbitmq_sink(record, connector_doc, ssrf).map(Some),
-        "bigquery" => build_bigquery_sink(record, connector_doc, opts).map(Some),
+        "bigquery" => build_bigquery_sink(record, connector_doc, opts, ssrf).map(Some),
         "disk_log" => build_disk_log_action_sink_with_dir(record, connector_doc, data_dir, opts)
             .map(|sink| Some(sink as Arc<dyn broker_connectors::Sink>)),
         "snowflake" => build_snowflake_sink(record, connector_doc, opts).map(Some),
@@ -1728,15 +1728,15 @@ pub(crate) fn build_action_sink_with_dir(
         "console" => build_console_sink(record).map(Some),
         "kinesis" => build_kinesis_sink(record, connector_doc).map(Some),
         "gcp_pubsub" => build_gcp_pubsub_sink(record, connector_doc).map(Some),
-        "azure_eventhubs" => build_azure_eventhubs_sink(record, connector_doc).map(Some),
+        "azure_eventhubs" => build_azure_eventhubs_sink(record, connector_doc, ssrf).map(Some),
         "aws_iot" => build_aws_iot_sink(record, connector_doc).map(Some),
         "azure_iot" => build_azure_iot_sink(record, connector_doc).map(Some),
-        "oci_streaming" => build_oci_streaming_sink(record, connector_doc).map(Some),
+        "oci_streaming" => build_oci_streaming_sink(record, connector_doc, ssrf).map(Some),
         "kafka" => build_kafka_sink(record, connector_doc).map(Some),
         "confluent" => build_confluent_sink(record, connector_doc).map(Some),
         "pulsar" => build_pulsar_sink(record, connector_doc).map(Some),
         "rocketmq" => build_rocketmq_sink(record, connector_doc).map(Some),
-        "mqtt_bridge" => build_mqtt_bridge_sink(record, connector_doc).map(Some),
+        "mqtt_bridge" => build_mqtt_bridge_sink(record, connector_doc, ssrf).map(Some),
         "redis" => build_redis_sink(record, connector_doc, ssrf).map(Some),
         // Other kinds own no runtime yet: no sink, no registration.
         // Delivery stays refused-by-default (the fire counts one
@@ -4306,6 +4306,7 @@ pub(crate) fn build_greptimedb_sink(
 pub(crate) fn build_opentsdb_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::opentsdb::{
         NetworkOpenTsdbTransport, OpenTsdbCompression, OpenTsdbConfig, OpenTsdbProtocol,
@@ -4363,7 +4364,14 @@ pub(crate) fn build_opentsdb_sink(
         buffer_capacity: None,
         timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let transport = Arc::new(NetworkOpenTsdbTransport::new(&config));
+    let transport = Arc::new(
+        NetworkOpenTsdbTransport::new_with_ssrf(&config, ssrf).map_err(|error| {
+            format!(
+                "action {:?} cannot build its opentsdb transport: {error}",
+                record.id
+            )
+        })?,
+    );
     let sink = OpenTsdbSink::new(config, transport).map_err(|error| {
         format!(
             "action {:?} cannot build its opentsdb sink: {error}",
@@ -4399,6 +4407,7 @@ pub(crate) fn build_opentsdb_sink(
 pub(crate) fn build_tdengine_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::tdengine::{
         DriverTdengineTransport, HttpTdengineTransport, TdengineAuth, TdengineSink,
@@ -4509,16 +4518,21 @@ pub(crate) fn build_tdengine_sink(
         })?;
         return Ok(Arc::new(sink));
     }
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
-        .unwrap_or_default();
-    let transport = HttpTdengineTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its tdengine transport: {error}",
-            record.id
-        )
-    })?;
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its tdengine http client: {error}",
+                record.id
+            )
+        })?;
+    let transport = HttpTdengineTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its tdengine transport: {error}",
+                record.id
+            )
+        })?;
     let sink = TdengineSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its tdengine sink: {error}",
@@ -4553,6 +4567,7 @@ pub(crate) fn build_tdengine_sink(
 pub(crate) fn build_iotdb_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::iotdb::{
         HttpIotDbTransport, IotDbAuth, IotDbDataType, IotDbSink, IotDbSinkConfig,
@@ -4637,16 +4652,21 @@ pub(crate) fn build_iotdb_sink(
         max_backoff_ms: Some(2_000),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
-        .unwrap_or_default();
-    let transport = HttpIotDbTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its iotdb transport: {error}",
-            record.id
-        )
-    })?;
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its iotdb http client: {error}",
+                record.id
+            )
+        })?;
+    let transport = HttpIotDbTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its iotdb transport: {error}",
+                record.id
+            )
+        })?;
     let sink = IotDbSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its iotdb sink: {error}",
@@ -4676,6 +4696,7 @@ pub(crate) fn build_iotdb_sink(
 pub(crate) fn build_doris_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::doris::{
         DorisAuth, DorisFormat, DorisSink, DorisSinkConfig, HttpDorisTransport,
@@ -4743,18 +4764,23 @@ pub(crate) fn build_doris_sink(
     // No-redirect client: the transport replays auth and the label
     // itself on the FE-to-BE hop (a stock client strips the
     // authorization header when the back-end is another origin).
-    let client = reqwest::Client::builder()
+    let client = broker_connectors::http_ssrf::client_builder(ssrf, Some(config.timeout()), 0)
         .connect_timeout(config.timeout().min(std::time::Duration::from_secs(3)))
-        .timeout(config.timeout())
-        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_default();
-    let transport = HttpDorisTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its doris transport: {error}",
-            record.id
-        )
-    })?;
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its doris http client: {error}",
+                record.id
+            )
+        })?;
+    let transport = HttpDorisTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its doris transport: {error}",
+                record.id
+            )
+        })?;
     let sink = DorisSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its doris sink: {error}",
@@ -4854,6 +4880,7 @@ pub(crate) fn datalayers_precision(
 pub(crate) fn build_datalayers_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::datalayers::{
         DatalayersConfig, DatalayersSink, HttpDatalayersTransport,
@@ -4912,7 +4939,15 @@ pub(crate) fn build_datalayers_sink(
         buffer_capacity: None,
         timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let transport = Arc::new(HttpDatalayersTransport::new(&config));
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its datalayers http client: {error}",
+                record.id
+            )
+        })?;
+    let transport =
+        Arc::new(HttpDatalayersTransport::with_client(&config, client).with_ssrf(ssrf.clone()));
     let sink = DatalayersSink::new(config, transport).map_err(|error| {
         format!(
             "action {:?} cannot build its datalayers sink: {error}",
@@ -4954,6 +4989,7 @@ pub(crate) fn build_datalayers_sink(
 pub fn build_timestream_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<broker_connectors_enterprise::timestream::TimestreamSink>, String> {
     use broker_connectors_enterprise::timestream::{
         HttpTimestreamTransport, TimestreamSink, TimestreamSinkConfig,
@@ -5047,16 +5083,21 @@ pub fn build_timestream_sink(
         timeout_ms: connector_timeout_ms(connector_doc),
     };
     // The connector `timeout_ms` bounds every request of the client.
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
-        .unwrap_or_default();
-    let transport = HttpTimestreamTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its timestream transport: {error}",
-            record.id
-        )
-    })?;
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its timestream http client: {error}",
+                record.id
+            )
+        })?;
+    let transport = HttpTimestreamTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its timestream transport: {error}",
+                record.id
+            )
+        })?;
     let sink = TimestreamSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its timestream sink: {error}",
@@ -5549,6 +5590,7 @@ pub(crate) fn build_azure_blob_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
     opts: &ActionResourceOpts,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::azure_blob::{
         AzureBlobCompression, AzureBlobSink, AzureBlobSinkConfig, HttpAzureBlobTransport,
@@ -5617,21 +5659,21 @@ pub(crate) fn build_azure_blob_sink(
             .filter(|c| c != "${.}" && c != "${payload}"),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
         .map_err(|error| {
             format!(
                 "action {:?} cannot build its azure_blob http client: {error}",
                 record.id
             )
         })?;
-    let transport = HttpAzureBlobTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its azure_blob transport: {error}",
-            record.id
-        )
-    })?;
+    let transport = HttpAzureBlobTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its azure_blob transport: {error}",
+                record.id
+            )
+        })?;
     let sink = AzureBlobSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its azure_blob sink: {error}",
@@ -5657,6 +5699,7 @@ pub(crate) fn build_azure_blob_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
     _opts: &ActionResourceOpts,
+    _ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     Err(format!(
         "action {:?} needs cargo feature `azure_blob` (disabled in this build)",
@@ -6149,15 +6192,17 @@ pub(crate) fn elasticsearch_sink_config(
 pub(crate) fn build_elasticsearch_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::elasticsearch::{DriverElasticsearchTransport, ElasticsearchSink};
     let config = elasticsearch_sink_config(record, connector_doc)?;
-    let transport = DriverElasticsearchTransport::new(&config).map_err(|error| {
-        format!(
-            "action {:?} cannot build its elasticsearch transport: {error}",
-            record.id
-        )
-    })?;
+    let transport =
+        DriverElasticsearchTransport::new_with_ssrf(&config, ssrf).map_err(|error| {
+            format!(
+                "action {:?} cannot build its elasticsearch transport: {error}",
+                record.id
+            )
+        })?;
     let sink = ElasticsearchSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its elasticsearch sink: {error}",
@@ -6177,6 +6222,7 @@ pub(crate) fn build_bigquery_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
     _opts: &ActionResourceOpts,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::bigquery::{
         BigQuerySink, BigQuerySinkConfig, SdkBigQueryTransport,
@@ -6234,16 +6280,21 @@ pub(crate) fn build_bigquery_sink(
         max_backoff_ms: Some(2_000),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
-        .unwrap_or_default();
-    let transport = SdkBigQueryTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its bigquery transport: {error}",
-            record.id
-        )
-    })?;
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its bigquery http client: {error}",
+                record.id
+            )
+        })?;
+    let transport = SdkBigQueryTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its bigquery transport: {error}",
+                record.id
+            )
+        })?;
     let sink = BigQuerySink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its bigquery sink: {error}",
@@ -6425,6 +6476,7 @@ pub(crate) fn build_bigquery_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
     _opts: &ActionResourceOpts,
+    _ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     Err(format!(
         "action {:?} needs cargo feature `bigquery` (disabled in this build)",
@@ -6576,6 +6628,7 @@ pub(crate) fn build_disk_log_action_sink_with_dir(
 pub(crate) fn build_elasticsearch_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
+    _ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     Err(format!(
         "action {:?} needs cargo feature `elasticsearch` (disabled in this build)",
@@ -7327,17 +7380,20 @@ pub(crate) fn mqtt_bridge_sink_config(
 pub(crate) fn build_mqtt_bridge_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::{MqttBridgeSink, RumqttcMqttBridgeTransport};
     let config = mqtt_bridge_sink_config(record, connector_doc)?;
     // Production write path on the maintained `rumqttc` driver; the
     // hand-written TCP framing stays for offline unit tests only.
-    let transport = RumqttcMqttBridgeTransport::new(&config).map_err(|error| {
-        format!(
-            "action {:?} cannot build its mqtt_bridge transport: {error}",
-            record.id
-        )
-    })?;
+    let transport = RumqttcMqttBridgeTransport::new(&config)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its mqtt_bridge transport: {error}",
+                record.id
+            )
+        })?;
     let sink = MqttBridgeSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its mqtt_bridge sink: {error}",
@@ -7682,6 +7738,7 @@ pub(crate) fn build_gcp_pubsub_sink(
 pub(crate) fn build_azure_eventhubs_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::azure_eventhubs::{
         AzureEventHubsSink, AzureEventHubsSinkConfig, HttpAzureEventHubsTransport,
@@ -7738,8 +7795,15 @@ pub(crate) fn build_azure_eventhubs_sink(
         max_backoff_ms: Some(MV03B_EVENTHUBS_BACKOFF_MAX_MS),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let transport =
-        HttpAzureEventHubsTransport::new(&config, reqwest::Client::new()).map_err(|error| {
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, None).map_err(|error| {
+        format!(
+            "action {:?} cannot build its azure_eventhubs http client: {error}",
+            record.id
+        )
+    })?;
+    let transport = HttpAzureEventHubsTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
             format!(
                 "action {:?} cannot build its azure_eventhubs transport: {error}",
                 record.id
@@ -7973,6 +8037,7 @@ pub(crate) fn build_azure_iot_sink(
 pub(crate) fn build_oci_streaming_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors_enterprise::oci_streaming::{
         HttpOciStreamingTransport, OciStreamingSink, OciStreamingSinkConfig,
@@ -8050,16 +8115,21 @@ pub(crate) fn build_oci_streaming_sink(
         max_backoff_ms: Some(MV03B_OCI_BACKOFF_MAX_MS),
         timeout_ms: connector_timeout_ms(connector_doc),
     };
-    let client = reqwest::Client::builder()
-        .timeout(config.timeout())
-        .build()
-        .unwrap_or_default();
-    let transport = HttpOciStreamingTransport::new(&config, client).map_err(|error| {
-        format!(
-            "action {:?} cannot build its oci_streaming transport: {error}",
-            record.id
-        )
-    })?;
+    let client = broker_connectors::http_ssrf::build_http_client(ssrf, Some(config.timeout()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its oci_streaming http client: {error}",
+                record.id
+            )
+        })?;
+    let transport = HttpOciStreamingTransport::new(&config, client)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its oci_streaming transport: {error}",
+                record.id
+            )
+        })?;
     let sink = OciStreamingSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its oci_streaming sink: {error}",
@@ -8234,6 +8304,7 @@ pub(crate) fn build_gcp_pubsub_sink(
 pub(crate) fn build_azure_eventhubs_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
+    _ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     Err(format!(
         "action {:?} needs cargo feature `azure_eventhubs` (disabled in this build)",

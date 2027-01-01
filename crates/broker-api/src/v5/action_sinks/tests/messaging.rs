@@ -105,7 +105,7 @@ async fn azure_eventhubs_sink_uses_the_connector_settings_and_refuses_the_missin
         "shared_access_key": "secret",
     });
     let rec = mv02d_record("act", "azure", "e:up", serde_json::json!({}));
-    let error = build_azure_eventhubs_sink(&rec, &doc)
+    let error = build_azure_eventhubs_sink(&rec, &doc, &broker_config::SsrfConf::default())
         .err()
         .expect("a missing hub refuses");
     assert!(error.contains("event_hub"), "{error}");
@@ -115,7 +115,8 @@ async fn azure_eventhubs_sink_uses_the_connector_settings_and_refuses_the_missin
         "e:up",
         serde_json::json!({"event_hub": "hub-a"}),
     );
-    let sink = build_azure_eventhubs_sink(&rec, &doc).expect("a full hub pair builds");
+    let sink = build_azure_eventhubs_sink(&rec, &doc, &broker_config::SsrfConf::default())
+        .expect("a full hub pair builds");
     assert_eq!(sink.kind(), "azure_eventhubs");
 }
 
@@ -157,7 +158,7 @@ async fn oci_streaming_sink_uses_the_connector_settings_and_refuses_the_missing_
         "private_key_pem": "k",
     });
     let rec = mv02d_record("act", "oci", "o:up", serde_json::json!({}));
-    let error = build_oci_streaming_sink(&rec, &doc)
+    let error = build_oci_streaming_sink(&rec, &doc, &broker_config::SsrfConf::default())
         .err()
         .expect("a missing stream refuses");
     assert!(error.contains("stream_id"), "{error}");
@@ -484,9 +485,13 @@ fn mqtt_bridge_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
         "mqtt_bridge:up",
         serde_json::json!({"topic": "remote/${topic}", "qos": 1, "retain": true}),
     );
-    let error = build_mqtt_bridge_sink(&rec, &serde_json::json!({}))
-        .err()
-        .expect("a missing server refuses");
+    let error = build_mqtt_bridge_sink(
+        &rec,
+        &serde_json::json!({}),
+        &broker_config::SsrfConf::default(),
+    )
+    .err()
+    .expect("a missing server refuses");
     assert!(error.contains("server"), "{error}");
     let cfg = mqtt_bridge_sink_config(
         &rec,
@@ -499,8 +504,12 @@ fn mqtt_bridge_sink_uses_the_connector_settings_and_refuses_the_missing_fields()
     assert_eq!(cfg.retain_override, Some(true));
     assert_eq!(cfg.protocol, broker_connectors::MqttBridgeProtocol::V50);
     assert_eq!(cfg.max_batch_size, Some(1));
-    let sink = build_mqtt_bridge_sink(&rec, &serde_json::json!({"server": "h:1883"}))
-        .expect("a full bridge pair builds");
+    let sink = build_mqtt_bridge_sink(
+        &rec,
+        &serde_json::json!({"server": "h:1883"}),
+        &broker_config::SsrfConf::default(),
+    )
+    .expect("a full bridge pair builds");
     assert_eq!(sink.kind(), "mqtt_bridge");
 }
 
