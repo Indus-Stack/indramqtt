@@ -1187,10 +1187,12 @@ async fn mv01_failed_boot_action_wiring_reports_error_and_alarm() {
 /// action; the stored action delivers once the server starts.
 #[tokio::test]
 async fn mv01_down_webhook_server_stores_the_action_and_delivers_when_up() {
-    let reserve = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a port");
+    let reserve = tokio::net::TcpSocket::new_v4().expect("create ipv4 socket");
+    reserve
+        .bind("127.0.0.1:0".parse().expect("loopback socket addr"))
+        .expect("reserve a port");
     let address = reserve.local_addr().expect("reserved address");
     let kernel = spawn_kernel("").await;
-    drop(reserve);
     let (status, body) = mv00_api(
         &kernel,
         reqwest::Method::POST,
@@ -1284,8 +1286,8 @@ async fn mv01_down_webhook_server_stores_the_action_and_delivers_when_up() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let listener = Arc::new(
-        tokio::net::TcpListener::bind(address)
-            .await
+        reserve
+            .listen(128)
             .expect("the server starts on the reserved port"),
     );
     let receiver = mv01_spawn_http_receiver(Arc::clone(&listener), 2);

@@ -506,6 +506,21 @@ pub(crate) struct OutageBuffer {
     pub dropped: u64,
 }
 
+/// Messages that `close_and_persist` could not keep on disk for the replacement worker.
+#[derive(Debug, Default)]
+pub(crate) struct PersistDropOutcome {
+    pub(crate) dropped_queue_full: u64,
+    pub(crate) dropped_resource_stopped: u64,
+    pub(crate) dropped_other: u64,
+    pub(crate) dropped_counters: Vec<Option<RuleActionCounters>>,
+}
+
+impl PersistDropOutcome {
+    pub(crate) fn total_dropped(&self) -> u64 {
+        self.dropped_queue_full + self.dropped_resource_stopped + self.dropped_other
+    }
+}
+
 impl OutageBuffer {
     /// Open (or recover) an action's outage buffer at `dir`.
     pub(crate) fn open(
@@ -1176,11 +1191,20 @@ impl OutageBuffer {
     /// Orderly worker replacement (`PUT /api/v1/actions/{id}`): persist in-memory tiers to disk
     /// and release this instance's quota reservation so the replacement worker re-adopts the files
     /// cleanly without double-counting `tenant_disk_used`.
-    pub(crate) fn close_and_persist(&mut self) {
+    ///
+    /// Returns any messages that could not be kept (for example when disk buffering is disabled,
+    /// `spill_tail` evicts entries, or writing a head page fails/exceeds limits) so the caller can
+    /// reconcile `queuing` and `dropped*` counters.
+    pub(crate) fn close_and_persist(&mut self) -> PersistDropOutcome {
         self.closed = false; // allow final spill_tail
+        let mut outcome = PersistDropOutcome::default();
         let mut evicted_count = 0;
         let mut evicted_counters = Vec::new();
         self.spill_tail(&mut evicted_count, &mut evicted_counters);
+        if evicted_count > 0 {
+            outcome.dropped_queue_full += evicted_count;
+            outcome.dropped_counters.extend(evicted_counters);
+        }
 
         // Remove in-flight page files after spill_tail so head records are written once below first seq.
         let in_flight: Vec<(u64, u64)> = self
@@ -1194,30 +1218,67 @@ impl OutageBuffer {
             release_quota(&self.tenant_disk_used, file_bytes);
         }
 
-        if !self.head.is_empty() && self.disk_enabled() {
-            let head_entries: Vec<OutageEntry> = self.head.drain(..).collect();
-            self.head_bytes = 0;
-            let first = self.pages.front().map(|p| p.seq).unwrap_or(self.next_seq);
-            let chunks: Vec<&[OutageEntry]> = head_entries.chunks(self.cfg.page_size).collect();
-            let base = first.saturating_sub(chunks.len() as u64);
-            for (idx, chunk) in chunks.iter().enumerate() {
-                if let Ok(bytes) = self.serialize_page(chunk) {
-                    let len = bytes.len() as u64;
-                    if self.disk_bytes + len <= self.cfg.max_disk_bytes as u64
-                        && try_reserve_quota(
-                            &self.tenant_disk_used,
-                            self.cfg.tenant_disk_limit,
-                            len,
-                        )
-                    {
-                        if self.write_page_bytes(base + idx as u64, &bytes).is_ok() {
-                            self.disk_bytes += len;
+        if !self.head.is_empty() {
+            if self.disk_enabled() {
+                let mut head_entries: Vec<OutageEntry> = self.head.drain(..).collect();
+                self.head_bytes = 0;
+                let first = self.pages.front().map(|p| p.seq).unwrap_or(self.next_seq);
+                let chunks: Vec<&mut [OutageEntry]> =
+                    head_entries.chunks_mut(self.cfg.page_size).collect();
+                let base = first.saturating_sub(chunks.len() as u64);
+                for (idx, chunk) in chunks.into_iter().enumerate() {
+                    if let Ok(bytes) = self.serialize_page(chunk) {
+                        let len = bytes.len() as u64;
+                        if self.disk_bytes + len <= self.cfg.max_disk_bytes as u64
+                            && try_reserve_quota(
+                                &self.tenant_disk_used,
+                                self.cfg.tenant_disk_limit,
+                                len,
+                            )
+                        {
+                            if self.write_page_bytes(base + idx as u64, &bytes).is_ok() {
+                                self.disk_bytes += len;
+                            } else {
+                                release_quota(&self.tenant_disk_used, len);
+                                outcome.dropped_other += chunk.len() as u64;
+                                for entry in chunk.iter_mut() {
+                                    outcome.dropped_counters.push(entry.rule_counters.take());
+                                }
+                            }
                         } else {
-                            release_quota(&self.tenant_disk_used, len);
+                            outcome.dropped_queue_full += chunk.len() as u64;
+                            for entry in chunk.iter_mut() {
+                                outcome.dropped_counters.push(entry.rule_counters.take());
+                            }
+                        }
+                    } else {
+                        outcome.dropped_other += chunk.len() as u64;
+                        for entry in chunk.iter_mut() {
+                            outcome.dropped_counters.push(entry.rule_counters.take());
                         }
                     }
                 }
+            } else {
+                let dropped = self.head.len() as u64;
+                outcome.dropped_resource_stopped += dropped;
+                for entry in self.head.drain(..) {
+                    outcome.dropped_counters.push(entry.rule_counters);
+                }
+                self.head_bytes = 0;
             }
+        }
+
+        if !self.tail.is_empty() {
+            let dropped = self.tail.len() as u64;
+            if self.disk_enabled() {
+                outcome.dropped_queue_full += dropped;
+            } else {
+                outcome.dropped_resource_stopped += dropped;
+            }
+            for entry in self.tail.drain(..) {
+                outcome.dropped_counters.push(entry.rule_counters);
+            }
+            self.tail_bytes = 0;
         }
 
         // Release this handle's quota reservation; the replacement worker will re-reserve on open().
@@ -1226,10 +1287,10 @@ impl OutageBuffer {
         self.disk_records = 0;
         self.pages.clear();
         self.page_counters.clear();
-        self.tail.clear();
-        self.tail_bytes = 0;
         release_quota(&self.tenant_disk_used, remaining_disk);
+        self.dropped += outcome.total_dropped();
         self.closed = true;
+        outcome
     }
 
     /// Destructive teardown (`DELETE`, `purge_tenant`, `backup.rs` import replacement):
@@ -1283,6 +1344,11 @@ pub(crate) struct OutageBufferHandle {
 
 impl OutageBufferHandle {
     /// Open (or recover) the outage buffer and spawn its background timer resend worker.
+    ///
+    /// Pass `count_recovered_in_metrics = true` when initializing a fresh metric record
+    /// (such as cold broker restart); pass `false` when replacing a live action runtime
+    /// whose metric record is preserved across updates.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn(
         cfg: OutageBufferConfig,
         tenant: String,
@@ -1291,13 +1357,14 @@ impl OutageBufferHandle {
         inner: Arc<dyn Sink>,
         metrics: Arc<ActionMetrics>,
         tenant_disk_used: Arc<AtomicU64>,
+        count_recovered_in_metrics: bool,
     ) -> Arc<Self> {
         let resend_interval = cfg.resend_interval;
         let max_backoff = cfg.max_resend_backoff;
         let request_ttl = cfg.request_ttl;
         let buf = OutageBuffer::open(cfg, tenant, action_id, dir, tenant_disk_used);
         let recovered = buf.len() as u64;
-        if recovered > 0 {
+        if count_recovered_in_metrics && recovered > 0 {
             metrics.matched.fetch_add(recovered, Ordering::Relaxed);
             metrics.total.fetch_add(recovered, Ordering::Relaxed);
             metrics.queuing.fetch_add(recovered, Ordering::Relaxed);
@@ -1430,11 +1497,38 @@ impl OutageBufferHandle {
                 );
             }
         } else {
-            let mut buf = self
-                .buffer
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            buf.close_and_persist();
+            let outcome = {
+                let mut buf = self
+                    .buffer
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                buf.close_and_persist()
+            };
+            let total_dropped = outcome.total_dropped();
+            if total_dropped > 0 {
+                sub_saturating(&self.metrics.queuing, total_dropped);
+                self.metrics
+                    .dropped
+                    .fetch_add(total_dropped, Ordering::Relaxed);
+                if outcome.dropped_queue_full > 0 {
+                    self.metrics
+                        .dropped_queue_full
+                        .fetch_add(outcome.dropped_queue_full, Ordering::Relaxed);
+                }
+                if outcome.dropped_resource_stopped > 0 {
+                    self.metrics
+                        .dropped_resource_stopped
+                        .fetch_add(outcome.dropped_resource_stopped, Ordering::Relaxed);
+                }
+                if outcome.dropped_other > 0 {
+                    self.metrics
+                        .dropped_other
+                        .fetch_add(outcome.dropped_other, Ordering::Relaxed);
+                }
+                super::super::action_metrics_sync::record_discarded_iter(
+                    outcome.dropped_counters.iter().map(Option::as_ref),
+                );
+            }
         }
     }
 }
@@ -2048,6 +2142,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_worker"),
+            true,
         );
 
         for i in 0..10 {
@@ -2599,6 +2694,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_eid"),
+            true,
         );
 
         let topic = Topic::new("t/eid").unwrap();
@@ -2772,6 +2868,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_hang"),
+            true,
         );
 
         let topic = Topic::new("t/hang").unwrap();
@@ -2827,6 +2924,7 @@ mod tests {
             Arc::clone(&sink) as Arc<dyn Sink>,
             Arc::clone(&metrics),
             quotas.tracker_for("t_ttl"),
+            true,
         );
 
         let topic = Topic::new("t/ttl").unwrap();
@@ -4163,5 +4261,336 @@ mod tests {
         assert_eq!(snap.success, 1, "expected good row delivered: {snap:?}");
         assert_eq!(snap.queuing, 0, "queue must not stay blocked: {snap:?}");
         runtime.shutdown_outage_buffer(true).await;
+    }
+
+    #[tokio::test]
+    async fn action_update_preserves_outage_metrics_without_double_counting() {
+        let dir = temp_dir("update_no_double_count");
+        let engine =
+            broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        let key = broker_config::v5_action_sink_key("act_upd_cnt");
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::from_millis(10),
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 100,
+            request_ttl: Some(Duration::from_secs(30)),
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+
+        // Initial generation with target down.
+        let tx1 = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner1 = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&tx1) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("pg sink 1")
+            .with_kind("pgsql"),
+        );
+        let rt1 = crate::v5::action_sinks::wrap_action_runtime(
+            &engine,
+            &key,
+            Arc::clone(&inner1) as Arc<dyn Sink>,
+            opts.clone(),
+            None,
+            Some((&dir, "t_upd_cnt", "act_upd_cnt")),
+        );
+        engine.connectors().register(key.clone(), Arc::clone(&rt1));
+
+        let metrics = engine
+            .action_metrics_record(&key)
+            .expect("action metrics record");
+        let topic = Topic::new("t/upd").unwrap();
+        let _ = rt1
+            .send(
+                &topic,
+                &Bytes::from_static(br#"{"seq":1}"#),
+                QoS::AtLeastOnce,
+            )
+            .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let snap = metrics.snapshot();
+            if snap.queuing == 1 && snap.inflight == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.total, 1, "initial total: {snap:?}");
+        assert_eq!(snap.matched, 1, "initial matched: {snap:?}");
+        assert_eq!(snap.queuing, 1, "initial queuing: {snap:?}");
+
+        // Two live updates while target remains down: counters must stay 1.
+        for gen in 2..=3 {
+            let old = engine.connectors().get(&key).expect("prior sink");
+            old.shutdown_outage_buffer(false).await;
+            let tx = Arc::new(TogglePgTransport {
+                down: AtomicBool::new(true),
+                rows: Mutex::new(Vec::new()),
+            });
+            let inner = Arc::new(
+                broker_connectors::postgres::PostgreSqlSink::new(
+                    pg_test_config(),
+                    Arc::clone(&tx) as Arc<dyn broker_connectors::postgres::PgTransport>,
+                )
+                .expect("pg sink update")
+                .with_kind("pgsql"),
+            );
+            let rt = crate::v5::action_sinks::wrap_action_runtime(
+                &engine,
+                &key,
+                Arc::clone(&inner) as Arc<dyn Sink>,
+                opts.clone(),
+                None,
+                Some((&dir, "t_upd_cnt", "act_upd_cnt")),
+            );
+            engine.connectors().register(key.clone(), rt);
+            let snap = metrics.snapshot();
+            assert_eq!(snap.total, 1, "after update {gen} total: {snap:?}");
+            assert_eq!(snap.matched, 1, "after update {gen} matched: {snap:?}");
+            assert_eq!(snap.queuing, 1, "after update {gen} queuing: {snap:?}");
+        }
+
+        // Third replacement brings the target back up: message delivers once, queuing drops to 0.
+        let old = engine.connectors().get(&key).expect("prior sink");
+        old.shutdown_outage_buffer(false).await;
+        let tx_up = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(false),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner_up = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&tx_up) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("pg sink up")
+            .with_kind("pgsql"),
+        );
+        let rt_up = crate::v5::action_sinks::wrap_action_runtime(
+            &engine,
+            &key,
+            Arc::clone(&inner_up) as Arc<dyn Sink>,
+            opts,
+            None,
+            Some((&dir, "t_upd_cnt", "act_upd_cnt")),
+        );
+        engine
+            .connectors()
+            .register(key.clone(), Arc::clone(&rt_up));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            let snap = metrics.snapshot();
+            if snap.success == 1 && snap.queuing == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.total, 1, "final total: {snap:?}");
+        assert_eq!(snap.matched, 1, "final matched: {snap:?}");
+        assert_eq!(snap.success, 1, "final success: {snap:?}");
+        assert_eq!(snap.queuing, 0, "final queuing: {snap:?}");
+        assert_eq!(tx_up.rows.lock().unwrap().len(), 1);
+        rt_up.shutdown_outage_buffer(true).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn action_update_with_zero_disk_limit_drops_queued_message_from_metrics() {
+        let dir = temp_dir("update_zero_disk_drop");
+        let engine =
+            broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        let key = broker_config::v5_action_sink_key("act_zero_disk");
+        let opts = crate::v5::action_sinks::ActionResourceOpts {
+            batch_size: 1,
+            batch_time: Duration::from_millis(10),
+            worker_pool_size: 1,
+            inflight_window: 1,
+            resend_interval_ms: 100,
+            buffer_disk_limit: 0,
+            request_ttl: Some(Duration::from_secs(30)),
+            ..crate::v5::action_sinks::ActionResourceOpts::default()
+        };
+
+        let tx1 = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner1 = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&tx1) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("pg sink 1")
+            .with_kind("pgsql"),
+        );
+        let rt1 = crate::v5::action_sinks::wrap_action_runtime(
+            &engine,
+            &key,
+            Arc::clone(&inner1) as Arc<dyn Sink>,
+            opts.clone(),
+            None,
+            Some((&dir, "t_zero_disk", "act_zero_disk")),
+        );
+        engine.connectors().register(key.clone(), Arc::clone(&rt1));
+
+        let metrics = engine
+            .action_metrics_record(&key)
+            .expect("action metrics record");
+        let topic = Topic::new("t/zero").unwrap();
+        let _ = rt1
+            .send(
+                &topic,
+                &Bytes::from_static(br#"{"seq":1}"#),
+                QoS::AtLeastOnce,
+            )
+            .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let snap = metrics.snapshot();
+            if snap.queuing == 1 && snap.inflight == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let snap = metrics.snapshot();
+        assert_eq!(snap.queuing, 1, "initial queuing: {snap:?}");
+        assert_eq!(snap.dropped, 0, "initial dropped: {snap:?}");
+
+        // Live update with buffer_disk_limit = 0 cannot persist the queued row.
+        let old = engine.connectors().get(&key).expect("prior sink");
+        old.shutdown_outage_buffer(false).await;
+        let tx2 = Arc::new(TogglePgTransport {
+            down: AtomicBool::new(true),
+            rows: Mutex::new(Vec::new()),
+        });
+        let inner2 = Arc::new(
+            broker_connectors::postgres::PostgreSqlSink::new(
+                pg_test_config(),
+                Arc::clone(&tx2) as Arc<dyn broker_connectors::postgres::PgTransport>,
+            )
+            .expect("pg sink 2")
+            .with_kind("pgsql"),
+        );
+        let rt2 = crate::v5::action_sinks::wrap_action_runtime(
+            &engine,
+            &key,
+            Arc::clone(&inner2) as Arc<dyn Sink>,
+            opts,
+            None,
+            Some((&dir, "t_zero_disk", "act_zero_disk")),
+        );
+        engine.connectors().register(key.clone(), Arc::clone(&rt2));
+
+        let snap = metrics.snapshot();
+        assert_eq!(snap.total, 1, "total after update: {snap:?}");
+        assert_eq!(snap.matched, 1, "matched after update: {snap:?}");
+        assert_eq!(snap.queuing, 0, "queuing after update: {snap:?}");
+        assert_eq!(snap.dropped, 1, "dropped after update: {snap:?}");
+        assert_eq!(
+            snap.dropped_resource_stopped, 1,
+            "dropped_resource_stopped after update: {snap:?}"
+        );
+        rt2.shutdown_outage_buffer(true).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn restart_double_rebuild_all_action_sinks_counts_recovered_messages_once() {
+        let dir = temp_dir("restart_double_rebuild");
+        let cache_dir = action_cache_dir(&dir, "default", "act_restart_dbl");
+        let quota = global_tenant_disk_quotas().tracker_for("default");
+        let mut seed_buf = OutageBuffer::open(
+            OutageBufferConfig::default(),
+            "default".to_string(),
+            "act_restart_dbl".to_string(),
+            cache_dir,
+            Arc::clone(&quota),
+        );
+        let topic = Topic::new("t/restart").unwrap();
+        for seq in 0..3 {
+            let rec = OutageRecord::from_message_with_raw(
+                &topic,
+                &Bytes::from(format!(r#"{{"seq":{seq}}}"#)),
+                QoS::AtLeastOnce,
+                None,
+            );
+            let pushed = seed_buf.push(rec, None);
+            assert!(pushed.accepted, "seed push {seq} must be accepted");
+        }
+        let persisted = seed_buf.close_and_persist();
+        assert_eq!(persisted.total_dropped(), 0, "no seeded rows dropped");
+
+        // Fresh engine + registry + stores, matching cold boot.
+        let registry = Arc::new(
+            broker_config::ConfigRegistry::load(&dir).expect("load config registry for test"),
+        );
+        let engine =
+            broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        let connectors = crate::v5::rules::ConnectorStore::from_registry(&registry, &engine);
+        let actions = crate::v5::actions::ActionStore::from_registry(&registry);
+        let alarms = crate::v5::alarms::AlarmStore::new();
+
+        connectors.upsert(serde_json::json!({
+            "name": "conn_restart_dbl",
+            "type": "webhook",
+            "url": "http://127.0.0.1:1",
+            "enable": true
+        }));
+        actions
+            .insert(crate::v5::actions::ActionRecord {
+                id: "act_restart_dbl".to_string(),
+                name: "act_restart_dbl".to_string(),
+                action_type: "webhook".to_string(),
+                enable: true,
+                tenant: "default".to_string(),
+                connector: "conn_restart_dbl".to_string(),
+                parameters: serde_json::json!({ "path": "/hook" }),
+                resource_opts: serde_json::json!({
+                    "resend_interval_ms": 60000
+                }),
+                params: serde_json::json!({}),
+            })
+            .expect("insert action record");
+
+        let key = broker_config::v5_action_sink_key("act_restart_dbl");
+        // Boot calls rebuild_all_action_sinks twice (ApiState::new and serve_api).
+        let replaced_1 = crate::v5::action_sinks::rebuild_all_action_sinks(
+            &engine,
+            &connectors,
+            &actions,
+            &alarms,
+        );
+        let replaced_2 = crate::v5::action_sinks::rebuild_all_action_sinks(
+            &engine,
+            &connectors,
+            &actions,
+            &alarms,
+        );
+
+        let snap = engine
+            .action_metrics_record(&key)
+            .expect("metrics record created on boot")
+            .snapshot();
+        assert_eq!(snap.total, 3, "total after double rebuild: {snap:?}");
+        assert_eq!(snap.matched, 3, "matched after double rebuild: {snap:?}");
+        assert_eq!(snap.queuing, 3, "queuing after double rebuild: {snap:?}");
+
+        for old in replaced_1.into_iter().chain(replaced_2) {
+            old.shutdown_outage_buffer(true).await;
+        }
+        if let Some(active) = engine.connectors().get(&key) {
+            active.shutdown_outage_buffer(true).await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
