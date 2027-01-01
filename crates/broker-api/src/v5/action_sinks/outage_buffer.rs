@@ -4178,7 +4178,8 @@ mod tests {
     #[tokio::test]
     async fn action_update_preserves_outage_metrics_without_double_counting() {
         let dir = temp_dir("update_no_double_count");
-        let engine = broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
+        let engine =
+            broker_rules::RuleEngine::new(16, broker_rules::BackpressurePolicy::DropOldest);
         let key = broker_config::v5_action_sink_key("act_upd_cnt");
         let opts = crate::v5::action_sinks::ActionResourceOpts {
             batch_size: 1,
@@ -4218,7 +4219,11 @@ mod tests {
             .expect("action metrics record");
         let topic = Topic::new("t/upd").unwrap();
         let _ = rt1
-            .send(&topic, &Bytes::from_static(br#"{"seq":1}"#), QoS::AtLeastOnce)
+            .send(
+                &topic,
+                &Bytes::from_static(br#"{"seq":1}"#),
+                QoS::AtLeastOnce,
+            )
             .await;
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
