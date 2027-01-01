@@ -4764,15 +4764,14 @@ pub(crate) fn build_doris_sink(
     // No-redirect client: the transport replays auth and the label
     // itself on the FE-to-BE hop (a stock client strips the
     // authorization header when the back-end is another origin).
-    let client = broker_connectors::http_ssrf::client_builder(ssrf, Some(config.timeout()), 0)
-        .connect_timeout(config.timeout().min(std::time::Duration::from_secs(3)))
-        .build()
-        .map_err(|error| {
-            format!(
-                "action {:?} cannot build its doris http client: {error}",
-                record.id
-            )
-        })?;
+    let client =
+        broker_connectors_enterprise::doris::doris_http_client_with_ssrf(config.timeout(), ssrf)
+            .map_err(|error| {
+                format!(
+                    "action {:?} cannot build its doris http client: {error}",
+                    record.id
+                )
+            })?;
     let transport = HttpDorisTransport::new(&config, client)
         .map(|t| t.with_ssrf(ssrf.clone()))
         .map_err(|error| {

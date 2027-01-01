@@ -493,6 +493,22 @@ pub fn doris_http_client(timeout: Duration) -> reqwest::Client {
         .unwrap_or_default()
 }
 
+/// Build a Doris Stream Load client that keeps SSRF DNS pinning and timeouts
+/// while using `Policy::none()` so `HttpDorisTransport::stream_load` can
+/// inspect 307/308 `Location` headers, rewrite Docker loopback redirects to
+/// `fe_host`, check for HTTPS downgrade, and validate the rewritten target
+/// before sending the next hop.
+pub fn doris_http_client_with_ssrf(
+    timeout: Duration,
+    ssrf: &broker_config::SsrfConf,
+) -> std::result::Result<reqwest::Client, String> {
+    broker_connectors::http_ssrf::client_builder(ssrf, Some(timeout), 0)
+        .connect_timeout(timeout.min(Duration::from_secs(3)))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("failed to build doris HTTP client: {e}"))
+}
+
 /// Redirect hops followed per load. The server answers a single 307;
 /// anything beyond this is a loop or a misbehaving proxy, so the load
 /// fails closed instead of chasing it.
@@ -1276,6 +1292,177 @@ mod tests {
             rewrite_loopback_redirect("127.0.0.1", "http://127.0.0.1:8040/api/db/t/_stream_load"),
             "http://127.0.0.1:8040/api/db/t/_stream_load"
         );
+    }
+
+    #[tokio::test]
+    async fn test_ssrf_allows_rewritten_loopback_redirect_to_allowed_fe_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fe_listener = tokio::net::TcpListener::bind("127.0.0.2:0")
+            .await
+            .expect("bind FE listener on 127.0.0.2");
+        let fe_port = fe_listener.local_addr().expect("FE addr").port();
+
+        let be_listener = tokio::net::TcpListener::bind("127.0.0.2:0")
+            .await
+            .expect("bind BE listener on 127.0.0.2");
+        let be_port = be_listener.local_addr().expect("BE addr").port();
+
+        let be_hits = Arc::new(AtomicU64::new(0));
+        let be_hits_clone = Arc::clone(&be_hits);
+
+        let fe_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = fe_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\n\
+                     Location: http://127.0.0.1:{be_port}/api/telemetry/events/_stream_load\r\n\
+                     Content-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let be_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = be_listener.accept().await {
+                be_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"Status":"Success","NumberLoadedRows":1,"LoadBytes":10,"TxnId":1,"Label":"indra-ssrf-ok"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\n\
+                     Content-Type: application/json\r\n\
+                     Content-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let ssrf = broker_config::SsrfConf {
+            enable: true,
+            allow_cidrs: vec!["127.0.0.2/32".to_string()],
+            ..Default::default()
+        };
+        let mut config = test_config();
+        config.fe_host = "127.0.0.2".to_string();
+        config.http_port = fe_port;
+        config.use_tls = false;
+        let client =
+            doris_http_client_with_ssrf(config.timeout(), &ssrf).expect("build doris SSRF client");
+        let transport = HttpDorisTransport::new(&config, client)
+            .expect("build doris transport")
+            .with_ssrf(ssrf);
+        let result = transport
+            .stream_load(
+                "telemetry",
+                "events",
+                b"[{\"v\":1}]",
+                &DorisHeaders {
+                    format: "json".to_string(),
+                    strip_outer_array: true,
+                    label: "indra-ssrf-ok".to_string(),
+                    jsonpaths: None,
+                    max_filter_ratio: Some("0".to_string()),
+                },
+                &config.auth,
+            )
+            .await
+            .expect("rewritten loopback redirect to allowed FE host should succeed");
+
+        let _ = fe_task.await;
+        let _ = be_task.await;
+
+        assert_eq!(result.status, "Success");
+        assert_eq!(be_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.redirects_followed(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_ssrf_blocks_denied_non_rewritten_redirect_without_connecting() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fe_listener = tokio::net::TcpListener::bind("127.0.0.2:0")
+            .await
+            .expect("bind FE listener on 127.0.0.2");
+        let fe_port = fe_listener.local_addr().expect("FE addr").port();
+
+        let denied_listener = tokio::net::TcpListener::bind("127.0.0.3:0")
+            .await
+            .expect("bind denied listener on 127.0.0.3");
+        let denied_port = denied_listener.local_addr().expect("denied addr").port();
+
+        let denied_hits = Arc::new(AtomicU64::new(0));
+        let denied_hits_clone = Arc::clone(&denied_hits);
+
+        let fe_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = fe_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\n\
+                     Location: http://127.0.0.3:{denied_port}/api/telemetry/events/_stream_load\r\n\
+                     Content-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let denied_task = tokio::spawn(async move {
+            loop {
+                if let Ok((_stream, _)) = denied_listener.accept().await {
+                    denied_hits_clone.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+
+        let ssrf = broker_config::SsrfConf {
+            enable: true,
+            allow_cidrs: vec!["127.0.0.2/32".to_string()],
+            ..Default::default()
+        };
+        let mut config = test_config();
+        config.fe_host = "127.0.0.2".to_string();
+        config.http_port = fe_port;
+        config.use_tls = false;
+        let client =
+            doris_http_client_with_ssrf(config.timeout(), &ssrf).expect("build doris SSRF client");
+        let transport = HttpDorisTransport::new(&config, client)
+            .expect("build doris transport")
+            .with_ssrf(ssrf);
+        let err = transport
+            .stream_load(
+                "telemetry",
+                "events",
+                b"[{\"v\":1}]",
+                &DorisHeaders {
+                    format: "json".to_string(),
+                    strip_outer_array: true,
+                    label: "indra-ssrf-deny".to_string(),
+                    jsonpaths: None,
+                    max_filter_ratio: Some("0".to_string()),
+                },
+                &config.auth,
+            )
+            .await
+            .expect_err("non-rewritten redirect to denied host must fail");
+
+        let _ = fe_task.await;
+        denied_task.abort();
+
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("ssrf") || msg.contains("denied") || msg.contains("address policy"),
+            "unexpected non-SSRF error: {err}"
+        );
+        assert_eq!(denied_hits.load(Ordering::SeqCst), 0);
     }
 
     fn qual_env(name: &str) -> Option<String> {

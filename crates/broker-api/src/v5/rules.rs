@@ -5651,14 +5651,12 @@ pub async fn register_live_sink_with_tenant(
             // No-redirect client: the transport replays auth + label
             // itself on the FE 307 -> BE hop (a stock client strips
             // Authorization when the BE is a different origin).
-            if let Some(client) = record_sink_error!(broker_connectors::http_ssrf::client_builder(
-                &ssrf,
-                Some(config.timeout()),
-                0
-            )
-            .connect_timeout(config.timeout().min(std::time::Duration::from_secs(3)))
-            .build())
-            {
+            if let Some(client) = record_sink_error!(
+                broker_connectors_enterprise::doris::doris_http_client_with_ssrf(
+                    config.timeout(),
+                    &ssrf
+                )
+            ) {
                 if let Some(transport) = record_sink_error!(
                     broker_connectors_enterprise::doris::HttpDorisTransport::new(&config, client)
                         .map(|t| t.with_ssrf(ssrf.clone()))

@@ -2585,11 +2585,11 @@ pub async fn build_connector_with_ssrf(
                 // No-redirect client: the transport replays auth + label
                 // itself on the FE 307 -> BE hop (a stock client strips
                 // Authorization when the BE is a different origin).
-                let client =
-                    broker_connectors::http_ssrf::client_builder(ssrf, Some(config.timeout()), 0)
-                        .connect_timeout(config.timeout().min(std::time::Duration::from_secs(3)))
-                        .build()
-                        .map_err(|e| format!("invalid doris client: {e}"))?;
+                let client = broker_connectors_enterprise::doris_http_client_with_ssrf(
+                    config.timeout(),
+                    ssrf,
+                )
+                .map_err(|e| format!("invalid doris client: {e}"))?;
                 let transport = std::sync::Arc::new(
                     broker_connectors_enterprise::HttpDorisTransport::new(&config, client)
                         .map(|t| t.with_ssrf(ssrf.clone()))

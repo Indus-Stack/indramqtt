@@ -1466,6 +1466,15 @@ async fn direct_build_connector_with_ssrf_blocks_remaining_loopback_sinks() {
                 "linger_ms": 10
             }),
         ),
+        (
+            "mqtt_bridge",
+            json!({
+                "broker_address": format!("mqtts://127.0.0.1:{port}"),
+                "client_id": "ssrf-bridge-tls-test",
+                "max_batch_size": 1,
+                "linger_ms": 10
+            }),
+        ),
         #[cfg(feature = "elasticsearch")]
         (
             "elasticsearch",
@@ -1839,4 +1848,87 @@ async fn try_register_live_sink_blocks_loopback_sinks() {
 
     accept_task.abort();
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn direct_build_connector_with_ssrf_allows_permitted_targets_control() {
+    use broker_protocol::{QoS, Topic};
+    use bytes::Bytes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .await;
+                let _ = stream.shutdown().await;
+            }
+        }
+    });
+
+    let ssrf = broker_config::SsrfConf {
+        enable: true,
+        allow_cidrs: vec!["127.0.0.1/32".to_string()],
+        ..Default::default()
+    };
+    let topic = Topic::new("sensors/t1").expect("topic");
+    let payload = Bytes::from_static(br#"{"v":1}"#);
+
+    let mqtt_req = broker_api::CreateConnectorRequest {
+        id: "direct_mqtt_allowed".to_string(),
+        kind: "mqtt_bridge".to_string(),
+        config: json!({
+            "broker_address": format!("mqtt://127.0.0.1:{port}"),
+            "client_id": "ssrf-bridge-allowed",
+            "max_batch_size": 1,
+            "linger_ms": 10
+        }),
+    };
+    let (_name, mqtt_sink) = broker_api::build_connector_with_ssrf(&mqtt_req, &ssrf)
+        .await
+        .expect("build allowed mqtt_bridge");
+    let _ = mqtt_sink.send(&topic, &payload, QoS::AtLeastOnce).await;
+    let after_mqtt = hits.load(Ordering::SeqCst);
+    assert!(
+        after_mqtt >= 1,
+        "allowed mqtt_bridge should dial permitted loopback target"
+    );
+
+    #[cfg(feature = "elasticsearch")]
+    {
+        let es_req = broker_api::CreateConnectorRequest {
+            id: "direct_es_allowed".to_string(),
+            kind: "elasticsearch".to_string(),
+            config: json!({
+                "endpoint": format!("http://127.0.0.1:{port}"),
+                "index_template": "iot-events",
+                "batch_size": 1,
+                "timeout_ms": 2000
+            }),
+        };
+        let (_name, es_sink) = broker_api::build_connector_with_ssrf(&es_req, &ssrf)
+            .await
+            .expect("build allowed elasticsearch");
+        let _ = es_sink.send(&topic, &payload, QoS::AtLeastOnce).await;
+        assert!(
+            hits.load(Ordering::SeqCst) > after_mqtt,
+            "allowed elasticsearch should dial permitted loopback target"
+        );
+    }
+
+    accept_task.abort();
 }
