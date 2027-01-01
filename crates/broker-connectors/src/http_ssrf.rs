@@ -438,6 +438,27 @@ fn strip_brackets(host: &str) -> &str {
         .unwrap_or(host)
 }
 
+/// Resolve `host:port` and validate every returned IP against `ssrf`.
+///
+/// Returns all validated literal socket addresses in resolution order for
+/// pinning and fallback at connect time. Fails closed when any resolved
+/// address is denied or DNS returns none.
+pub async fn resolve_and_validate_ssrf(
+    host: &str,
+    port: u16,
+    ssrf: &SsrfConf,
+) -> std::result::Result<Vec<SocketAddr>, String> {
+    let resolver = SsrfSafeResolver::new(ssrf.clone());
+    let addrs = resolver
+        .resolve_and_validate(host, port)
+        .await
+        .map_err(|err| format!("address policy denied target {host}:{port}: {err}"))?;
+    if addrs.is_empty() {
+        return Err(format!("DNS returned no addresses for {host}:{port}"));
+    }
+    Ok(addrs)
+}
+
 /// Format an error together with its nested source chain.
 #[must_use]
 pub fn error_chain(error: &dyn std::error::Error) -> String {

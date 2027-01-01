@@ -1090,3 +1090,92 @@ async fn customer_tls_keys_and_mongodb_file_options_rejected() {
     .await;
     assert_eq!(st_ok, StatusCode::CREATED, "valid ssl connector: {body_ok}");
 }
+
+#[tokio::test]
+async fn direct_build_connector_with_ssrf_blocks_loopback_sinks() {
+    use broker_protocol::{QoS, Topic};
+    use bytes::Bytes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let port = listener.local_addr().expect("listener addr").port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            if let Ok((_stream, _)) = listener.accept().await {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+
+    let ssrf = broker_config::SsrfConf::default();
+    let topic = Topic::new("sensors/t1").expect("topic");
+    let payload = Bytes::from_static(br#"{"v":1}"#);
+
+    let cases = vec![
+        (
+            "postgres",
+            json!({
+                "connection_url": format!("postgres://postgres:pw@127.0.0.1:{port}/postgres"),
+                "sql_template": "INSERT INTO events (topic, qos, payload) VALUES ($1, $2, $3)",
+                "batch_size": 1,
+                "pool_size": 1
+            }),
+        ),
+        (
+            "mysql",
+            json!({
+                "connection_url": format!("mysql://root:pw@127.0.0.1:{port}/test"),
+                "sql_template": "INSERT INTO events (topic, qos, payload) VALUES (?, ?, ?)",
+                "batch_size": 1,
+                "pool_size": 1
+            }),
+        ),
+        (
+            "redis",
+            json!({
+                "endpoint": format!("redis://127.0.0.1:{port}/0"),
+                "command": "set",
+                "key_template": "k"
+            }),
+        ),
+        #[cfg(feature = "rabbitmq")]
+        (
+            "rabbitmq",
+            json!({
+                "endpoint": format!("amqp://guest:guest@127.0.0.1:{port}/%2f"),
+                "exchange": "amq.topic",
+                "routing_key_template": "t.1",
+                "delivery_mode": 1,
+                "pool_size": 1
+            }),
+        ),
+    ];
+
+    for (kind, config) in cases {
+        let req = broker_api::CreateConnectorRequest {
+            id: format!("direct_{kind}"),
+            kind: kind.to_string(),
+            config,
+        };
+        let (_name, sink) = broker_api::build_connector_with_ssrf(&req, &ssrf)
+            .await
+            .unwrap_or_else(|e| panic!("build {kind} connector: {e}"));
+        let err = sink
+            .send(&topic, &payload, QoS::AtLeastOnce)
+            .await
+            .expect_err(&format!("{kind} must refuse loopback under SSRF"));
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("address policy"),
+            "{kind} unexpected error: {err}"
+        );
+    }
+
+    accept_task.abort();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}

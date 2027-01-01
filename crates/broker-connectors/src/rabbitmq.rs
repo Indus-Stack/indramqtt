@@ -463,6 +463,13 @@ impl LapinRabbitTransport {
         })
     }
 
+    /// Enforce connect-time address policy and pin the resolved IP on connect.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.pool = self.pool.with_ssrf(ssrf);
+        self
+    }
+
     pub fn pool_size(&self) -> usize {
         self.pool.pool_size()
     }

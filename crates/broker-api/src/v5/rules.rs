@@ -4152,6 +4152,7 @@ pub async fn register_live_sink_with_tenant(
             };
             if let Some(transport) = record_sink_error!(
                 broker_connectors::postgres::DriverPgTransport::from_settings(settings, 1)
+                    .map(|t| t.with_ssrf(ssrf.clone()))
             ) {
                 let display_url =
                     format!("postgres://{}@{}:{}/{}", username, server, port, database);
@@ -4209,6 +4210,7 @@ pub async fn register_live_sink_with_tenant(
             };
             if let Some(transport) = record_sink_error!(
                 broker_connectors::mysql::DriverMySqlTransport::new(&conn_url, 1)
+                    .map(|t| t.with_ssrf(ssrf.clone()))
             ) {
                 let config = broker_connectors::mysql::MySqlSinkConfig {
                     connection_url: conn_url,

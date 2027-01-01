@@ -266,9 +266,26 @@ const DRIVER_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// carries the configured default 10 (`default_pool_size`): the default
 /// is finite because an unbounded pool under fan-in would repeat the
 /// multi-GB RSS collapse the v4 benchmark measured on this path.
+struct CachedMySqlPool {
+    pinned_ip: Option<std::net::IpAddr>,
+    pool: mysql_async::Pool,
+}
+
+fn disconnect_pool_bg(pool: mysql_async::Pool) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            let _ = pool.disconnect().await;
+        });
+    }
+}
+
 pub struct DriverMySqlTransport {
     opts: mysql_async::Opts,
-    pool: parking_lot::RwLock<mysql_async::Pool>,
+    host: String,
+    port: u16,
+    ssrf: Option<broker_config::SsrfConf>,
+    pool: parking_lot::RwLock<Option<CachedMySqlPool>>,
+    pool_init: tokio::sync::Mutex<()>,
 }
 
 impl DriverMySqlTransport {
@@ -283,12 +300,23 @@ impl DriverMySqlTransport {
         let constraints = mysql_async::PoolConstraints::new(0, pool_size).ok_or_else(|| {
             ConnectorError::Dispatch(format!("mysql invalid pool size {pool_size}"))
         })?;
-        let pool_opts = mysql_async::PoolOpts::default().with_constraints(constraints);
+        let pool_opts = mysql_async::PoolOpts::default()
+            .with_constraints(constraints)
+            .with_inactive_connection_ttl(Duration::from_secs(60));
         let builder = mysql_async::OptsBuilder::from_opts(opts).pool_opts(pool_opts);
         let resolved_opts = mysql_async::Opts::from(builder);
+        let host = resolved_opts.ip_or_hostname().to_string();
+        let port = resolved_opts.tcp_port();
         Ok(Self {
-            pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
+            pool: parking_lot::RwLock::new(Some(CachedMySqlPool {
+                pinned_ip: None,
+                pool: mysql_async::Pool::new(resolved_opts.clone()),
+            })),
+            pool_init: tokio::sync::Mutex::new(()),
             opts: resolved_opts,
+            host,
+            port,
+            ssrf: None,
         })
     }
 
@@ -325,7 +353,9 @@ impl DriverMySqlTransport {
         let constraints = mysql_async::PoolConstraints::new(0, pool_size).ok_or_else(|| {
             ConnectorError::Dispatch(format!("mysql invalid pool size {pool_size}"))
         })?;
-        let pool_opts = mysql_async::PoolOpts::default().with_constraints(constraints);
+        let pool_opts = mysql_async::PoolOpts::default()
+            .with_constraints(constraints)
+            .with_inactive_connection_ttl(Duration::from_secs(60));
         let mut builder = mysql_async::OptsBuilder::default()
             .ip_or_hostname(host)
             .tcp_port(port)
@@ -341,20 +371,192 @@ impl DriverMySqlTransport {
         }
         let resolved_opts = mysql_async::Opts::from(builder);
         Ok(Self {
-            pool: parking_lot::RwLock::new(mysql_async::Pool::new(resolved_opts.clone())),
+            pool: parking_lot::RwLock::new(Some(CachedMySqlPool {
+                pinned_ip: None,
+                pool: mysql_async::Pool::new(resolved_opts.clone()),
+            })),
+            pool_init: tokio::sync::Mutex::new(()),
             opts: resolved_opts,
+            host: host.to_string(),
+            port,
+            ssrf: None,
         })
+    }
+
+    /// Enforce connect-time address policy and pin the resolved IP before opening connections.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        if ssrf.enable {
+            if let Some(old) = self.pool.write().take() {
+                disconnect_pool_bg(old.pool);
+            }
+        }
+        self.ssrf = Some(ssrf);
+        self
+    }
+
+    fn build_pinned_opts(&self, ip: std::net::IpAddr) -> mysql_async::Opts {
+        let mut builder =
+            mysql_async::OptsBuilder::from_opts(self.opts.clone()).ip_or_hostname(ip.to_string());
+        if self.host.parse::<std::net::IpAddr>().is_err() {
+            if let Some(ssl_opts) = self.opts.ssl_opts() {
+                if ssl_opts.tls_hostname_override().is_none() {
+                    let overridden = ssl_opts
+                        .clone()
+                        .with_danger_tls_hostname_override(Some(self.host.clone()));
+                    builder = builder.ssl_opts(Some(overridden));
+                }
+            }
+        }
+        mysql_async::Opts::from(builder)
     }
 
     /// Evict the cached MySQL pool on transport/connection error and replace it
     /// with a fresh pool so recovery after a target restart is immediate.
     pub fn evict_mysql_pool(&self) {
-        let fresh = mysql_async::Pool::new(self.opts.clone());
-        let old = std::mem::replace(&mut *self.pool.write(), fresh);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let _ = old.disconnect().await;
+        let replacement = if self.ssrf.as_ref().is_some_and(|s| s.enable) {
+            None
+        } else {
+            Some(CachedMySqlPool {
+                pinned_ip: None,
+                pool: mysql_async::Pool::new(self.opts.clone()),
+            })
+        };
+        if let Some(old) = std::mem::replace(&mut *self.pool.write(), replacement) {
+            disconnect_pool_bg(old.pool);
+        }
+    }
+
+    async fn acquire_conn(&self) -> Result<mysql_async::Conn> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let addrs = crate::http_ssrf::resolve_and_validate_ssrf(&self.host, self.port, ssrf)
+                .await
+                .map_err(|msg| {
+                    self.evict_mysql_pool();
+                    ConnectorError::Connection(msg)
+                })?;
+
+            // Fast path: reuse the cached pinned pool if its IP is still allowed.
+            let cached_pool = self.pool.read().as_ref().and_then(|cached| {
+                cached
+                    .pinned_ip
+                    .filter(|ip| addrs.iter().any(|a| a.ip() == *ip))
+                    .map(|_| cached.pool.clone())
             });
+            if let Some(pool) = cached_pool {
+                match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, pool.get_conn()).await {
+                    Ok(Ok(conn)) => return Ok(conn),
+                    Ok(Err(e)) => {
+                        self.evict_mysql_pool();
+                        if addrs.len() == 1 {
+                            return Err(ConnectorError::Connection(format!(
+                                "mysql driver connect failed: {e}"
+                            )));
+                        }
+                    }
+                    Err(_) => {
+                        self.evict_mysql_pool();
+                        if addrs.len() == 1 {
+                            return Err(ConnectorError::Connection(
+                                "mysql driver connect timeout".to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            // Slow path: serialize pool creation so concurrent callers respect `pool_size`.
+            let _init_guard = self.pool_init.lock().await;
+            let cached_pool = self.pool.read().as_ref().and_then(|cached| {
+                cached
+                    .pinned_ip
+                    .filter(|ip| addrs.iter().any(|a| a.ip() == *ip))
+                    .map(|_| cached.pool.clone())
+            });
+            if let Some(pool) = cached_pool {
+                match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, pool.get_conn()).await {
+                    Ok(Ok(conn)) => return Ok(conn),
+                    Ok(Err(e)) => {
+                        self.evict_mysql_pool();
+                        if addrs.len() == 1 {
+                            return Err(ConnectorError::Connection(format!(
+                                "mysql driver connect failed: {e}"
+                            )));
+                        }
+                    }
+                    Err(_) => {
+                        self.evict_mysql_pool();
+                        if addrs.len() == 1 {
+                            return Err(ConnectorError::Connection(
+                                "mysql driver connect timeout".to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            let mut last_err = None;
+            for addr in addrs {
+                let candidate = mysql_async::Pool::new(self.build_pinned_opts(addr.ip()));
+                match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, candidate.get_conn()).await {
+                    Ok(Ok(conn)) => {
+                        if let Some(old) = self.pool.write().replace(CachedMySqlPool {
+                            pinned_ip: Some(addr.ip()),
+                            pool: candidate,
+                        }) {
+                            disconnect_pool_bg(old.pool);
+                        }
+                        return Ok(conn);
+                    }
+                    Ok(Err(e)) => {
+                        disconnect_pool_bg(candidate);
+                        last_err = Some(ConnectorError::Connection(format!(
+                            "mysql driver connect failed: {e}"
+                        )));
+                    }
+                    Err(_) => {
+                        disconnect_pool_bg(candidate);
+                        last_err = Some(ConnectorError::Connection(
+                            "mysql driver connect timeout".to_string(),
+                        ));
+                    }
+                }
+            }
+            return Err(last_err.unwrap_or_else(|| {
+                ConnectorError::Connection("mysql driver connect failed".to_string())
+            }));
+        }
+
+        let pool = {
+            let guard = self.pool.read();
+            if let Some(cached) = guard.as_ref() {
+                cached.pool.clone()
+            } else {
+                drop(guard);
+                let mut wguard = self.pool.write();
+                wguard
+                    .get_or_insert_with(|| CachedMySqlPool {
+                        pinned_ip: None,
+                        pool: mysql_async::Pool::new(self.opts.clone()),
+                    })
+                    .pool
+                    .clone()
+            }
+        };
+        match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, pool.get_conn()).await {
+            Ok(Ok(conn)) => Ok(conn),
+            Ok(Err(e)) => {
+                self.evict_mysql_pool();
+                Err(ConnectorError::Connection(format!(
+                    "mysql driver connect failed: {e}"
+                )))
+            }
+            Err(_) => {
+                self.evict_mysql_pool();
+                Err(ConnectorError::Connection(
+                    "mysql driver connect timeout".to_string(),
+                ))
+            }
         }
     }
 }
@@ -368,24 +570,13 @@ impl MySqlTransport for DriverMySqlTransport {
         if batch.rows.is_empty() {
             return outcome;
         }
-        let pool = self.pool.read().clone();
         // Wait for a free pooled connection using the statement timeout budget
         // rather than the 3 s connect timeout so slow-but-healthy DBs don't trip
         // outage buffering under burst load.
-        let mut conn = match tokio::time::timeout(DRIVER_STATEMENT_TIMEOUT, pool.get_conn()).await {
-            Ok(Ok(conn)) => conn,
-            Ok(Err(e)) => {
-                self.evict_mysql_pool();
-                outcome.error = Some(ConnectorError::Connection(format!(
-                    "mysql driver connect failed: {e}"
-                )));
-                return outcome;
-            }
-            Err(_) => {
-                self.evict_mysql_pool();
-                outcome.error = Some(ConnectorError::Connection(
-                    "mysql driver connect timeout".to_string(),
-                ));
+        let mut conn = match self.acquire_conn().await {
+            Ok(conn) => conn,
+            Err(err) => {
+                outcome.error = Some(err);
                 return outcome;
             }
         };

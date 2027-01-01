@@ -416,4 +416,6 @@ The broker accepts the fields in this list. The broker does not apply them in th
 
 To set batching, use `resource_opts` in the action. The broker applies `resource_opts`.
 
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
+
 A later release applies these fields.

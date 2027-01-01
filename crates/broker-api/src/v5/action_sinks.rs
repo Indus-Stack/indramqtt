@@ -1690,14 +1690,14 @@ pub(crate) fn build_action_sink_with_dir(
         crate::v5::action_validation::tls_source_policy_for_tenant(None, &record.tenant);
     crate::v5::action_validation::validate_connector_tls_policy(connector_doc, tls_policy)?;
     match canonical_action_kind(record.action_type.as_str()) {
-        "pgsql" => build_pgsql_sink(record, connector_doc, opts).map(Some),
-        "mysql" => build_mysql_sink(record, connector_doc).map(Some),
+        "pgsql" => build_pgsql_sink(record, connector_doc, opts, ssrf).map(Some),
+        "mysql" => build_mysql_sink(record, connector_doc, ssrf).map(Some),
         "mssql" => build_mssql_sink(record, connector_doc).map(Some),
         "oracle" => build_oracle_sink(record, connector_doc).map(Some),
-        "alloydb" => build_pg_family_sink("alloydb", record, connector_doc).map(Some),
-        "cockroachdb" => build_pg_family_sink("cockroachdb", record, connector_doc).map(Some),
-        "redshift" => build_pg_family_sink("redshift", record, connector_doc).map(Some),
-        "timescaledb" => build_pg_family_sink("timescaledb", record, connector_doc).map(Some),
+        "alloydb" => build_pg_family_sink("alloydb", record, connector_doc, ssrf).map(Some),
+        "cockroachdb" => build_pg_family_sink("cockroachdb", record, connector_doc, ssrf).map(Some),
+        "redshift" => build_pg_family_sink("redshift", record, connector_doc, ssrf).map(Some),
+        "timescaledb" => build_pg_family_sink("timescaledb", record, connector_doc, ssrf).map(Some),
         "webhook" | "http" => build_webhook_sink(record, connector_doc, opts, ssrf).map(Some),
         "clickhouse" => build_clickhouse_sink(record, connector_doc, ssrf).map(Some),
         "influxdb" => build_influxdb_sink(record, connector_doc, ssrf).map(Some),
@@ -1717,7 +1717,7 @@ pub(crate) fn build_action_sink_with_dir(
         "azure_blob" => build_azure_blob_sink(record, connector_doc, opts).map(Some),
         "dynamodb" => build_dynamodb_sink(record, connector_doc)
             .map(|s| Some(s as Arc<dyn broker_connectors::Sink>)),
-        "rabbitmq" => build_rabbitmq_sink(record, connector_doc).map(Some),
+        "rabbitmq" => build_rabbitmq_sink(record, connector_doc, ssrf).map(Some),
         "bigquery" => build_bigquery_sink(record, connector_doc, opts).map(Some),
         "disk_log" => build_disk_log_action_sink_with_dir(record, connector_doc, data_dir, opts)
             .map(|sink| Some(sink as Arc<dyn broker_connectors::Sink>)),
@@ -1737,7 +1737,7 @@ pub(crate) fn build_action_sink_with_dir(
         "pulsar" => build_pulsar_sink(record, connector_doc).map(Some),
         "rocketmq" => build_rocketmq_sink(record, connector_doc).map(Some),
         "mqtt_bridge" => build_mqtt_bridge_sink(record, connector_doc).map(Some),
-        "redis" => build_redis_sink(record, connector_doc).map(Some),
+        "redis" => build_redis_sink(record, connector_doc, ssrf).map(Some),
         // Other kinds own no runtime yet: no sink, no registration.
         // Delivery stays refused-by-default (the fire counts one
         // failure) until the kind plots its own data path (KC-00).
@@ -2571,6 +2571,7 @@ pub(crate) fn build_pgsql_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
     opts: &ActionResourceOpts,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     let connector = record.connector.trim().to_string();
     let named = |field: &str| {
@@ -2658,6 +2659,7 @@ pub(crate) fn build_pgsql_sink(
     };
     let transport =
         broker_connectors::postgres::DriverPgTransport::from_settings(settings, pool_size)
+            .map(|t| t.with_ssrf(ssrf.clone()))
             .map_err(|e| {
                 format!(
                     "action {:?} cannot build its pgsql transport: {e}",
@@ -2861,6 +2863,7 @@ fn action_sql(record: &ActionRecord) -> Result<String, String> {
 pub(crate) fn build_mysql_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     let connector = record.connector.trim().to_string();
     let named = |field: &str| {
@@ -2908,6 +2911,7 @@ pub(crate) fn build_mysql_sink(
         pool_size,
         tls.as_ref(),
     )
+    .map(|t| t.with_ssrf(ssrf.clone()))
     .map_err(|e| {
         format!(
             "action {:?} cannot build its mysql transport: {e}",
@@ -3025,6 +3029,7 @@ pub(crate) fn build_pg_family_sink(
     kind: &'static str,
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     let connector = record.connector.trim().to_string();
     let named = |field: &str| {
@@ -3085,6 +3090,7 @@ pub(crate) fn build_pg_family_sink(
     let transport = broker_connectors::postgres::DriverPgTransport::from_parts(
         &host, port, &username, &password, &database, pool_size, use_tls,
     )
+    .map(|t| t.with_ssrf(ssrf.clone()))
     .map_err(|e| {
         format!(
             "action {:?} cannot build its {kind} transport: {e}",
@@ -6985,12 +6991,14 @@ pub(crate) fn rabbitmq_sink_config(
 pub(crate) fn build_rabbitmq_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::rabbitmq::{LapinRabbitTransport, RabbitMqSink};
     let config = rabbitmq_sink_config(record, connector_doc)?;
     // Production write path on the maintained `lapin` driver; the
     // hand-written TCP framing stays for offline unit tests only.
     let transport = LapinRabbitTransport::with_pool_size(&config.endpoint, config.pool_size)
+        .map(|t| t.with_ssrf(ssrf.clone()))
         .map_err(|error| {
             format!(
                 "action {:?} cannot build its rabbitmq transport: {error}",
@@ -7010,6 +7018,7 @@ pub(crate) fn build_rabbitmq_sink(
 pub(crate) fn build_rabbitmq_sink(
     record: &ActionRecord,
     _connector_doc: &serde_json::Value,
+    _ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     Err(format!(
         "action {:?} needs cargo feature `rabbitmq` (disabled in this build)",
@@ -7121,17 +7130,20 @@ pub(crate) fn redis_sink_config(
 pub(crate) fn build_redis_sink(
     record: &ActionRecord,
     connector_doc: &serde_json::Value,
+    ssrf: &broker_config::SsrfConf,
 ) -> Result<Arc<dyn broker_connectors::Sink>, String> {
     use broker_connectors::redis::{DriverRedisTransport, RedisSink};
     let config = redis_sink_config(record, connector_doc)?;
     // Production write path on the maintained `redis` driver; the
     // hand-written TCP framing stays for offline unit tests only.
-    let transport = DriverRedisTransport::new(&config.endpoint).map_err(|error| {
-        format!(
-            "action {:?} cannot build its redis transport: {error}",
-            record.id
-        )
-    })?;
+    let transport = DriverRedisTransport::new(&config.endpoint)
+        .map(|t| t.with_ssrf(ssrf.clone()))
+        .map_err(|error| {
+            format!(
+                "action {:?} cannot build its redis transport: {error}",
+                record.id
+            )
+        })?;
     let sink = RedisSink::new(config, Arc::new(transport)).map_err(|error| {
         format!(
             "action {:?} cannot build its redis sink: {error}",

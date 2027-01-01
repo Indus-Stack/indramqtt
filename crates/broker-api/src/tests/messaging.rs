@@ -1624,6 +1624,7 @@ async fn dr01_rabbitmq_default_exchange_delivers_through_the_broker() {
     let fake = Dr01RabbitFake::start().await;
     let (server, _state) = TestServer::start_with_registry(Arc::clone(&registry)).await;
     let token = server.login_as_admin().await;
+    allow_loopback_ssrf(&server, &token).await;
     let endpoint = format!("amqp://u:p@127.0.0.1:{}/%2f", fake.port);
     let (status, _) = server
         .post_auth(

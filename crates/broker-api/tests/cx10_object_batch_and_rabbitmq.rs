@@ -1204,7 +1204,7 @@ async fn cx10_rabbitmq_v1_connector_applies_pool_size() {
         ..Default::default()
     })
     .await;
-    let (base, _dir, client, token) = start_api_client(false).await;
+    let (base, _dir, client, token) = start_api_client(true).await;
 
     for bad_pool in [0_u64, 65_u64] {
         let res = post_json(

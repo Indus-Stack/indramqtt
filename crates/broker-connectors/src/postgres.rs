@@ -1454,8 +1454,11 @@ impl tokio_postgres::types::ToSql for PgPayloadParam {
 /// path.
 pub struct DriverPgTransport {
     pg_config: tokio_postgres::Config,
+    host: String,
+    port: u16,
     use_tls: bool,
     tls: Option<crate::cloud_tls::TlsClientOptions>,
+    ssrf: Option<broker_config::SsrfConf>,
     pool: Vec<AsyncMutex<Option<tokio_postgres::Client>>>,
     cursor: AtomicU64,
 }
@@ -1518,8 +1521,11 @@ impl DriverPgTransport {
                 &settings.password,
                 &settings.database,
             ),
+            host: settings.host,
+            port: settings.port,
             use_tls: settings.use_tls,
             tls: settings.tls,
+            ssrf: None,
             pool: (0..pool_size).map(|_| AsyncMutex::new(None)).collect(),
             cursor: AtomicU64::new(0),
         })
@@ -1561,11 +1567,21 @@ impl DriverPgTransport {
         };
         Ok(Self {
             pg_config: pg_connect_config(host, port, &user, password, database),
+            host: host.to_string(),
+            port,
             use_tls,
             tls: None,
+            ssrf: None,
             pool: (0..pool_size).map(|_| AsyncMutex::new(None)).collect(),
             cursor: AtomicU64::new(0),
         })
+    }
+
+    /// Enforce connect-time address policy and pin the resolved IP on every dial.
+    #[must_use]
+    pub fn with_ssrf(mut self, ssrf: broker_config::SsrfConf) -> Self {
+        self.ssrf = Some(ssrf);
+        self
     }
 
     /// Evict all idle pooled PostgreSQL connections after a transport error so
@@ -1589,11 +1605,11 @@ impl DriverPgTransport {
         }
     }
 
-    async fn dial(&self) -> Result<tokio_postgres::Client> {
+    async fn dial_with_cfg(&self, cfg: tokio_postgres::Config) -> Result<tokio_postgres::Client> {
         let effective_tls = self.tls.as_ref().filter(|t| t.enable);
         if self.use_tls || effective_tls.is_some() {
             let tls = pg_tls_connector(effective_tls)?;
-            let connect = self.pg_config.connect(tls);
+            let connect = cfg.connect(tls);
             let (client, connection) = tokio::time::timeout(PG_DRIVER_CONNECT_TIMEOUT, connect)
                 .await
                 .map_err(|_| ConnectorError::Connection("postgres connect timeout".to_string()))?
@@ -1605,7 +1621,7 @@ impl DriverPgTransport {
             });
             Ok(client)
         } else {
-            let connect = self.pg_config.connect(tokio_postgres::NoTls);
+            let connect = cfg.connect(tokio_postgres::NoTls);
             let (client, connection) = tokio::time::timeout(PG_DRIVER_CONNECT_TIMEOUT, connect)
                 .await
                 .map_err(|_| ConnectorError::Connection("postgres connect timeout".to_string()))?
@@ -1617,6 +1633,27 @@ impl DriverPgTransport {
             });
             Ok(client)
         }
+    }
+
+    async fn dial(&self) -> Result<tokio_postgres::Client> {
+        if let Some(ssrf) = self.ssrf.as_ref().filter(|s| s.enable) {
+            let addrs = crate::http_ssrf::resolve_and_validate_ssrf(&self.host, self.port, ssrf)
+                .await
+                .map_err(ConnectorError::Connection)?;
+            let mut last_err = None;
+            for addr in addrs {
+                let mut cfg = self.pg_config.clone();
+                cfg.hostaddr(addr.ip());
+                match self.dial_with_cfg(cfg).await {
+                    Ok(client) => return Ok(client),
+                    Err(err) => last_err = Some(err),
+                }
+            }
+            return Err(last_err.unwrap_or_else(|| {
+                ConnectorError::Connection("postgres connect failed".to_string())
+            }));
+        }
+        self.dial_with_cfg(self.pg_config.clone()).await
     }
 
     /// Execute one row's bound parameters through the driver's

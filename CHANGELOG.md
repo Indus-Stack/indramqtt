@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Connect-time SSRF policy for database and broker sinks**: PostgreSQL (`pgsql`/`postgres`), AlloyDB, CockroachDB, Redshift, TimescaleDB, MySQL, Redis, and RabbitMQ sinks now enforce the broker SSRF address policy at connect time, resolving hostnames and pinning validated IPs while keeping original hostnames for TLS verification. The policy is enabled by default and blocks loopback and private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`). When upgrading a broker that writes to a local-network target, remove that network from `deny_cidrs` (to keep public targets allowed) or list all permitted targets in `allow_cidrs`. See [`docs/concepts/connector-ssrf.md`](docs/concepts/connector-ssrf.md).
+
 ### Added
 - **Action outage buffer and retry counter**: Temporary delivery faults (HTTP `408`, `429`, `5xx`, timeouts, and lost connections) are buffered in memory with disk spill and retried across restarts up to `request_ttl`. Action metrics now include `retried`. See [`docs/rules/actions.md`](docs/rules/actions.md).
 - **Authenticated connector probes**: `POST /api/v1/connectors_probe` now authenticates against PostgreSQL, MySQL, Redis, and ClickHouse (executing `SELECT 1` or `PING`), so a wrong password fails the probe. Probes resolve hostnames once, validate every resolved address against the SSRF policy, and preserve TLS hostname verification.

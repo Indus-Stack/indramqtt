@@ -272,6 +272,7 @@ ok
 - A fault drops the connection and the channel. The next publish retries once with a fresh handshake.
 - The connector runs behind the rule engine bounded queue. A slow server sheds load; it never stalls publishers.
 - The tier is community. The kind needs the `rabbitmq` feature build.
+- Connects through the broker SSRF address policy; see [Connector SSRF request-filter policy](../concepts/connector-ssrf.md).
 
 ### Next steps
 
