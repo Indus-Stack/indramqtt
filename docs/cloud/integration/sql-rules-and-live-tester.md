@@ -279,8 +279,6 @@ The broker exposes 219 built-in SQL functions and 11 lifecycle rule events.
 | `acc_collect`            | analytic   | 1     | No        | Collects non-nil expression results into an array.                         | `acc_collect(val)`                                      |
 | `acc_distinct_collect`   | analytic   | 1     | No        | Collects unique non-nil expression results into an array preserving order. | `acc_distinct_collect(val)`                             |
 | `distinct_acc`           | analytic   | 1     | No        | Alias of acc_distinct_collect.                                             | `distinct_acc(val)`                                     |
-
-Stateful functions keep their state in memory for each rule. Limits are 9,999 state keys per rule, 1 MiB per rule, 8 MiB per tenant, and 64 MiB for the broker. A per-rule limit (`1 MiB` or `9,999` keys) clears the rule state and stops the rule until you update or delete it. Tenant (`8 MiB`) and broker (`64 MiB`) limits clear only rules with more than `64 KiB` of state. Those rules start again with an empty state when memory is free. A change of the rule SQL or topic filter also resets the state. Deleting the rule or tenant, or restarting the broker, clears the state.
 | `event_time`             | system     | 0     | No        | Event timestamp of the current record.                                     | `event_time()`                                          |
 | `meta`                   | system     | 1     | No        | Message metadata from `__meta__`/`meta` when present, else null (use `topic()` / `msgid()` for MQTT fields). | `meta('id')`                                            |
 | `mqtt`                   | system     | 1     | No        | MQTT metadata from `__mqtt__`/`mqtt` when present, else null (use `topic()` / `msgid()` for MQTT fields).    | `mqtt('topic')`                                         |
@@ -296,6 +294,8 @@ Stateful functions keep their state in memory for each rule. Limits are 9,999 st
 | `vector_dot`             | vector     | 2     | No        | Dot product between two numerical vectors.                                 | `vector_dot([1.0, 2.0], [3.0, 4.0])`                    |
 | `vector_match`           | vector     | 2-3   | No        | Find top K nearest candidate vectors or objects by cosine similarity.      | `vector_match([1.0, 0.0], [[1.0, 0.0], [0.0, 1.0]], 1)` |
 | `wasm_run`               | plugin     | 2+    | No        | Execute an exported scalar function from a loaded WebAssembly module.      | `wasm_run('math', 'add', 10, 20)`                       |
+
+Stateful functions keep their state in memory for each rule. Limits are 9,999 state keys per rule, 1 MiB per rule, 8 MiB per tenant, and 64 MiB for the broker. A per-rule limit (`1 MiB` or `9,999` keys) clears the rule state and stops the rule until you update or delete it. Tenant (`8 MiB`) and broker (`64 MiB`) limits clear only rules with more than `64 KiB` of state. Those rules start again with an empty state when memory is free. A change of the rule SQL or topic filter also resets the state. Deleting the rule or tenant, or restarting the broker, clears the state.
 
 ### Broker rule events
 
