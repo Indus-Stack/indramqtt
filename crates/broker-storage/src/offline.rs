@@ -141,6 +141,9 @@ pub struct OfflineRecord {
     pub message_expiry_interval: Option<u32>,
     /// MQTT 5.0 PUBLISH properties persisted across offline replay.
     pub v5_props: crate::StoredV5Props,
+    /// `true` when this message originated from a rule republish action so
+    /// replayed acknowledgements do not re-fire `$events/message_acked`.
+    pub from_rule: bool,
 }
 
 /// Durable per-session offline queue backing.
@@ -154,6 +157,7 @@ pub struct OfflineQueueStore {
     dir: PathBuf,
     fsync: FsyncPolicy,
     recovery_torn: AtomicU64,
+    skipped_unknown: AtomicU64,
     persist_failed: AtomicU64,
     /// Monotonic writer nonce for unique rewrite temp files. Each
     /// `rewrite` claims one value and embeds it in its temp name alongside
@@ -186,6 +190,7 @@ impl OfflineQueueStore {
             dir,
             fsync: config.fsync,
             recovery_torn: AtomicU64::new(0),
+            skipped_unknown: AtomicU64::new(0),
             persist_failed: AtomicU64::new(0),
             tmp_seq: AtomicU64::new(0),
         })
@@ -199,6 +204,13 @@ impl OfflineQueueStore {
     /// Torn tails discarded by [`load`](OfflineQueueStore::load) so far.
     pub fn recovery_torn(&self) -> u64 {
         self.recovery_torn.load(Ordering::Relaxed)
+    }
+
+    /// Valid-CRC records skipped because their encoded format was unknown
+    /// (for example written by a newer release) so subsequent frames remain
+    /// readable without truncating the queue file.
+    pub fn skipped_unknown(&self) -> u64 {
+        self.skipped_unknown.load(Ordering::Relaxed)
     }
 
     /// File writes that failed (append or rewrite). A failed append queues
@@ -354,7 +366,10 @@ impl OfflineQueueStore {
                 return (Vec::new(), 1);
             }
         };
-        let (records, last_good, complete) = scan_file(&bytes);
+        let (records, last_good, complete, skipped) = scan_file(&bytes);
+        if skipped > 0 {
+            self.skipped_unknown.fetch_add(skipped, Ordering::Relaxed);
+        }
         if !complete {
             truncate_to(&path, last_good as u64);
             self.recovery_torn.fetch_add(1, Ordering::Relaxed);
@@ -664,7 +679,7 @@ fn encode_record(record: &OfflineRecord) -> Vec<u8> {
     out.extend_from_slice(topic);
     out.extend_from_slice(&(record.payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&record.payload);
-    if !record.v5_props.is_empty() {
+    if !record.v5_props.is_empty() || record.from_rule {
         out.push(record.v5_props.payload_format);
         let push_opt = |dst: &mut Vec<u8>, opt: Option<&[u8]>| match opt {
             Some(b) => {
@@ -689,6 +704,9 @@ fn encode_record(record: &OfflineRecord) -> Vec<u8> {
             out.extend_from_slice(k.as_bytes());
             out.extend_from_slice(&(v.len() as u32).to_le_bytes());
             out.extend_from_slice(v.as_bytes());
+        }
+        if record.from_rule {
+            out.push(1u8);
         }
     }
     out
@@ -776,6 +794,15 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
     } else {
         crate::StoredV5Props::default()
     };
+    let from_rule = if pos < bytes.len() {
+        let flag = *take(&mut pos, 1)?.first()?;
+        if flag > 1 {
+            return None;
+        }
+        flag == 1
+    } else {
+        false
+    };
     if pos != bytes.len() {
         return None;
     }
@@ -795,6 +822,7 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
             Some(expiry)
         },
         v5_props,
+        from_rule,
     })
 }
 
@@ -807,24 +835,27 @@ fn encode_frame(record_bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Scan one queue file's bytes. Returns the decoded records, the byte
-/// offset of the last good frame end, and whether the file ends cleanly.
-/// A truncated frame, CRC mismatch, decode error or corrupt length ends
-/// the prefix at the torn frame start with `complete` false. Never fails
-/// for torn data.
-fn scan_file(bytes: &[u8]) -> (Vec<OfflineRecord>, usize, bool) {
+/// offset of the last good frame end, whether the file ends cleanly, and
+/// the count of valid-CRC frames skipped due to an unknown record format.
+/// A truncated frame, CRC mismatch, or corrupt length ends the prefix at
+/// the torn frame start with `complete` false. A frame with valid length
+/// and valid CRC32 whose body fails `decode_record` is skipped without
+/// truncating subsequent frames. Never fails for torn data.
+fn scan_file(bytes: &[u8]) -> (Vec<OfflineRecord>, usize, bool, u64) {
     let mut records = Vec::new();
     let mut pos = 0usize;
+    let mut skipped = 0u64;
     while pos < bytes.len() {
         let frame_start = pos;
         if bytes.len() - pos < 4 {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         let len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
         if !(MIN_RECORD_BYTES..=MAX_FRAME_BYTES).contains(&len) {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         if bytes.len() - pos - 4 < len + 4 {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         pos += 4;
         let record_bytes = &bytes[pos..pos + len];
@@ -832,14 +863,15 @@ fn scan_file(bytes: &[u8]) -> (Vec<OfflineRecord>, usize, bool) {
         let stored = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap_or([0; 4]));
         pos += 4;
         if crc32(record_bytes) != stored {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         let Some(record) = decode_record(record_bytes) else {
-            return (records, frame_start, false);
+            skipped += 1;
+            continue;
         };
         records.push(record);
     }
-    (records, pos, true)
+    (records, pos, true, skipped)
 }
 
 fn truncate_to(path: &Path, len: u64) {
@@ -888,6 +920,7 @@ mod tests {
             publish_at_ms: Some(1_700_000_000_000 + u64::from(i)),
             message_expiry_interval: None,
             v5_props: crate::StoredV5Props::default(),
+            from_rule: false,
         }
     }
 
@@ -1055,12 +1088,114 @@ mod tests {
             publish_at_ms: Some(1_700_000_000_000),
             message_expiry_interval: Some(300),
             v5_props: props.clone(),
+            from_rule: false,
         };
         store.append("c-v5", &rec).expect("append");
         let (loaded, torn) = store.load("c-v5");
         assert_eq!(torn, 0);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].v5_props, props);
+        assert!(!loaded[0].from_rule);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn from_rule_roundtrips_with_empty_and_nonempty_props_and_legacy_defaults_false() {
+        let dir = unique_dir("from-rule");
+        let store = OfflineQueueStore::open(&dir).expect("open");
+        let empty_rule = OfflineRecord {
+            topic: Topic::new("out/rule-empty").unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            payload: Bytes::from_static(b"r1"),
+            publish_at_ms: Some(1_700_000_000_001),
+            message_expiry_interval: None,
+            v5_props: crate::StoredV5Props::default(),
+            from_rule: true,
+        };
+        let props = crate::StoredV5Props {
+            payload_format: 1,
+            content_type: Some("application/json".to_string()),
+            response_topic: None,
+            correlation_data: None,
+            user_properties: vec![("k".to_string(), "v".to_string())],
+        };
+        let props_rule = OfflineRecord {
+            topic: Topic::new("out/rule-props").unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            payload: Bytes::from_static(b"r2"),
+            publish_at_ms: Some(1_700_000_000_002),
+            message_expiry_interval: None,
+            v5_props: props.clone(),
+            from_rule: true,
+        };
+        let normal = OfflineRecord {
+            topic: Topic::new("out/normal").unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            payload: Bytes::from_static(b"n1"),
+            publish_at_ms: Some(1_700_000_000_003),
+            message_expiry_interval: None,
+            v5_props: crate::StoredV5Props::default(),
+            from_rule: false,
+        };
+        store.append("c-rule", &empty_rule).expect("append empty");
+        store.append("c-rule", &props_rule).expect("append props");
+        store.append("c-rule", &normal).expect("append normal");
+        let (loaded, torn) = store.load("c-rule");
+        assert_eq!(torn, 0);
+        assert_eq!(loaded.len(), 3);
+        assert!(loaded[0].from_rule);
+        assert!(loaded[0].v5_props.is_empty());
+        assert!(loaded[1].from_rule);
+        assert_eq!(loaded[1].v5_props, props);
+        assert!(!loaded[2].from_rule);
+        let encoded_legacy = encode_record(&normal);
+        let decoded_legacy = decode_record(&encoded_legacy).expect("decode legacy");
+        assert!(!decoded_legacy.from_rule);
+        let mut encoded_props_legacy = encode_record(&props_rule);
+        encoded_props_legacy.pop();
+        let decoded_props_legacy =
+            decode_record(&encoded_props_legacy).expect("decode legacy with props");
+        assert!(!decoded_props_legacy.from_rule);
+        assert_eq!(decoded_props_legacy.v5_props, props);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn scan_skips_valid_crc_unknown_record_without_truncating() {
+        let dir = unique_dir("skip-unknown");
+        let store = OfflineQueueStore::open(&dir).expect("open");
+        let rec1 = record(1);
+        let rec2 = record(2);
+        let mut unknown_rec = record(9);
+        unknown_rec.from_rule = true;
+        // Append an unknown trailing byte so CRC passes while decode_record
+        // returns None (forward-incompatible future field).
+        let mut unknown_body = encode_record(&unknown_rec);
+        unknown_body.push(0x7F);
+
+        let mut file_bytes = Vec::new();
+        file_bytes.extend_from_slice(&encode_frame(&encode_record(&rec1)));
+        file_bytes.extend_from_slice(&encode_frame(&unknown_body));
+        file_bytes.extend_from_slice(&encode_frame(&encode_record(&rec2)));
+        let expected_len = file_bytes.len() as u64;
+
+        let path = store
+            .log_path_for(DEFAULT_TENANT_ID, "c-skip")
+            .expect("path");
+        std::fs::write(&path, &file_bytes).expect("write queue");
+
+        let (loaded, torn) = store.load("c-skip");
+        assert_eq!(torn, 0);
+        assert_eq!(store.skipped_unknown(), 1);
+        assert_eq!(loaded, vec![rec1, rec2]);
+        assert_eq!(
+            std::fs::metadata(&path).expect("metadata").len(),
+            expected_len,
+            "file must not be truncated when skipping a valid-CRC unknown record"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

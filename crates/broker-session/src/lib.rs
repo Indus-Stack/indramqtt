@@ -2352,6 +2352,7 @@ impl Session {
             publish_at_ms: message.publish_at_ms,
             message_expiry_interval: message.message_expiry_interval,
             v5_props: message.v5_props.clone(),
+            from_rule: message.from_rule,
         };
         // One writer per client queue: the persist mutex stays held across
         // the file append, the memory push and any eviction rewrite, so a
@@ -2393,6 +2394,7 @@ impl Session {
                             publish_at_ms: queued.publish_at_ms,
                             message_expiry_interval: queued.message_expiry_interval,
                             v5_props: queued.v5_props.clone(),
+                            from_rule: queued.from_rule,
                         })
                         .collect(),
                 )
@@ -3231,6 +3233,7 @@ impl Session {
                     publish_at_ms: queued.publish_at_ms,
                     message_expiry_interval: queued.message_expiry_interval,
                     v5_props: queued.v5_props.clone(),
+                    from_rule: queued.from_rule,
                 })
                 .collect()
         };
@@ -3883,7 +3886,17 @@ impl SessionManager {
             capped_dropped: 0,
         };
         for (tenant, client_id) in store.queue_keys() {
+            let skipped_before = store.skipped_unknown();
             let (records, torn) = store.load_in_tenant(&tenant, &client_id);
+            let skipped_now = store.skipped_unknown().saturating_sub(skipped_before);
+            if skipped_now > 0 {
+                tracing::warn!(
+                    tenant = %tenant,
+                    client_id = %client_id,
+                    skipped = skipped_now,
+                    "skipped offline queue record(s) with valid CRC and unknown format"
+                );
+            }
             stats.torn += torn;
             if records.is_empty() {
                 if torn > 0 {
@@ -3910,7 +3923,7 @@ impl SessionManager {
                     message_expiry_interval: record.message_expiry_interval,
                     v5_props: record.v5_props,
                     shared_group: None,
-                    from_rule: false,
+                    from_rule: record.from_rule,
                 })
                 .collect();
             let id = SessionId(self.next_session_id.fetch_add(1, Ordering::SeqCst));
@@ -3938,6 +3951,7 @@ impl SessionManager {
                         publish_at_ms: queued.publish_at_ms,
                         message_expiry_interval: queued.message_expiry_interval,
                         v5_props: queued.v5_props.clone(),
+                        from_rule: queued.from_rule,
                     })
                     .collect();
                 if store

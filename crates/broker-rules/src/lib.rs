@@ -2597,13 +2597,22 @@ impl RuleEngine {
         let has_stateful_fn = parsed_query
             .as_ref()
             .is_some_and(std_eval::stmt_has_stateful_fn);
+        let has_derived_stateful_arg = has_stateful_fn
+            && parsed_query
+                .as_ref()
+                .is_some_and(std_eval::stmt_has_derived_stateful_arg);
         let analytic_state = has_stateful_fn.then(|| {
             let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
             let fn_count = parsed_query
                 .as_ref()
                 .map_or(1, std_eval::count_stateful_fns);
             Arc::new(parking_lot::Mutex::new(
-                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr, fn_count),
+                std_eval::BoundedAnalyticState::new(
+                    tenant_ctr,
+                    global_ctr,
+                    fn_count,
+                    has_derived_stateful_arg,
+                ),
             ))
         });
         let rule = Rule {
@@ -3091,6 +3100,10 @@ impl RuleEngine {
         let has_stateful_fn = parsed_query
             .as_ref()
             .is_some_and(std_eval::stmt_has_stateful_fn);
+        let has_derived_stateful_arg = has_stateful_fn
+            && parsed_query
+                .as_ref()
+                .is_some_and(std_eval::stmt_has_derived_stateful_arg);
         // Preserve live stateful rule state when only metadata/enabled/actions
         // changed; reset when `sql_query` or `topic_filter` changes, or when
         // the existing state latched a permanent per-rule `cap_error`.
@@ -3108,7 +3121,12 @@ impl RuleEngine {
                 .as_ref()
                 .map_or(1, std_eval::count_stateful_fns);
             Some(Arc::new(parking_lot::Mutex::new(
-                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr, fn_count),
+                std_eval::BoundedAnalyticState::new(
+                    tenant_ctr,
+                    global_ctr,
+                    fn_count,
+                    has_derived_stateful_arg,
+                ),
             )))
         };
         let rule = Rule {
@@ -6541,6 +6559,7 @@ pub fn try_evaluate_in_tenant(
                                     Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                                     Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                                     std_eval::count_stateful_fns(&stmt),
+                                    std_eval::stmt_has_derived_stateful_arg(&stmt),
                                 )
                             });
                         let msg_bytes = raw_payload.as_deref().map_or(0, str::len);

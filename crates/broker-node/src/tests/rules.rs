@@ -1588,3 +1588,118 @@ async fn queued_rule_message_ack_with_receive_max_one_does_not_fire_message_acke
         "acking queued rule message under receive maximum 1 must not fire message_acked"
     );
 }
+
+#[tokio::test]
+async fn offline_rule_message_restores_from_rule_across_eviction_and_confirm_rewrite() {
+    let dir = std::env::temp_dir().join(format!(
+        "indramqtt-offline-from-rule-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let store = Arc::new(broker_storage::OfflineQueueStore::open(&dir).expect("open store"));
+    let mgr1 = broker_session::SessionManager::new();
+    mgr1.set_offline_store(store.clone());
+    mgr1.set_max_offline_queue(Some(2));
+    let (sess1, _) = mgr1.get_or_create("offline-cid", false);
+    *sess1.connected.write() = false;
+
+    // Push 3 messages with limit 2 to exercise append + eviction rewrite:
+    // dropped-first (normal), kept rule message (from_rule: true), kept control (from_rule: false).
+    let make_msg = |payload: &'static [u8], from_rule: bool| broker_session::QueuedMessage {
+        topic: Topic::new("out/offline-rule").unwrap(),
+        qos: QoS::AtLeastOnce,
+        retain: false,
+        payload: Bytes::from_static(payload),
+        publish_at_ms: Some(1_700_000_000_000),
+        message_expiry_interval: None,
+        v5_props: broker_session::StoredV5Props::default(),
+        shared_group: None,
+        from_rule,
+    };
+    assert!(sess1.push_offline_with_limit(make_msg(b"evict-me", false), Some(2)));
+    assert!(sess1.push_offline_with_limit(make_msg(b"from-rule", true), Some(2)));
+    assert!(sess1.push_offline_with_limit(make_msg(b"from-client", false), Some(2)));
+    assert_eq!(sess1.offline_len(), 2);
+
+    // Also exercise confirm_offline_consumed rewrite with an unrouted batch.
+    let unrouted = sess1.drain_offline();
+    assert_eq!(unrouted.len(), 2);
+    assert!(unrouted[0].from_rule);
+    assert!(!unrouted[1].from_rule);
+    sess1.confirm_offline_consumed(unrouted);
+
+    // Restore into a fresh SessionManager and verify both flags survived.
+    let mgr2 = broker_session::SessionManager::new();
+    mgr2.set_offline_store(store.clone());
+    let _stats = mgr2.restore_offline_queues();
+    let sess2 = mgr2.get("offline-cid").expect("restored session");
+    let restored = sess2.drain_offline();
+    assert_eq!(restored.len(), 2);
+    assert!(
+        restored[0].from_rule,
+        "from_rule=true must persist through eviction, confirm rewrite, and restore"
+    );
+    assert!(
+        !restored[1].from_rule,
+        "non-rule control message must restore with from_rule=false"
+    );
+
+    // End-to-end PUBACK check: rule message emits no message_acked; control message emits one.
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+    let mut watch_rx = rq04_mailbox(&shared, 5600);
+    rq04_bind(&shared, 5600, 1, "offline-cid").await;
+    rq04_subscribe(&shared, 5600, 2, "offline-cid", "evt/off-ack").await;
+    shared
+        .engine
+        .create_rule(
+            "watch-off-ack".to_string(),
+            TopicFilter::new("$events/message_acked").unwrap(),
+            Some(r#"SELECT topic, payload FROM "$events/message_acked""#.to_string()),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/off-ack").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    let live = shared.sessions.get("offline-cid").unwrap();
+    for msg in restored {
+        let (pid, _) = live
+            .try_alloc_qos1_downlink_v5_checked_for_conn(broker_session::Qos1DownlinkAlloc {
+                expected_conn_id: None,
+                topic: msg.topic,
+                qos: msg.qos,
+                retain: msg.retain,
+                payload: msg.payload,
+                enqueued_at: std::time::Instant::now(),
+                message_expiry_interval: msg.message_expiry_interval,
+                v5_props: msg.v5_props,
+                from_rule: msg.from_rule,
+            })
+            .expect("alloc downlink");
+        let puback = BrokerFrame::new(
+            OpCode::PubAckIn,
+            5600,
+            10 + u64::from(pid),
+            Bytes::from(pid.to_be_bytes().to_vec()),
+            Bytes::new(),
+        )
+        .unwrap();
+        apply_puback(&puback, &shared);
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let acks = rq04_collect_outputs(&shared, 5600, &mut watch_rx, "evt/off-ack");
+    assert_eq!(
+        acks.len(),
+        1,
+        "only the non-rule control message must fire message_acked after restore"
+    );
+    assert_eq!(acks[0]["topic"], "out/offline-rule");
+    std::fs::remove_dir_all(&dir).ok();
+}

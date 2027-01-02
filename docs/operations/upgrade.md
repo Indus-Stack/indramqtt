@@ -47,6 +47,9 @@ curl -sf http://127.0.0.1:18083/healthz
 
 Stop the new broker. Restore the backup from [Backup](./backup.md). Reinstall the old binary or tag. Start and check `/healthz`.
 
+> [!WARNING]
+> Before you downgrade to a version without offline `from_rule` persistence, make a copy of `node.data_dir`. Offline messages written by this version can be lost after a downgrade.
+
 ## Check that it works
 
 Start the broker with this file. Validate the directory. The command prints `ok`.

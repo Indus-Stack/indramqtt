@@ -2322,3 +2322,309 @@ async fn test_event_drain_refreshes_action_disabled_snapshot_between_events() {
     );
     release.notify_one();
 }
+
+#[tokio::test]
+async fn test_stateful_derived_arg_enforces_memory_cap_immediately() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let rule = engine
+        .create_rule(
+            "derived-pad".to_string(),
+            TopicFilter::new("input").unwrap(),
+            Some(r#"SELECT acc_collect(pad(v, width)) AS history FROM "input""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/derived").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "pad(v, width) inside acc_collect must set has_derived_stateful_arg"
+    );
+    let rule_json = serde_json::to_value(&rule).expect("rule serializes");
+    assert!(
+        rule_json.get("has_derived_stateful_arg").is_none(),
+        "internal flag has_derived_stateful_arg must not leak into Rule JSON"
+    );
+
+    let topic = Topic::new("input").unwrap();
+    // Small seed message so tracked_bytes > 0 before the large derived values arrive.
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"v":"a","width":4}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(rule
+        .analytic_state
+        .as_ref()
+        .unwrap()
+        .lock()
+        .cap_error
+        .is_none());
+
+    // Send 4 tiny JSON messages whose derived pad(...) output exceeds 1 MiB each.
+    // Exact recount must run on every message and latch cap_error immediately
+    // (well before the 64-message amortized reconcile interval).
+    for _ in 0..4 {
+        engine
+            .dispatch_ingress(
+                &topic,
+                &Bytes::from_static(br#"{"v":"a","width":1048576}"#),
+                QoS::AtMostOnce,
+                &sink_obj,
+            )
+            .await;
+    }
+
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_some(),
+        "derived accumulator argument must trip the 1 MiB cap immediately"
+    );
+    assert_eq!(engine.stateful_global_bytes(), 0);
+    assert_eq!(engine.stateful_tenant_bytes("default"), 0);
+    assert!(rule.exception_cnt.load(Ordering::Relaxed) >= 1);
+
+    // Confirm plain column arguments keep has_derived_stateful_arg = false.
+    let plain = engine
+        .create_rule(
+            "plain-collect".to_string(),
+            TopicFilter::new("plain").unwrap(),
+            Some(r#"SELECT acc_collect(v) AS history FROM "plain""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        !plain
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg
+    );
+}
+
+#[tokio::test]
+async fn test_stateful_safe_arithmetic_keeps_fast_path() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let lag_rule = engine
+        .create_rule(
+            "lag-arith".to_string(),
+            TopicFilter::new("t/lag").unwrap(),
+            Some(
+                r#"SELECT lag(value / 10) OVER (PARTITION BY device) AS prev FROM "t/lag""#
+                    .to_string(),
+            ),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        !lag_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "lag(value / 10) OVER (PARTITION BY device) must keep fast path"
+    );
+
+    let avg_rule = engine
+        .create_rule(
+            "avg-arith".to_string(),
+            TopicFilter::new("t/avg").unwrap(),
+            Some(r#"SELECT acc_avg(temp * 1.8 - 32) AS c FROM "t/avg""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        !avg_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "acc_avg(temp * 1.8 - 32) must keep fast path"
+    );
+
+    let add_rule = engine
+        .create_rule(
+            "add-non-trivial".to_string(),
+            TopicFilter::new("t/add").unwrap(),
+            Some(r#"SELECT acc_sum(a + b) AS s FROM "t/add""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        add_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "acc_sum(a + b) must remain non-trivial (Add can concat strings)"
+    );
+
+    let pad_rule = engine
+        .create_rule(
+            "pad-derived".to_string(),
+            TopicFilter::new("t/pad").unwrap(),
+            Some(r#"SELECT acc_collect(pad(v, width)) AS h FROM "t/pad""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        pad_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "pad(v, width) must force full recount"
+    );
+}
+
+#[tokio::test]
+async fn test_stateful_large_literal_enforces_memory_cap_immediately() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let big_lit = "a".repeat(32 * 1024);
+    let sql = format!(r#"SELECT acc_collect('{big_lit}') AS history FROM "input""#);
+    let rule = engine
+        .create_rule(
+            "large-lit".to_string(),
+            TopicFilter::new("input").unwrap(),
+            Some(sql),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/lit").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "32 KiB string literal must force exact byte recount on every message"
+    );
+
+    let topic = Topic::new("input").unwrap();
+    for _ in 0..40 {
+        engine
+            .dispatch_ingress(
+                &topic,
+                &Bytes::from_static(br#"{"v":1}"#),
+                QoS::AtMostOnce,
+                &sink_obj,
+            )
+            .await;
+    }
+
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_some(),
+        "repeated 32 KiB literal accumulation must trip the 1 MiB cap before 64 messages"
+    );
+    assert_eq!(engine.stateful_global_bytes(), 0);
+    assert_eq!(engine.stateful_tenant_bytes("default"), 0);
+    assert!(rule.exception_cnt.load(Ordering::Relaxed) >= 1);
+}
+
+#[tokio::test]
+async fn test_stateful_over_derived_partition_key_enforces_memory_cap_immediately() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let rule = engine
+        .create_rule(
+            "over-derived-part".to_string(),
+            TopicFilter::new("input").unwrap(),
+            Some(
+                r#"SELECT acc_count(k) OVER (PARTITION BY pad(k, width)) AS n FROM "input""#
+                    .to_string(),
+            ),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/over").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "OVER (PARTITION BY pad(k, width)) must force exact byte recount on every message"
+    );
+
+    let topic = Topic::new("input").unwrap();
+    // Small seed so tracked_bytes > 0 before the large padded partition keys arrive.
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"k":"0","width":4}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(rule
+        .analytic_state
+        .as_ref()
+        .unwrap()
+        .lock()
+        .cap_error
+        .is_none());
+
+    for i in 1..=9 {
+        let payload = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({"k": format!("k{i}"), "width": 1048576}))
+                .unwrap(),
+        );
+        engine
+            .dispatch_ingress(&topic, &payload, QoS::AtMostOnce, &sink_obj)
+            .await;
+    }
+
+    let (state_keys, tracked, cap_err) = {
+        let st = rule.analytic_state.as_ref().unwrap().lock();
+        let keys = st.inner.state.read().len();
+        (keys, st.tracked_bytes, st.cap_error.clone())
+    };
+    assert!(
+        cap_err.is_some(),
+        "derived OVER PARTITION BY keys must trip the 1 MiB cap immediately (keys={state_keys}, tracked={tracked}, passed={}, exc={})",
+        rule.passed_cnt.load(Ordering::Relaxed),
+        rule.exception_cnt.load(Ordering::Relaxed),
+    );
+    assert_eq!(engine.stateful_global_bytes(), 0);
+    assert_eq!(engine.stateful_tenant_bytes("default"), 0);
+    assert!(rule.exception_cnt.load(Ordering::Relaxed) >= 1);
+}

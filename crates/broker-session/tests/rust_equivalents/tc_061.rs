@@ -446,6 +446,7 @@ fn tc_061_session_handoff_preserves_inflight_phases_subs_and_offline_queue() {
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     };
     if let Err(err) = offline1.append_in_tenant(DEFAULT_TENANT_ID, "tc61-legacy-ts", &legacy_record)
     {

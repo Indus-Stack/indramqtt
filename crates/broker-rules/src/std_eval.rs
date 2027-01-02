@@ -7,7 +7,7 @@
 
 use broker_protocol::Topic;
 use bytes::Bytes;
-use rekuiper_sql::{Evaluator, Expr, SelectStmt};
+use rekuiper_sql::{BinaryOperator, Evaluator, Expr, SelectStmt, UnaryOperator};
 use serde_json::{Map, Value};
 
 use crate::std_eval_expr::{
@@ -324,6 +324,124 @@ fn count_stateful_expr(expr: &Expr, count: &mut usize) {
     }
 }
 
+/// Returns `true` when any stateful function argument contains a derived
+/// expression (anything other than a plain identifier, field access path,
+/// wildcard, or literal). Derived arguments such as `pad(v, width)` or
+/// `repeat(v, n)` can expand a tiny input message into megabytes of state, so
+/// rules with derived arguments recount exact state bytes on every message.
+pub(crate) fn stmt_has_derived_stateful_arg(stmt: &SelectStmt) -> bool {
+    stmt.fields.iter().any(expr_has_derived_stateful_arg)
+        || stmt
+            .where_clause
+            .as_ref()
+            .is_some_and(expr_has_derived_stateful_arg)
+}
+
+const MAX_TRIVIAL_LITERAL_BYTES: usize = 64;
+
+fn is_trivial_stateful_arg(expr: &Expr) -> bool {
+    match expr {
+        Expr::Identifier(_) | Expr::Wildcard => true,
+        Expr::Literal(Value::Null | Value::Bool(_) | Value::Number(_)) => true,
+        Expr::Literal(Value::String(s)) => s.len() <= MAX_TRIVIAL_LITERAL_BYTES,
+        Expr::Literal(Value::Array(_) | Value::Object(_)) => false,
+        Expr::FieldAccess { parent, .. } => is_trivial_stateful_arg(parent),
+        Expr::UnaryOp {
+            op: UnaryOperator::Neg | UnaryOperator::Not,
+            expr,
+        } => is_trivial_stateful_arg(expr),
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOperator::Sub
+                | BinaryOperator::Mul
+                | BinaryOperator::Div
+                | BinaryOperator::Mod
+                | BinaryOperator::Eq
+                | BinaryOperator::Neq
+                | BinaryOperator::Lt
+                | BinaryOperator::Lte
+                | BinaryOperator::Gt
+                | BinaryOperator::Gte
+                | BinaryOperator::And
+                | BinaryOperator::Or,
+            right,
+        } => is_trivial_stateful_arg(left) && is_trivial_stateful_arg(right),
+        // Keep `BinaryOperator::Add` (can concatenate strings in some dialects),
+        // function calls (`pad`, `repeat`, etc.), and other expressions non-trivial
+        // so exact state-byte recount runs on every message.
+        _ => false,
+    }
+}
+
+fn expr_has_derived_stateful_arg(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { name, args } => {
+            if is_stateful_fn_name(name) && args.iter().any(|arg| !is_trivial_stateful_arg(arg)) {
+                return true;
+            }
+            args.iter().any(expr_has_derived_stateful_arg)
+        }
+        Expr::Over {
+            call,
+            partition_by,
+            when,
+        } => {
+            partition_by
+                .as_deref()
+                .is_some_and(|p| !is_trivial_stateful_arg(p))
+                || expr_has_derived_stateful_arg(call)
+                || partition_by
+                    .as_deref()
+                    .is_some_and(expr_has_derived_stateful_arg)
+                || when.as_deref().is_some_and(expr_has_derived_stateful_arg)
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            expr_has_derived_stateful_arg(left) || expr_has_derived_stateful_arg(right)
+        }
+        Expr::UnaryOp { expr, .. }
+        | Expr::IsNull { expr, .. }
+        | Expr::FieldAccess { parent: expr, .. } => expr_has_derived_stateful_arg(expr),
+        Expr::Index { base, index } => {
+            expr_has_derived_stateful_arg(base) || expr_has_derived_stateful_arg(index)
+        }
+        Expr::Slice { base, lo, hi } => {
+            expr_has_derived_stateful_arg(base)
+                || lo.as_deref().is_some_and(expr_has_derived_stateful_arg)
+                || hi.as_deref().is_some_and(expr_has_derived_stateful_arg)
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            expr_has_derived_stateful_arg(expr)
+                || expr_has_derived_stateful_arg(low)
+                || expr_has_derived_stateful_arg(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            expr_has_derived_stateful_arg(expr) || list.iter().any(expr_has_derived_stateful_arg)
+        }
+        Expr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            operand
+                .as_deref()
+                .is_some_and(expr_has_derived_stateful_arg)
+                || when_clauses.iter().any(|(c, r)| {
+                    expr_has_derived_stateful_arg(c) || expr_has_derived_stateful_arg(r)
+                })
+                || else_clause
+                    .as_deref()
+                    .is_some_and(expr_has_derived_stateful_arg)
+        }
+        Expr::WildcardModified { replace, .. } => replace
+            .iter()
+            .any(|(e, _)| expr_has_derived_stateful_arg(e)),
+        Expr::Wildcard | Expr::Identifier(_) | Expr::Literal(_) => false,
+    }
+}
+
 #[inline]
 fn is_stateful_fn_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -404,6 +522,7 @@ pub(crate) struct BoundedAnalyticState {
     pub(crate) unreconciled_bytes: usize,
     pub(crate) msgs_since_reconcile: u32,
     pub(crate) stateful_fn_count: usize,
+    pub(crate) has_derived_stateful_arg: bool,
     tenant_counter: Arc<AtomicUsize>,
     global_counter: Arc<AtomicUsize>,
 }
@@ -413,6 +532,7 @@ impl std::fmt::Debug for BoundedAnalyticState {
         f.debug_struct("BoundedAnalyticState")
             .field("tracked_bytes", &self.tracked_bytes)
             .field("stateful_fn_count", &self.stateful_fn_count)
+            .field("has_derived_stateful_arg", &self.has_derived_stateful_arg)
             .field("cap_error", &self.cap_error)
             .finish()
     }
@@ -429,6 +549,7 @@ impl BoundedAnalyticState {
         tenant_counter: Arc<AtomicUsize>,
         global_counter: Arc<AtomicUsize>,
         stateful_fn_count: usize,
+        has_derived_stateful_arg: bool,
     ) -> Self {
         Self {
             inner: rekuiper_sql::RuleState::new(),
@@ -437,6 +558,7 @@ impl BoundedAnalyticState {
             unreconciled_bytes: 0,
             msgs_since_reconcile: 0,
             stateful_fn_count: stateful_fn_count.max(1),
+            has_derived_stateful_arg,
             tenant_counter,
             global_counter,
         }
@@ -448,6 +570,7 @@ impl BoundedAnalyticState {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicUsize::new(0)),
             1,
+            false,
         )
     }
 
@@ -506,7 +629,8 @@ impl BoundedAnalyticState {
         self.unreconciled_bytes = self.unreconciled_bytes.saturating_add(added_bound);
         self.msgs_since_reconcile = self.msgs_since_reconcile.saturating_add(1);
 
-        let needs_reconcile = self.tracked_bytes == 0
+        let needs_reconcile = self.has_derived_stateful_arg
+            || self.tracked_bytes == 0
             || self.tracked_bytes.saturating_add(self.unreconciled_bytes) > MAX_RULE_STATE_BYTES
             || self
                 .tenant_counter
