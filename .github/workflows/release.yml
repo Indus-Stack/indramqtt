@@ -174,7 +174,7 @@ jobs:
           tar -czf "dist/indramqtt-${VERSION}-${TARGET}.tar.gz" -C dist indramqtt
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: indramqtt-${{ matrix.target }}
           path: dist/indramqtt-*.tar.gz
