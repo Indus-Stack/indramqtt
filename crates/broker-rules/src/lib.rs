@@ -1130,7 +1130,6 @@ pub struct Rule {
     /// `changed_cols`). Lets stateless rules skip the state map completely.
     #[serde(skip_serializing)]
     pub has_stateful_fn: bool,
-    pub has_derived_stateful_arg: bool,
     /// Bounded per-rule state owned directly by this `Rule`. Replacing or
     /// deleting the rule or tenant drops the `Rule` and its state so an
     /// in-flight evaluation on the old `Arc<Rule>` can never recreate state
@@ -2631,7 +2630,6 @@ impl RuleEngine {
             std_has_wildcard,
             std_explicit_keys,
             has_stateful_fn,
-            has_derived_stateful_arg,
             analytic_state,
             tier,
             enabled,
@@ -3146,7 +3144,6 @@ impl RuleEngine {
             std_has_wildcard,
             std_explicit_keys,
             has_stateful_fn,
-            has_derived_stateful_arg,
             analytic_state,
             tier,
             enabled,

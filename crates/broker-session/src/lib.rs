@@ -3886,7 +3886,17 @@ impl SessionManager {
             capped_dropped: 0,
         };
         for (tenant, client_id) in store.queue_keys() {
+            let skipped_before = store.skipped_unknown();
             let (records, torn) = store.load_in_tenant(&tenant, &client_id);
+            let skipped_now = store.skipped_unknown().saturating_sub(skipped_before);
+            if skipped_now > 0 {
+                tracing::warn!(
+                    tenant = %tenant,
+                    client_id = %client_id,
+                    skipped = skipped_now,
+                    "skipped offline queue record(s) with valid CRC and unknown format"
+                );
+            }
             stats.torn += torn;
             if records.is_empty() {
                 if torn > 0 {

@@ -2341,8 +2341,17 @@ async fn test_stateful_derived_arg_enforces_memory_cap_immediately() {
         )
         .unwrap();
     assert!(
-        rule.has_derived_stateful_arg,
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
         "pad(v, width) inside acc_collect must set has_derived_stateful_arg"
+    );
+    let rule_json = serde_json::to_value(&rule).expect("rule serializes");
+    assert!(
+        rule_json.get("has_derived_stateful_arg").is_none(),
+        "internal flag has_derived_stateful_arg must not leak into Rule JSON"
     );
 
     let topic = Topic::new("input").unwrap();
@@ -2400,7 +2409,97 @@ async fn test_stateful_derived_arg_enforces_memory_cap_immediately() {
             vec![],
         )
         .unwrap();
-    assert!(!plain.has_derived_stateful_arg);
+    assert!(
+        !plain
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg
+    );
+}
+
+#[tokio::test]
+async fn test_stateful_safe_arithmetic_keeps_fast_path() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let lag_rule = engine
+        .create_rule(
+            "lag-arith".to_string(),
+            TopicFilter::new("t/lag").unwrap(),
+            Some(
+                r#"SELECT lag(value / 10) OVER (PARTITION BY device) AS prev FROM "t/lag""#
+                    .to_string(),
+            ),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        !lag_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "lag(value / 10) OVER (PARTITION BY device) must keep fast path"
+    );
+
+    let avg_rule = engine
+        .create_rule(
+            "avg-arith".to_string(),
+            TopicFilter::new("t/avg").unwrap(),
+            Some(r#"SELECT acc_avg(temp * 1.8 - 32) AS c FROM "t/avg""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        !avg_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "acc_avg(temp * 1.8 - 32) must keep fast path"
+    );
+
+    let add_rule = engine
+        .create_rule(
+            "add-non-trivial".to_string(),
+            TopicFilter::new("t/add").unwrap(),
+            Some(r#"SELECT acc_sum(a + b) AS s FROM "t/add""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        add_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "acc_sum(a + b) must remain non-trivial (Add can concat strings)"
+    );
+
+    let pad_rule = engine
+        .create_rule(
+            "pad-derived".to_string(),
+            TopicFilter::new("t/pad").unwrap(),
+            Some(r#"SELECT acc_collect(pad(v, width)) AS h FROM "t/pad""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(
+        pad_rule
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
+        "pad(v, width) must force full recount"
+    );
 }
 
 #[tokio::test]
@@ -2423,7 +2522,11 @@ async fn test_stateful_large_literal_enforces_memory_cap_immediately() {
         )
         .unwrap();
     assert!(
-        rule.has_derived_stateful_arg,
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
         "32 KiB string literal must force exact byte recount on every message"
     );
 
@@ -2474,7 +2577,11 @@ async fn test_stateful_over_derived_partition_key_enforces_memory_cap_immediatel
         )
         .unwrap();
     assert!(
-        rule.has_derived_stateful_arg,
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .has_derived_stateful_arg,
         "OVER (PARTITION BY pad(k, width)) must force exact byte recount on every message"
     );
 

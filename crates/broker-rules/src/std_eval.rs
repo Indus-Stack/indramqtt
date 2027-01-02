@@ -7,7 +7,7 @@
 
 use broker_protocol::Topic;
 use bytes::Bytes;
-use rekuiper_sql::{Evaluator, Expr, SelectStmt};
+use rekuiper_sql::{BinaryOperator, Evaluator, Expr, SelectStmt, UnaryOperator};
 use serde_json::{Map, Value};
 
 use crate::std_eval_expr::{
@@ -346,6 +346,30 @@ fn is_trivial_stateful_arg(expr: &Expr) -> bool {
         Expr::Literal(Value::String(s)) => s.len() <= MAX_TRIVIAL_LITERAL_BYTES,
         Expr::Literal(Value::Array(_) | Value::Object(_)) => false,
         Expr::FieldAccess { parent, .. } => is_trivial_stateful_arg(parent),
+        Expr::UnaryOp {
+            op: UnaryOperator::Neg | UnaryOperator::Not,
+            expr,
+        } => is_trivial_stateful_arg(expr),
+        Expr::BinaryOp {
+            left,
+            op:
+                BinaryOperator::Sub
+                | BinaryOperator::Mul
+                | BinaryOperator::Div
+                | BinaryOperator::Mod
+                | BinaryOperator::Eq
+                | BinaryOperator::Neq
+                | BinaryOperator::Lt
+                | BinaryOperator::Lte
+                | BinaryOperator::Gt
+                | BinaryOperator::Gte
+                | BinaryOperator::And
+                | BinaryOperator::Or,
+            right,
+        } => is_trivial_stateful_arg(left) && is_trivial_stateful_arg(right),
+        // Keep `BinaryOperator::Add` (can concatenate strings in some dialects),
+        // function calls (`pad`, `repeat`, etc.), and other expressions non-trivial
+        // so exact state-byte recount runs on every message.
         _ => false,
     }
 }

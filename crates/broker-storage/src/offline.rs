@@ -157,6 +157,7 @@ pub struct OfflineQueueStore {
     dir: PathBuf,
     fsync: FsyncPolicy,
     recovery_torn: AtomicU64,
+    skipped_unknown: AtomicU64,
     persist_failed: AtomicU64,
     /// Monotonic writer nonce for unique rewrite temp files. Each
     /// `rewrite` claims one value and embeds it in its temp name alongside
@@ -189,6 +190,7 @@ impl OfflineQueueStore {
             dir,
             fsync: config.fsync,
             recovery_torn: AtomicU64::new(0),
+            skipped_unknown: AtomicU64::new(0),
             persist_failed: AtomicU64::new(0),
             tmp_seq: AtomicU64::new(0),
         })
@@ -202,6 +204,13 @@ impl OfflineQueueStore {
     /// Torn tails discarded by [`load`](OfflineQueueStore::load) so far.
     pub fn recovery_torn(&self) -> u64 {
         self.recovery_torn.load(Ordering::Relaxed)
+    }
+
+    /// Valid-CRC records skipped because their encoded format was unknown
+    /// (for example written by a newer release) so subsequent frames remain
+    /// readable without truncating the queue file.
+    pub fn skipped_unknown(&self) -> u64 {
+        self.skipped_unknown.load(Ordering::Relaxed)
     }
 
     /// File writes that failed (append or rewrite). A failed append queues
@@ -357,7 +366,10 @@ impl OfflineQueueStore {
                 return (Vec::new(), 1);
             }
         };
-        let (records, last_good, complete) = scan_file(&bytes);
+        let (records, last_good, complete, skipped) = scan_file(&bytes);
+        if skipped > 0 {
+            self.skipped_unknown.fetch_add(skipped, Ordering::Relaxed);
+        }
         if !complete {
             truncate_to(&path, last_good as u64);
             self.recovery_torn.fetch_add(1, Ordering::Relaxed);
@@ -823,24 +835,27 @@ fn encode_frame(record_bytes: &[u8]) -> Vec<u8> {
 }
 
 /// Scan one queue file's bytes. Returns the decoded records, the byte
-/// offset of the last good frame end, and whether the file ends cleanly.
-/// A truncated frame, CRC mismatch, decode error or corrupt length ends
-/// the prefix at the torn frame start with `complete` false. Never fails
-/// for torn data.
-fn scan_file(bytes: &[u8]) -> (Vec<OfflineRecord>, usize, bool) {
+/// offset of the last good frame end, whether the file ends cleanly, and
+/// the count of valid-CRC frames skipped due to an unknown record format.
+/// A truncated frame, CRC mismatch, or corrupt length ends the prefix at
+/// the torn frame start with `complete` false. A frame with valid length
+/// and valid CRC32 whose body fails `decode_record` is skipped without
+/// truncating subsequent frames. Never fails for torn data.
+fn scan_file(bytes: &[u8]) -> (Vec<OfflineRecord>, usize, bool, u64) {
     let mut records = Vec::new();
     let mut pos = 0usize;
+    let mut skipped = 0u64;
     while pos < bytes.len() {
         let frame_start = pos;
         if bytes.len() - pos < 4 {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         let len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
         if !(MIN_RECORD_BYTES..=MAX_FRAME_BYTES).contains(&len) {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         if bytes.len() - pos - 4 < len + 4 {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         pos += 4;
         let record_bytes = &bytes[pos..pos + len];
@@ -848,14 +863,15 @@ fn scan_file(bytes: &[u8]) -> (Vec<OfflineRecord>, usize, bool) {
         let stored = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap_or([0; 4]));
         pos += 4;
         if crc32(record_bytes) != stored {
-            return (records, frame_start, false);
+            return (records, frame_start, false, skipped);
         }
         let Some(record) = decode_record(record_bytes) else {
-            return (records, frame_start, false);
+            skipped += 1;
+            continue;
         };
         records.push(record);
     }
-    (records, pos, true)
+    (records, pos, true, skipped)
 }
 
 fn truncate_to(path: &Path, len: u64) {
@@ -1144,6 +1160,42 @@ mod tests {
             decode_record(&encoded_props_legacy).expect("decode legacy with props");
         assert!(!decoded_props_legacy.from_rule);
         assert_eq!(decoded_props_legacy.v5_props, props);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn scan_skips_valid_crc_unknown_record_without_truncating() {
+        let dir = unique_dir("skip-unknown");
+        let store = OfflineQueueStore::open(&dir).expect("open");
+        let rec1 = record(1);
+        let rec2 = record(2);
+        let mut unknown_rec = record(9);
+        unknown_rec.from_rule = true;
+        // Append an unknown trailing byte so CRC passes while decode_record
+        // returns None (forward-incompatible future field).
+        let mut unknown_body = encode_record(&unknown_rec);
+        unknown_body.push(0x7F);
+
+        let mut file_bytes = Vec::new();
+        file_bytes.extend_from_slice(&encode_frame(&encode_record(&rec1)));
+        file_bytes.extend_from_slice(&encode_frame(&unknown_body));
+        file_bytes.extend_from_slice(&encode_frame(&encode_record(&rec2)));
+        let expected_len = file_bytes.len() as u64;
+
+        let path = store
+            .log_path_for(DEFAULT_TENANT_ID, "c-skip")
+            .expect("path");
+        std::fs::write(&path, &file_bytes).expect("write queue");
+
+        let (loaded, torn) = store.load("c-skip");
+        assert_eq!(torn, 0);
+        assert_eq!(store.skipped_unknown(), 1);
+        assert_eq!(loaded, vec![rec1, rec2]);
+        assert_eq!(
+            std::fs::metadata(&path).expect("metadata").len(),
+            expected_len,
+            "file must not be truncated when skipping a valid-CRC unknown record"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
