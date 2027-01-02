@@ -190,6 +190,7 @@ pub(crate) fn try_enqueue_live_mqueue(
     expiry: Option<u32>,
     v5_props: &broker_storage::StoredV5Props,
     shared_group: Option<&Arc<str>>,
+    from_rule: bool,
 ) -> bool {
     let should_queue = session.has_pending_replay_or_offline()
         || (session.protocol_version() == 5
@@ -208,6 +209,7 @@ pub(crate) fn try_enqueue_live_mqueue(
         expiry,
         v5_props,
         shared_group,
+        from_rule,
     );
     true
 }
@@ -224,6 +226,7 @@ pub(crate) fn enqueue_live_mqueue_forced(
     expiry: Option<u32>,
     v5_props: &broker_storage::StoredV5Props,
     shared_group: Option<&Arc<str>>,
+    from_rule: bool,
 ) {
     let limit = sessions
         .max_offline_queue()
@@ -237,7 +240,7 @@ pub(crate) fn enqueue_live_mqueue_forced(
         message_expiry_interval: expiry,
         v5_props: v5_props.clone(),
         shared_group: shared_group.cloned(),
-        from_rule: false,
+        from_rule,
     };
     if !session.push_live_mqueue_with_limit(queued, limit) {
         metrics.inc_inflight_dropped();
@@ -344,6 +347,7 @@ pub(crate) fn redispatch_shared_on_disconnect(
                 expiry,
                 &stored_v5,
                 Some(&group),
+                from_rule,
             ) {
                 continue;
             }
@@ -372,6 +376,7 @@ pub(crate) fn redispatch_shared_on_disconnect(
                         expiry,
                         &stored_v5,
                         Some(&group),
+                        from_rule,
                     );
                     continue;
                 };
@@ -399,6 +404,7 @@ pub(crate) fn redispatch_shared_on_disconnect(
                         expiry,
                         &stored_v5,
                         Some(&group),
+                        from_rule,
                     );
                     continue;
                 };

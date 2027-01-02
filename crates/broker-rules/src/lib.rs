@@ -3092,10 +3092,15 @@ impl RuleEngine {
             .as_ref()
             .is_some_and(std_eval::stmt_has_stateful_fn);
         // Preserve live stateful rule state when only metadata/enabled/actions
-        // changed; reset only when `sql_query` or `topic_filter` changes.
+        // changed; reset when `sql_query` or `topic_filter` changes, or when
+        // the existing state latched a permanent per-rule `cap_error`.
+        let old_capped = old
+            .analytic_state
+            .as_ref()
+            .is_some_and(|s| s.lock().cap_error.is_some());
         let analytic_state = if !has_stateful_fn {
             None
-        } else if old.sql_query == sql_query && old.topic_filter == topic_filter {
+        } else if old.sql_query == sql_query && old.topic_filter == topic_filter && !old_capped {
             old.analytic_state.clone()
         } else {
             let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
@@ -3311,11 +3316,12 @@ impl RuleEngine {
             tenant: String,
             in_flight: Arc<parking_lot::Mutex<HashSet<String>>>,
             notify: Arc<tokio::sync::Notify>,
-            _permit: tokio::sync::OwnedSemaphorePermit,
+            permit: Option<tokio::sync::OwnedSemaphorePermit>,
         }
         impl Drop for TenantSlotGuard {
             fn drop(&mut self) {
                 self.in_flight.lock().remove(&self.tenant);
+                drop(self.permit.take());
                 self.notify.notify_one();
             }
         }
@@ -3353,7 +3359,7 @@ impl RuleEngine {
                             tenant: event_tenant,
                             in_flight: in_flight.clone(),
                             notify: notify.clone(),
-                            _permit: permit,
+                            permit: Some(permit),
                         };
                         tokio::spawn(async move {
                             let _guard = guard;

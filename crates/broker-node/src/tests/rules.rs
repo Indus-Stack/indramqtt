@@ -1492,3 +1492,99 @@ async fn validate_republish_failure_does_not_fire_schema_validation_failed_event
     );
     let _ = store.delete(vname);
 }
+
+#[tokio::test]
+async fn queued_rule_message_ack_with_receive_max_one_does_not_fire_message_acked() {
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+    let mut watch_rx = rq04_mailbox(&shared, 5500);
+    rq04_bind(&shared, 5500, 1, "sub-rm1").await;
+    {
+        let sess = shared.sessions.get("sub-rm1").unwrap();
+        sess.set_protocol_version(5);
+        sess.set_client_receive_maximum(1);
+    }
+    let sub_frame = subscribe_frame(
+        5500,
+        2,
+        encode_subscribe_meta(1, "sub-rm1", &[("out/rm1", 1)]),
+    );
+    apply_subscribe(&sub_frame, &shared)
+        .await
+        .0
+        .expect("QoS 1 subscribe replies");
+    rq04_subscribe(&shared, 5500, 3, "sub-rm1", "evt/rm1-ack").await;
+
+    shared
+        .engine
+        .create_rule(
+            "watch-rm1-ack".to_string(),
+            TopicFilter::new("$events/message_acked").unwrap(),
+            Some(r#"SELECT topic FROM "$events/message_acked""#.to_string()),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/rm1-ack").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    // Deliver two QoS 1 rule-originated messages; message 1 fills the Receive
+    // Maximum = 1 window, message 2 must queue in live_mqueue with from_rule = true.
+    for msg in [br#"{"n":1}"#, br#"{"n":2}"#] {
+        shared
+            .sink
+            .publish_in_tenant(
+                "default",
+                Topic::new("out/rm1").unwrap(),
+                Bytes::from_static(msg),
+                QoS::AtLeastOnce,
+                false,
+            )
+            .await
+            .unwrap();
+    }
+
+    let sess = shared.sessions.get("sub-rm1").unwrap();
+    assert_eq!(
+        sess.offline_len(),
+        1,
+        "second QoS 1 message must be queued when receive window (1) is full"
+    );
+
+    // ACK message 1, which replays the queued message 2 into inflight.
+    let pid1 = sess.inflight.read().front().unwrap().packet_id;
+    let puback1 = BrokerFrame::new(
+        OpCode::PubAckIn,
+        5500,
+        4,
+        Bytes::from(pid1.to_be_bytes().to_vec()),
+        Bytes::new(),
+    )
+    .unwrap();
+    apply_puback(&puback1, &shared);
+
+    // ACK the replayed rule-originated message 2.
+    let pid2 = sess
+        .inflight
+        .read()
+        .front()
+        .expect("queued rule message must move to inflight after first PUBACK")
+        .packet_id;
+    assert_ne!(pid2, pid1);
+    let puback2 = BrokerFrame::new(
+        OpCode::PubAckIn,
+        5500,
+        5,
+        Bytes::from(pid2.to_be_bytes().to_vec()),
+        Bytes::new(),
+    )
+    .unwrap();
+    apply_puback(&puback2, &shared);
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        rq04_collect_outputs(&shared, 5500, &mut watch_rx, "evt/rm1-ack").is_empty(),
+        "acking queued rule message under receive maximum 1 must not fire message_acked"
+    );
+}

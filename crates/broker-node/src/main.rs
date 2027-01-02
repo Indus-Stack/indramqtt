@@ -10226,6 +10226,7 @@ fn build_downlink_frames_with_publisher_and_props_origin(
                                 v5.expiry,
                                 &stored_v5,
                                 sub.group.as_ref(),
+                                from_rule,
                             )
                         {
                             continue;
@@ -10257,6 +10258,7 @@ fn build_downlink_frames_with_publisher_and_props_origin(
                                     v5.expiry,
                                     &stored_v5,
                                     sub.group.as_ref(),
+                                    from_rule,
                                 );
                                 continue;
                             };
@@ -10306,6 +10308,7 @@ fn build_downlink_frames_with_publisher_and_props_origin(
                                     v5.expiry,
                                     &stored_v5,
                                     sub.group.as_ref(),
+                                    from_rule,
                                 );
                                 continue;
                             };

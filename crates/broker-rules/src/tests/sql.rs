@@ -1938,13 +1938,16 @@ async fn test_stateful_broker_memory_cap_small_rule_survives_and_large_recovers(
     let sink = Arc::new(RecordingSink::default());
     let sink_obj: Arc<dyn BrokerSink> = sink.clone();
     let topic = Topic::new("sensors/s1").unwrap();
-    // 8 tenants x 8 rules x ~950 KiB = ~61 MiB, pushing broker near 64 MiB.
+    // Fill broker above (64 MiB - payload.len()) using 8 full tenants (8x8x950 KiB)
+    // plus a 9th tenant with 6 rules so the next message in tenant `tb-9` is guaranteed
+    // to exceed MAX_BROKER_STATE_BYTES (64 MiB) without hitting tb-9's 8 MiB tenant cap.
     let big = "x".repeat(950 * 1024);
     let payload = Bytes::from(serde_json::to_vec(&serde_json::json!({"v": big})).unwrap());
     let mut created: Vec<(String, String)> = Vec::new();
-    for t in 0..8 {
+    for t in 0..9 {
         let tenant = format!("tb-{t}");
-        for r in 0..8 {
+        let rules_in_tenant = if t < 8 { 8 } else { 6 };
+        for r in 0..rules_in_tenant {
             let rule = engine
                 .create_rule_in_tenant(
                     tenant.clone(),
@@ -1965,7 +1968,13 @@ async fn test_stateful_broker_memory_cap_small_rule_survives_and_large_recovers(
             .await;
     }
 
-    // Tenant 9 creates a 9th-tenant large rule (pushes over 64 MiB) + small rule (< 64 KiB).
+    assert!(
+        engine.stateful_global_bytes() + payload.len() > std_eval::MAX_BROKER_STATE_BYTES,
+        "filler tenants must push broker global bytes + next payload past 64 MiB (current={})",
+        engine.stateful_global_bytes()
+    );
+
+    // Tenant `tb-9` creates a large rule (hits broker cap) + small rule (<= 64 KiB).
     let large_9 = engine
         .create_rule_in_tenant(
             "tb-9".to_string(),
@@ -1993,7 +2002,27 @@ async fn test_stateful_broker_memory_cap_small_rule_survives_and_large_recovers(
         )
         .unwrap();
 
-    // Small rule continues working uninterrupted even at the broker cap.
+    // Large rule in tenant 9 hits broker cap without permanently latching.
+    engine
+        .dispatch_ingress_in_tenant("tb-9", &topic, &payload, QoS::AtMostOnce, &sink_obj)
+        .await;
+    assert!(
+        large_9.exception_cnt.load(Ordering::Relaxed) >= 1,
+        "large_9 must report an exception when broker cap is exceeded"
+    );
+    assert!(
+        large_9
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_none(),
+        "broker pressure must not permanently latch large_9"
+    );
+    assert!(engine.stateful_global_bytes() <= std_eval::MAX_BROKER_STATE_BYTES);
+
+    // Small rule continues working uninterrupted even after the broker cap was hit.
     let small_topic = Topic::new("small/s1").unwrap();
     engine
         .dispatch_ingress_in_tenant(
@@ -2027,23 +2056,8 @@ async fn test_stateful_broker_memory_cap_small_rule_survives_and_large_recovers(
         .collect();
     assert_eq!(small_vals, vec![11, 30]);
 
-    // Large rule in tenant 9 hits broker cap without permanently latching.
-    engine
-        .dispatch_ingress_in_tenant("tb-9", &topic, &payload, QoS::AtMostOnce, &sink_obj)
-        .await;
-    assert!(
-        large_9
-            .analytic_state
-            .as_ref()
-            .unwrap()
-            .lock()
-            .cap_error
-            .is_none(),
-        "broker pressure must not permanently latch large_9"
-    );
-    assert!(engine.stateful_global_bytes() <= std_eval::MAX_BROKER_STATE_BYTES);
-
-    // Free all 8 filler tenants; large_9 recovers automatically.
+    // Free all filler tenants; large_9 recovers automatically.
+    let passed_before = large_9.passed_cnt.load(Ordering::Relaxed);
     for (_, id) in created {
         assert!(engine.remove_rule(&id).unwrap());
     }
@@ -2056,7 +2070,10 @@ async fn test_stateful_broker_memory_cap_small_rule_survives_and_large_recovers(
             &sink_obj,
         )
         .await;
-    assert!(large_9.passed_cnt.load(Ordering::Relaxed) >= 1);
+    assert!(
+        large_9.passed_cnt.load(Ordering::Relaxed) > passed_before,
+        "large_9 passed_cnt must increase after broker memory is freed"
+    );
 
     let l9 = large_9.id.clone();
     let s9 = small_9.id.clone();
@@ -2065,6 +2082,83 @@ async fn test_stateful_broker_memory_cap_small_rule_survives_and_large_recovers(
     assert!(engine.remove_rule(&l9).unwrap());
     assert!(engine.remove_rule(&s9).unwrap());
     assert_eq!(engine.stateful_global_bytes(), 0);
+}
+
+#[tokio::test]
+async fn test_stateful_replace_rule_resets_cap_error() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let filter = TopicFilter::new("cap/r").unwrap();
+    let sql = Some(r#"SELECT acc_collect(v) AS r FROM "cap/r""#.to_string());
+    let actions = vec![RuleAction::Republish {
+        topic: Topic::new("out/cap-reset").unwrap(),
+        qos: QoS::AtMostOnce,
+    }];
+    let rule = engine
+        .create_rule(
+            "cap-reset".to_string(),
+            filter.clone(),
+            sql.clone(),
+            true,
+            actions.clone(),
+        )
+        .unwrap();
+
+    // Exceed the 1 MiB per-rule cap so cap_error latches permanently.
+    let huge = "z".repeat(1200 * 1024);
+    let topic = Topic::new("cap/r").unwrap();
+    let payload = Bytes::from(serde_json::to_vec(&serde_json::json!({"v": huge})).unwrap());
+    engine
+        .dispatch_ingress(&topic, &payload, QoS::AtMostOnce, &sink_obj)
+        .await;
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_some(),
+        "per-rule cap must latch cap_error"
+    );
+    let passed_before = rule.passed_cnt.load(Ordering::Relaxed);
+
+    // Replace rule with identical sql_query and topic_filter: must clear cap_error.
+    let replaced = engine
+        .replace_rule(
+            &rule.id,
+            "cap-reset".to_string(),
+            String::new(),
+            serde_json::json!({}),
+            filter,
+            sql,
+            true,
+            actions,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        replaced
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_none(),
+        "replace_rule must reset capped state even with identical sql and topic_filter"
+    );
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"v":"ok"}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(
+        replaced.passed_cnt.load(Ordering::Relaxed) > passed_before,
+        "rule must resume passing after replace_rule clears cap_error"
+    );
 }
 
 #[tokio::test]
