@@ -98,6 +98,7 @@ fn test_e2e_session_lifecycle_and_offline_queue() {
             message_expiry_interval: None,
             v5_props: broker_session::StoredV5Props::default(),
             shared_group: None,
+            from_rule: false,
         });
     }
     assert_eq!(session.offline_len(), 20);
