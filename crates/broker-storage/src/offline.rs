@@ -141,6 +141,9 @@ pub struct OfflineRecord {
     pub message_expiry_interval: Option<u32>,
     /// MQTT 5.0 PUBLISH properties persisted across offline replay.
     pub v5_props: crate::StoredV5Props,
+    /// `true` when this message originated from a rule republish action so
+    /// replayed acknowledgements do not re-fire `$events/message_acked`.
+    pub from_rule: bool,
 }
 
 /// Durable per-session offline queue backing.
@@ -664,7 +667,7 @@ fn encode_record(record: &OfflineRecord) -> Vec<u8> {
     out.extend_from_slice(topic);
     out.extend_from_slice(&(record.payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&record.payload);
-    if !record.v5_props.is_empty() {
+    if !record.v5_props.is_empty() || record.from_rule {
         out.push(record.v5_props.payload_format);
         let push_opt = |dst: &mut Vec<u8>, opt: Option<&[u8]>| match opt {
             Some(b) => {
@@ -689,6 +692,9 @@ fn encode_record(record: &OfflineRecord) -> Vec<u8> {
             out.extend_from_slice(k.as_bytes());
             out.extend_from_slice(&(v.len() as u32).to_le_bytes());
             out.extend_from_slice(v.as_bytes());
+        }
+        if record.from_rule {
+            out.push(1u8);
         }
     }
     out
@@ -776,6 +782,15 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
     } else {
         crate::StoredV5Props::default()
     };
+    let from_rule = if pos < bytes.len() {
+        let flag = *take(&mut pos, 1)?.first()?;
+        if flag > 1 {
+            return None;
+        }
+        flag == 1
+    } else {
+        false
+    };
     if pos != bytes.len() {
         return None;
     }
@@ -795,6 +810,7 @@ fn decode_record(bytes: &[u8]) -> Option<OfflineRecord> {
             Some(expiry)
         },
         v5_props,
+        from_rule,
     })
 }
 
@@ -888,6 +904,7 @@ mod tests {
             publish_at_ms: Some(1_700_000_000_000 + u64::from(i)),
             message_expiry_interval: None,
             v5_props: crate::StoredV5Props::default(),
+            from_rule: false,
         }
     }
 
@@ -1055,12 +1072,78 @@ mod tests {
             publish_at_ms: Some(1_700_000_000_000),
             message_expiry_interval: Some(300),
             v5_props: props.clone(),
+            from_rule: false,
         };
         store.append("c-v5", &rec).expect("append");
         let (loaded, torn) = store.load("c-v5");
         assert_eq!(torn, 0);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].v5_props, props);
+        assert!(!loaded[0].from_rule);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn from_rule_roundtrips_with_empty_and_nonempty_props_and_legacy_defaults_false() {
+        let dir = unique_dir("from-rule");
+        let store = OfflineQueueStore::open(&dir).expect("open");
+        let empty_rule = OfflineRecord {
+            topic: Topic::new("out/rule-empty").unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            payload: Bytes::from_static(b"r1"),
+            publish_at_ms: Some(1_700_000_000_001),
+            message_expiry_interval: None,
+            v5_props: crate::StoredV5Props::default(),
+            from_rule: true,
+        };
+        let props = crate::StoredV5Props {
+            payload_format: 1,
+            content_type: Some("application/json".to_string()),
+            response_topic: None,
+            correlation_data: None,
+            user_properties: vec![("k".to_string(), "v".to_string())],
+        };
+        let props_rule = OfflineRecord {
+            topic: Topic::new("out/rule-props").unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            payload: Bytes::from_static(b"r2"),
+            publish_at_ms: Some(1_700_000_000_002),
+            message_expiry_interval: None,
+            v5_props: props.clone(),
+            from_rule: true,
+        };
+        let normal = OfflineRecord {
+            topic: Topic::new("out/normal").unwrap(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+            payload: Bytes::from_static(b"n1"),
+            publish_at_ms: Some(1_700_000_000_003),
+            message_expiry_interval: None,
+            v5_props: crate::StoredV5Props::default(),
+            from_rule: false,
+        };
+        store.append("c-rule", &empty_rule).expect("append empty");
+        store.append("c-rule", &props_rule).expect("append props");
+        store.append("c-rule", &normal).expect("append normal");
+        let (loaded, torn) = store.load("c-rule");
+        assert_eq!(torn, 0);
+        assert_eq!(loaded.len(), 3);
+        assert!(loaded[0].from_rule);
+        assert!(loaded[0].v5_props.is_empty());
+        assert!(loaded[1].from_rule);
+        assert_eq!(loaded[1].v5_props, props);
+        assert!(!loaded[2].from_rule);
+        let encoded_legacy = encode_record(&normal);
+        let decoded_legacy = decode_record(&encoded_legacy).expect("decode legacy");
+        assert!(!decoded_legacy.from_rule);
+        let mut encoded_props_legacy = encode_record(&props_rule);
+        encoded_props_legacy.pop();
+        let decoded_props_legacy =
+            decode_record(&encoded_props_legacy).expect("decode legacy with props");
+        assert!(!decoded_props_legacy.from_rule);
+        assert_eq!(decoded_props_legacy.v5_props, props);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

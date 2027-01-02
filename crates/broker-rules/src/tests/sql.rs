@@ -2322,3 +2322,83 @@ async fn test_event_drain_refreshes_action_disabled_snapshot_between_events() {
     );
     release.notify_one();
 }
+
+#[tokio::test]
+async fn test_stateful_derived_arg_enforces_memory_cap_immediately() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let rule = engine
+        .create_rule(
+            "derived-pad".to_string(),
+            TopicFilter::new("input").unwrap(),
+            Some(r#"SELECT acc_collect(pad(v, width)) AS history FROM "input""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/derived").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(
+        rule.has_derived_stateful_arg,
+        "pad(v, width) inside acc_collect must set has_derived_stateful_arg"
+    );
+
+    let topic = Topic::new("input").unwrap();
+    // Small seed message so tracked_bytes > 0 before the large derived values arrive.
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"v":"a","width":4}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(rule
+        .analytic_state
+        .as_ref()
+        .unwrap()
+        .lock()
+        .cap_error
+        .is_none());
+
+    // Send 4 tiny JSON messages whose derived pad(...) output exceeds 1 MiB each.
+    // Exact recount must run on every message and latch cap_error immediately
+    // (well before the 64-message amortized reconcile interval).
+    for _ in 0..4 {
+        engine
+            .dispatch_ingress(
+                &topic,
+                &Bytes::from_static(br#"{"v":"a","width":1048576}"#),
+                QoS::AtMostOnce,
+                &sink_obj,
+            )
+            .await;
+    }
+
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_some(),
+        "derived accumulator argument must trip the 1 MiB cap immediately"
+    );
+    assert_eq!(engine.stateful_global_bytes(), 0);
+    assert_eq!(engine.stateful_tenant_bytes("default"), 0);
+    assert!(rule.exception_cnt.load(Ordering::Relaxed) >= 1);
+
+    // Confirm plain column arguments keep has_derived_stateful_arg = false.
+    let plain = engine
+        .create_rule(
+            "plain-collect".to_string(),
+            TopicFilter::new("plain").unwrap(),
+            Some(r#"SELECT acc_collect(v) AS history FROM "plain""#.to_string()),
+            true,
+            vec![],
+        )
+        .unwrap();
+    assert!(!plain.has_derived_stateful_arg);
+}

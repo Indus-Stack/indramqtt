@@ -112,6 +112,7 @@ fn build_offline_record(
         publish_at_ms: Some(SAMPLE_PUBLISH_AT_MS),
         message_expiry_interval: Some(LIVE_EXPIRY_SECS),
         v5_props,
+        from_rule: false,
     }
 }
 
