@@ -2402,3 +2402,122 @@ async fn test_stateful_derived_arg_enforces_memory_cap_immediately() {
         .unwrap();
     assert!(!plain.has_derived_stateful_arg);
 }
+
+#[tokio::test]
+async fn test_stateful_large_literal_enforces_memory_cap_immediately() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let big_lit = "a".repeat(32 * 1024);
+    let sql = format!(r#"SELECT acc_collect('{big_lit}') AS history FROM "input""#);
+    let rule = engine
+        .create_rule(
+            "large-lit".to_string(),
+            TopicFilter::new("input").unwrap(),
+            Some(sql),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/lit").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(
+        rule.has_derived_stateful_arg,
+        "32 KiB string literal must force exact byte recount on every message"
+    );
+
+    let topic = Topic::new("input").unwrap();
+    for _ in 0..40 {
+        engine
+            .dispatch_ingress(
+                &topic,
+                &Bytes::from_static(br#"{"v":1}"#),
+                QoS::AtMostOnce,
+                &sink_obj,
+            )
+            .await;
+    }
+
+    assert!(
+        rule.analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_some(),
+        "repeated 32 KiB literal accumulation must trip the 1 MiB cap before 64 messages"
+    );
+    assert_eq!(engine.stateful_global_bytes(), 0);
+    assert_eq!(engine.stateful_tenant_bytes("default"), 0);
+    assert!(rule.exception_cnt.load(Ordering::Relaxed) >= 1);
+}
+
+#[tokio::test]
+async fn test_stateful_over_derived_partition_key_enforces_memory_cap_immediately() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let rule = engine
+        .create_rule(
+            "over-derived-part".to_string(),
+            TopicFilter::new("input").unwrap(),
+            Some(
+                r#"SELECT acc_count(k) OVER (PARTITION BY pad(k, width)) AS n FROM "input""#
+                    .to_string(),
+            ),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/over").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    assert!(
+        rule.has_derived_stateful_arg,
+        "OVER (PARTITION BY pad(k, width)) must force exact byte recount on every message"
+    );
+
+    let topic = Topic::new("input").unwrap();
+    // Small seed so tracked_bytes > 0 before the large padded partition keys arrive.
+    engine
+        .dispatch_ingress(
+            &topic,
+            &Bytes::from_static(br#"{"k":"0","width":4}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(rule
+        .analytic_state
+        .as_ref()
+        .unwrap()
+        .lock()
+        .cap_error
+        .is_none());
+
+    for i in 1..=9 {
+        let payload = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({"k": format!("k{i}"), "width": 1048576}))
+                .unwrap(),
+        );
+        engine
+            .dispatch_ingress(&topic, &payload, QoS::AtMostOnce, &sink_obj)
+            .await;
+    }
+
+    let (state_keys, tracked, cap_err) = {
+        let st = rule.analytic_state.as_ref().unwrap().lock();
+        let keys = st.inner.state.read().len();
+        (keys, st.tracked_bytes, st.cap_error.clone())
+    };
+    assert!(
+        cap_err.is_some(),
+        "derived OVER PARTITION BY keys must trip the 1 MiB cap immediately (keys={state_keys}, tracked={tracked}, passed={}, exc={})",
+        rule.passed_cnt.load(Ordering::Relaxed),
+        rule.exception_cnt.load(Ordering::Relaxed),
+    );
+    assert_eq!(engine.stateful_global_bytes(), 0);
+    assert_eq!(engine.stateful_tenant_bytes("default"), 0);
+    assert!(rule.exception_cnt.load(Ordering::Relaxed) >= 1);
+}

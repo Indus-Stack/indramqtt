@@ -337,9 +337,14 @@ pub(crate) fn stmt_has_derived_stateful_arg(stmt: &SelectStmt) -> bool {
             .is_some_and(expr_has_derived_stateful_arg)
 }
 
+const MAX_TRIVIAL_LITERAL_BYTES: usize = 64;
+
 fn is_trivial_stateful_arg(expr: &Expr) -> bool {
     match expr {
-        Expr::Identifier(_) | Expr::Literal(_) | Expr::Wildcard => true,
+        Expr::Identifier(_) | Expr::Wildcard => true,
+        Expr::Literal(Value::Null | Value::Bool(_) | Value::Number(_)) => true,
+        Expr::Literal(Value::String(s)) => s.len() <= MAX_TRIVIAL_LITERAL_BYTES,
+        Expr::Literal(Value::Array(_) | Value::Object(_)) => false,
         Expr::FieldAccess { parent, .. } => is_trivial_stateful_arg(parent),
         _ => false,
     }
@@ -358,7 +363,10 @@ fn expr_has_derived_stateful_arg(expr: &Expr) -> bool {
             partition_by,
             when,
         } => {
-            expr_has_derived_stateful_arg(call)
+            partition_by
+                .as_deref()
+                .is_some_and(|p| !is_trivial_stateful_arg(p))
+                || expr_has_derived_stateful_arg(call)
                 || partition_by
                     .as_deref()
                     .is_some_and(expr_has_derived_stateful_arg)
