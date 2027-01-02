@@ -88,6 +88,7 @@ fn tenant_session_publish_deliver_bench() {
                 message_expiry_interval: None,
                 v5_props: broker_session::StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
         );
         assert!(queued, "detached durable session must buffer");
@@ -178,6 +179,7 @@ fn tenant_session_hot_path_bench() {
                 message_expiry_interval: None,
                 v5_props: broker_session::StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
         );
         assert!(queued, "session must buffer");

@@ -90,12 +90,16 @@ pub async fn validate_publish(
 }
 
 /// Validates republished message from a rule action.
+///
+/// Rule outputs must never emit `$events/schema_validation_failed` (doing so
+/// can loop indefinitely with an event rule on that source). Metrics and
+/// warnings are still recorded.
 pub async fn validate_republish(
-    tenant: &str,
+    _tenant: &str,
     topic: &str,
     payload: &[u8],
     metrics: &Metrics,
-    engine: &RuleEngine,
+    _engine: &RuleEngine,
 ) -> Result<(), broker_rules::RuleEngineError> {
     let store = broker_api::v5::schema_validation::SchemaValidationStore::global();
     if !store.has_validations() {
@@ -122,8 +126,6 @@ pub async fn validate_republish(
                     "Rule republish failed schema validation"
                 );
             }
-
-            fire_republish_failed_event(engine, tenant, topic, payload, &validation_name);
 
             if failure_action == "ignore" {
                 Ok(())
@@ -195,45 +197,6 @@ fn fire_validation_failed_event(
     shared
         .engine
         .fire_schema_validation_failed_in_tenant(&tenant, map);
-}
-
-fn fire_republish_failed_event(
-    engine: &RuleEngine,
-    tenant: &str,
-    topic: &str,
-    payload: &[u8],
-    validation: &str,
-) {
-    let publish_received_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let payload_val = match serde_json::from_slice::<serde_json::Value>(payload) {
-        Ok(v) => v,
-        Err(_) => serde_json::Value::String(String::from_utf8_lossy(payload).to_string()),
-    };
-
-    let mut map = serde_json::Map::new();
-    map.insert(
-        "clientid".to_string(),
-        serde_json::Value::String(String::new()),
-    );
-    map.insert(
-        "topic".to_string(),
-        serde_json::Value::String(topic.to_string()),
-    );
-    map.insert("qos".to_string(), serde_json::Value::Number(0.into()));
-    map.insert(
-        "publish_received_at".to_string(),
-        serde_json::Value::Number(publish_received_at.into()),
-    );
-    map.insert("payload".to_string(), payload_val);
-    map.insert(
-        "validation".to_string(),
-        serde_json::Value::String(validation.to_string()),
-    );
-
-    engine.fire_schema_validation_failed_in_tenant(tenant, map);
 }
 
 fn order_validation_disconnect(shared: &Shared, conn_id: u64) {

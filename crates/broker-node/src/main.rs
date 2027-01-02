@@ -8139,7 +8139,7 @@ fn replay_queued_offline_locked(
                     publish_at_ms: queued.publish_at_ms,
                     message_expiry_interval: queued.message_expiry_interval,
                     v5_props: queued.v5_props.clone(),
-                    from_rule: false,
+                    from_rule: queued.from_rule,
                 }) {
                     Some(InflightTrackOutcome::Tracked) => pid,
                     Some(InflightTrackOutcome::Spilled) => {
@@ -10409,6 +10409,7 @@ fn build_downlink_frames_with_publisher_and_props_origin(
                                     message_expiry_interval: v5.expiry,
                                     v5_props: v5.to_stored(),
                                     shared_group: None,
+                                    from_rule,
                                 },
                                 sessions.max_offline_queue(),
                             );

@@ -477,6 +477,9 @@ pub struct QueuedMessage {
     /// When `Some`, the message is tracked per-message by group instead of
     /// by topic in the live delivery queue.
     pub shared_group: Option<Arc<str>>,
+    /// True when this queued message originated from a rule republish action
+    /// so `message_acked` and `delivery_dropped` remain suppressed on replay.
+    pub from_rule: bool,
 }
 
 impl QueuedMessage {
@@ -1048,6 +1051,7 @@ pub type SharedUnackedEntry = (
     Option<u64>,
     Option<u32>,
     StoredV5Props,
+    bool,
 );
 
 /// Expired topics and due retry packets collected for a connected session.
@@ -2579,6 +2583,7 @@ impl Session {
                                 msg.publish_at_ms,
                                 msg.message_expiry_interval,
                                 msg.v5_props,
+                                msg.from_rule,
                             ));
                             continue;
                         }
@@ -2604,6 +2609,7 @@ impl Session {
                                 msg.publish_at_ms,
                                 msg.message_expiry_interval,
                                 msg.v5_props,
+                                msg.from_rule,
                             ));
                             continue;
                         }
@@ -2643,6 +2649,7 @@ impl Session {
                     msg.publish_at_ms,
                     msg.message_expiry_interval,
                     msg.v5_props,
+                    msg.from_rule,
                 ));
                 continue;
             }
@@ -3903,6 +3910,7 @@ impl SessionManager {
                     message_expiry_interval: record.message_expiry_interval,
                     v5_props: record.v5_props,
                     shared_group: None,
+                    from_rule: false,
                 })
                 .collect();
             let id = SessionId(self.next_session_id.fetch_add(1, Ordering::SeqCst));
@@ -5768,6 +5776,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -5834,6 +5843,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             }
         }
 
@@ -6111,6 +6121,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             });
         }
         assert_eq!(session.offline_len(), 3);
@@ -6602,6 +6613,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             });
         }
         assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);
@@ -6627,6 +6639,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             }
         }
 
@@ -7086,6 +7099,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             }
         }
 
@@ -7152,6 +7166,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             }
         }
 
@@ -7257,6 +7272,7 @@ mod tests {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             }
         ));
         *d.ended_at_ms.write() = Some(past);
@@ -7624,6 +7640,7 @@ mod tests {
             message_expiry_interval: None,
             v5_props: StoredV5Props::default(),
             shared_group: None,
+            from_rule: false,
         });
         assert_eq!(
             store

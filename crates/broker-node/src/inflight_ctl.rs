@@ -237,6 +237,7 @@ pub(crate) fn enqueue_live_mqueue_forced(
         message_expiry_interval: expiry,
         v5_props: v5_props.clone(),
         shared_group: shared_group.cloned(),
+        from_rule: false,
     };
     if !session.push_live_mqueue_with_limit(queued, limit) {
         metrics.inc_inflight_dropped();
@@ -259,7 +260,8 @@ pub(crate) fn redispatch_shared_on_disconnect(
     let mut topic_cache: std::collections::HashMap<(String, String), bool> =
         std::collections::HashMap::new();
     let mut deliveries = Vec::new();
-    for (group, topic, qos, retain, payload, publish_at_ms, expiry, stored_v5) in drained {
+    for (group, topic, qos, retain, payload, publish_at_ms, expiry, stored_v5, from_rule) in drained
+    {
         let cache_key = (group.to_string(), topic.as_str().to_string());
         let has_other = *topic_cache.entry(cache_key).or_insert_with(|| {
             shared
@@ -284,6 +286,7 @@ pub(crate) fn redispatch_shared_on_disconnect(
                         message_expiry_interval: expiry,
                         v5_props: stored_v5,
                         shared_group: Some(group),
+                        from_rule,
                     },
                     limit,
                 );
@@ -355,7 +358,7 @@ pub(crate) fn redispatch_shared_on_disconnect(
                         enqueued_at: std::time::Instant::now(),
                         message_expiry_interval: expiry,
                         v5_props: stored_v5.clone(),
-                        from_rule: false,
+                        from_rule,
                     },
                 ) else {
                     enqueue_live_mqueue_forced(

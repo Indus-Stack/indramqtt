@@ -130,6 +130,7 @@ fn downlink_offline_eviction_counts_drop_only() {
             message_expiry_interval: None,
             v5_props: broker_storage::StoredV5Props::default(),
             shared_group: None,
+            from_rule: false,
         });
     }
     assert_eq!(session.offline_len(), MAX_OFFLINE_QUEUE);

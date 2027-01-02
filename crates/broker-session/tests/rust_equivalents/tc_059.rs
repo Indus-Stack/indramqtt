@@ -149,6 +149,7 @@ fn make_queued_message(topic: &str, payload: &'static [u8]) -> QueuedMessage {
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 

@@ -1602,6 +1602,7 @@ fn build_publish_deliveries_in_tenant(
                                 message_expiry_interval: None,
                                 v5_props: broker_session::StoredV5Props::default(),
                                 shared_group: None,
+                                from_rule: false,
                             });
                             // Fail closed: a false return means the durable
                             // append failed and nothing was queued, so neither
@@ -1900,6 +1901,7 @@ impl broker_rules::BrokerSink for ApiBrokerSink {
                                     message_expiry_interval: None,
                                     v5_props: broker_session::StoredV5Props::default(),
                                     shared_group: None,
+                                    from_rule: false,
                                 });
                                 // Fail closed: a false return means the
                                 // durable append failed and nothing was
@@ -2380,6 +2382,7 @@ mod tests {
             message_expiry_interval: None,
             v5_props: broker_session::StoredV5Props::default(),
             shared_group: None,
+            from_rule: false,
         };
         let rendered = mqueue_entry_json(&qm, "plain");
         assert!(

@@ -217,9 +217,135 @@ pub const MAX_TENANT_STATE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum estimated state size in bytes retained across the whole broker (64 MiB).
 pub const MAX_BROKER_STATE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Small-rule threshold (64 KiB). When a tenant or broker memory cap is full,
+/// rules holding at most this much state continue uninterrupted and are never
+/// cleared or poisoned by another rule's memory pressure.
+pub const SMALL_RULE_STATE_BYTES: usize = 64 * 1024;
+
+/// Conservative expansion factor from raw JSON bytes to in-memory
+/// `serde_json::Value` bytes (e.g. a 2-byte integer occupies 24 bytes).
+pub(crate) const JSON_EXPANSION_FACTOR: usize = 12;
+
 /// Maximum number of messages between exact state-byte reconciliations.
 /// Bounds synthetic expansion inside a rule (such as `repeat(...)`).
 pub(crate) const STATE_RECONCILE_INTERVAL: u32 = 64;
+
+/// Count stateful function calls (`acc_*`, `lag`, `had_changed`, `changed_col`,
+/// `changed_cols`) in `stmt` so byte accounting scales with column fan-out.
+pub(crate) fn count_stateful_fns(stmt: &SelectStmt) -> usize {
+    let mut n = 0usize;
+    for field in &stmt.fields {
+        count_stateful_expr(field, &mut n);
+    }
+    if let Some(cond) = stmt.where_clause.as_ref() {
+        count_stateful_expr(cond, &mut n);
+    }
+    n
+}
+
+fn count_stateful_expr(expr: &Expr, count: &mut usize) {
+    match expr {
+        Expr::Call { name, args } => {
+            if is_stateful_fn_name(name) {
+                *count = count.saturating_add(1);
+            }
+            for arg in args {
+                count_stateful_expr(arg, count);
+            }
+        }
+        Expr::Over {
+            call,
+            partition_by,
+            when,
+        } => {
+            count_stateful_expr(call, count);
+            if let Some(p) = partition_by.as_deref() {
+                count_stateful_expr(p, count);
+            }
+            if let Some(w) = when.as_deref() {
+                count_stateful_expr(w, count);
+            }
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            count_stateful_expr(left, count);
+            count_stateful_expr(right, count);
+        }
+        Expr::UnaryOp { expr, .. }
+        | Expr::IsNull { expr, .. }
+        | Expr::FieldAccess { parent: expr, .. } => count_stateful_expr(expr, count),
+        Expr::Index { base, index } => {
+            count_stateful_expr(base, count);
+            count_stateful_expr(index, count);
+        }
+        Expr::Slice { base, lo, hi } => {
+            count_stateful_expr(base, count);
+            if let Some(l) = lo.as_deref() {
+                count_stateful_expr(l, count);
+            }
+            if let Some(h) = hi.as_deref() {
+                count_stateful_expr(h, count);
+            }
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            count_stateful_expr(expr, count);
+            count_stateful_expr(low, count);
+            count_stateful_expr(high, count);
+        }
+        Expr::InList { expr, list, .. } => {
+            count_stateful_expr(expr, count);
+            for item in list {
+                count_stateful_expr(item, count);
+            }
+        }
+        Expr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            if let Some(op) = operand.as_deref() {
+                count_stateful_expr(op, count);
+            }
+            for (c, r) in when_clauses {
+                count_stateful_expr(c, count);
+                count_stateful_expr(r, count);
+            }
+            if let Some(el) = else_clause.as_deref() {
+                count_stateful_expr(el, count);
+            }
+        }
+        Expr::WildcardModified { replace, .. } => {
+            for (e, _) in replace {
+                count_stateful_expr(e, count);
+            }
+        }
+        Expr::Wildcard | Expr::Identifier(_) | Expr::Literal(_) => {}
+    }
+}
+
+#[inline]
+fn is_stateful_fn_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "acc_avg"
+            | "acc_count"
+            | "acc_map_agg"
+            | "acc_max"
+            | "acc_max_by"
+            | "acc_min"
+            | "acc_min_by"
+            | "acc_sum"
+            | "changed_col"
+            | "had_changed"
+            | "lag"
+            | "changed_cols"
+            | "acc_collect"
+            | "acc_distinct_collect"
+            | "distinct_acc"
+    )
+}
 
 /// Shared per-tenant and broker-wide byte counters for stateful rule state.
 #[derive(Default)]
@@ -277,6 +403,7 @@ pub(crate) struct BoundedAnalyticState {
     pub(crate) tracked_bytes: usize,
     pub(crate) unreconciled_bytes: usize,
     pub(crate) msgs_since_reconcile: u32,
+    pub(crate) stateful_fn_count: usize,
     tenant_counter: Arc<AtomicUsize>,
     global_counter: Arc<AtomicUsize>,
 }
@@ -285,6 +412,7 @@ impl std::fmt::Debug for BoundedAnalyticState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BoundedAnalyticState")
             .field("tracked_bytes", &self.tracked_bytes)
+            .field("stateful_fn_count", &self.stateful_fn_count)
             .field("cap_error", &self.cap_error)
             .finish()
     }
@@ -297,13 +425,18 @@ impl Drop for BoundedAnalyticState {
 }
 
 impl BoundedAnalyticState {
-    pub(crate) fn new(tenant_counter: Arc<AtomicUsize>, global_counter: Arc<AtomicUsize>) -> Self {
+    pub(crate) fn new(
+        tenant_counter: Arc<AtomicUsize>,
+        global_counter: Arc<AtomicUsize>,
+        stateful_fn_count: usize,
+    ) -> Self {
         Self {
             inner: rekuiper_sql::RuleState::new(),
             cap_error: None,
             tracked_bytes: 0,
             unreconciled_bytes: 0,
             msgs_since_reconcile: 0,
+            stateful_fn_count: stateful_fn_count.max(1),
             tenant_counter,
             global_counter,
         }
@@ -311,7 +444,11 @@ impl BoundedAnalyticState {
 
     #[cfg(test)]
     pub(crate) fn new_isolated() -> Self {
-        Self::new(Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)))
+        Self::new(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            1,
+        )
     }
 
     fn release_tracked(&mut self) {
@@ -362,7 +499,10 @@ impl BoundedAnalyticState {
             tracing::warn!(error = %msg, "stateful rule hit key limit; cleared state and latched error");
             return Err(msg);
         }
-        let added_bound = msg_bytes.saturating_add(64);
+        let added_bound = msg_bytes
+            .saturating_add(64)
+            .saturating_mul(JSON_EXPANSION_FACTOR)
+            .saturating_mul(self.stateful_fn_count.max(1));
         self.unreconciled_bytes = self.unreconciled_bytes.saturating_add(added_bound);
         self.msgs_since_reconcile = self.msgs_since_reconcile.saturating_add(1);
 
@@ -393,26 +533,35 @@ impl BoundedAnalyticState {
 
         let tenant_total = self.tenant_counter.load(Ordering::Relaxed);
         let global_total = self.global_counter.load(Ordering::Relaxed);
-        let err = if new_bytes > MAX_RULE_STATE_BYTES {
-            Some(format!(
+        // Only the rule's own 1 MiB ceiling latches permanently.
+        if new_bytes > MAX_RULE_STATE_BYTES {
+            let msg = format!(
                 "stateful rule exceeded rule memory cap ({new_bytes} > {MAX_RULE_STATE_BYTES} bytes)"
-            ))
-        } else if tenant_total > MAX_TENANT_STATE_BYTES {
-            Some(format!(
-                "stateful rule exceeded tenant memory cap ({tenant_total} > {MAX_TENANT_STATE_BYTES} bytes)"
-            ))
-        } else if global_total > MAX_BROKER_STATE_BYTES {
-            Some(format!(
-                "stateful rule exceeded broker memory cap ({global_total} > {MAX_BROKER_STATE_BYTES} bytes)"
-            ))
-        } else {
-            None
-        };
-        if let Some(msg) = err {
+            );
             self.inner.state.write().clear();
             self.release_tracked();
             self.cap_error = Some(msg.clone());
             tracing::warn!(error = %msg, "stateful rule hit memory limit; cleared state and latched error");
+            return Err(msg);
+        }
+        // Tenant/broker pressure never poisons small rules and never latches
+        // permanently: large rules reset temporarily and resume once memory frees.
+        if tenant_total > MAX_TENANT_STATE_BYTES && new_bytes > SMALL_RULE_STATE_BYTES {
+            let msg = format!(
+                "stateful rule temporarily reset due to tenant memory cap ({tenant_total} > {MAX_TENANT_STATE_BYTES} bytes)"
+            );
+            self.inner.state.write().clear();
+            self.release_tracked();
+            tracing::warn!(error = %msg, "stateful rule reset due to tenant memory pressure");
+            return Err(msg);
+        }
+        if global_total > MAX_BROKER_STATE_BYTES && new_bytes > SMALL_RULE_STATE_BYTES {
+            let msg = format!(
+                "stateful rule temporarily reset due to broker memory cap ({global_total} > {MAX_BROKER_STATE_BYTES} bytes)"
+            );
+            self.inner.state.write().clear();
+            self.release_tracked();
+            tracing::warn!(error = %msg, "stateful rule reset due to broker memory pressure");
             return Err(msg);
         }
         Ok(())

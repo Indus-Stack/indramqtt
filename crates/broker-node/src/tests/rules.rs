@@ -1423,3 +1423,72 @@ async fn rule_republish_does_not_fire_acked_dropped_or_delivery_dropped() {
         "rule republish must not fire delivery_dropped"
     );
 }
+
+#[tokio::test]
+async fn validate_republish_failure_does_not_fire_schema_validation_failed_event() {
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+    let mut watch_rx = rq04_mailbox(&shared, 5400);
+    rq04_bind(&shared, 5400, 1, "sv-watcher").await;
+    rq04_subscribe(&shared, 5400, 2, "sv-watcher", "evt/sv").await;
+
+    shared
+        .engine
+        .create_rule(
+            "watch-sv".to_string(),
+            TopicFilter::new("$events/schema_validation_failed").unwrap(),
+            Some(r#"SELECT topic FROM "$events/schema_validation_failed""#.to_string()),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/sv").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    // Register a failing SQL validation on topic `sv/fail`.
+    let store = broker_api::v5::schema_validation::SchemaValidationStore::global();
+    let vname = "rev159-no-loop";
+    let _ = store.create(broker_api::v5::schema_validation::ValidationPayload {
+        name: vname.to_string(),
+        topics: vec!["sv/fail".to_string()],
+        checks: vec![broker_api::v5::schema_validation::ValidationCheck {
+            check_type: "sql".to_string(),
+            sql: Some("payload.must_exist = true".to_string()),
+            schema: None,
+            message_type: None,
+        }],
+        strategy: "all_pass".to_string(),
+        failure_action: "drop".to_string(),
+        enable: true,
+        description: None,
+        log_failure: None,
+        tags: vec![],
+    });
+
+    let before_failed = shared.metrics.snapshot().validation_failed;
+    let res = crate::schema_validation::validate_republish(
+        "default",
+        "sv/fail",
+        br#"{"wrong":true}"#,
+        &shared.metrics,
+        &shared.engine,
+    )
+    .await;
+    assert!(
+        res.is_err(),
+        "invalid republish payload must fail validation"
+    );
+    assert_eq!(
+        shared.metrics.snapshot().validation_failed,
+        before_failed + 1,
+        "validation_failed metric must still increment"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        rq04_collect_outputs(&shared, 5400, &mut watch_rx, "evt/sv").is_empty(),
+        "validate_republish must not fire $events/schema_validation_failed"
+    );
+    let _ = store.delete(vname);
+}

@@ -817,6 +817,30 @@ async fn test_stateful_state_cleared_on_sql_change_delete_and_tenant_delete() {
     let before_state = engine.get_rule(&rule.id).unwrap().analytic_state.unwrap();
     assert!(before_state.lock().tracked_bytes > 0);
 
+    // (0) Changing only metadata/name preserves live analytic state.
+    engine
+        .replace_rule(
+            &rule.id,
+            "life-rule-renamed".to_string(),
+            "desc".to_string(),
+            serde_json::json!({}),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) AS r FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/life").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap()
+        .expect("metadata replace succeeds");
+    let after_meta_replace = engine.get_rule(&rule.id).unwrap().analytic_state.unwrap();
+    assert!(
+        Arc::ptr_eq(&before_state, &after_meta_replace),
+        "changing only name/description must preserve analytic state"
+    );
+    drop(after_meta_replace);
+
     // (a) SQL change replaces the Rule and drops its old state (reclaiming bytes)
     engine
         .replace_rule(
@@ -899,7 +923,58 @@ async fn test_stateful_tenant_memory_cap_across_multiple_rules_and_drop_reclaims
         .dispatch_ingress_in_tenant("tenant-cap", &topic, &payload, QoS::AtMostOnce, &sink_obj)
         .await;
 
-    let tenant_errs = ids
+    // A small rule (< 64 KiB) in the same tenant must keep working uninterrupted.
+    let small_rule = engine
+        .create_rule_in_tenant(
+            "tenant-cap".to_string(),
+            "tenant-cap-small".to_string(),
+            TopicFilter::new("small/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) AS r FROM "small/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/small").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    engine
+        .dispatch_ingress_in_tenant(
+            "tenant-cap",
+            &Topic::new("small/s1").unwrap(),
+            &Bytes::from_static(br#"{"v":5}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    engine
+        .dispatch_ingress_in_tenant(
+            "tenant-cap",
+            &Topic::new("small/s1").unwrap(),
+            &Bytes::from_static(br#"{"v":7}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    let small_vals: Vec<i64> = sink
+        .published
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _, _, _)| t.as_str() == "out/small")
+        .map(|(_, p, _, _)| {
+            serde_json::from_slice::<serde_json::Value>(p).unwrap()["r"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        small_vals,
+        vec![5, 12],
+        "small rule must not be poisoned by tenant memory pressure"
+    );
+
+    // Tenant pressure must NOT permanently latch `cap_error` on any rule.
+    let permanently_latched = ids
         .iter()
         .filter(|id| {
             engine
@@ -910,21 +985,222 @@ async fn test_stateful_tenant_memory_cap_across_multiple_rules_and_drop_reclaims
                 .unwrap()
                 .lock()
                 .cap_error
-                .as_deref()
-                .is_some_and(|e| e.contains("tenant memory cap"))
+                .is_some()
         })
         .count();
+    assert_eq!(
+        permanently_latched, 0,
+        "tenant memory pressure must not permanently latch rules"
+    );
+    let tenant_pressure_failures: u64 = ids
+        .iter()
+        .map(|id| {
+            engine
+                .get_rule(id)
+                .unwrap()
+                .exception_cnt
+                .load(Ordering::Relaxed)
+        })
+        .sum();
     assert!(
-        tenant_errs >= 1,
-        "at least one rule must fail with tenant memory cap"
+        tenant_pressure_failures >= 1,
+        "at least one large rule must temporarily reset under tenant memory cap"
     );
     assert!(engine.stateful_tenant_bytes("tenant-cap") <= std_eval::MAX_TENANT_STATE_BYTES);
 
+    // Free memory by removing the other large rules; the remaining rule resumes cleanly.
+    let survivor = ids.pop().unwrap();
     for id in &ids {
         assert!(engine.remove_rule(id).unwrap());
     }
+    assert!(engine.remove_rule(&small_rule.id).unwrap());
+    drop(small_rule);
+    let small_recovery = Bytes::from_static(br#"{"v":"recovered"}"#);
+    engine
+        .dispatch_ingress_in_tenant(
+            "tenant-cap",
+            &topic,
+            &small_recovery,
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(
+        engine
+            .get_rule(&survivor)
+            .unwrap()
+            .passed_cnt
+            .load(Ordering::Relaxed)
+            >= 1,
+        "large rule must resume once tenant memory is freed"
+    );
+    assert!(engine.remove_rule(&survivor).unwrap());
     assert_eq!(engine.stateful_tenant_bytes("tenant-cap"), 0);
     assert_eq!(engine.stateful_global_bytes(), 0);
+}
+
+#[tokio::test]
+async fn test_stateful_50_columns_bounded_under_2x_rule_cap() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let cols: Vec<String> = (1..=50)
+        .map(|i| format!("acc_collect(concat(v, '{i}')) AS c{i}"))
+        .collect();
+    let sql = format!(r#"SELECT {} FROM "sensors/+""#, cols.join(", "));
+    let rule = engine
+        .create_rule(
+            "fifty-cols".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(sql),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/50").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    let fn_count = rule
+        .analytic_state
+        .as_ref()
+        .unwrap()
+        .lock()
+        .stateful_fn_count;
+    assert_eq!(fn_count, 50);
+
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let topic = Topic::new("sensors/s1").unwrap();
+    let big = "a".repeat(32 * 1024);
+    let payload = Bytes::from(serde_json::to_vec(&serde_json::json!({"v": big})).unwrap());
+    engine
+        .dispatch_ingress(&topic, &payload, QoS::AtMostOnce, &sink_obj)
+        .await;
+    let tracked = rule.analytic_state.as_ref().unwrap().lock().tracked_bytes;
+    assert!(
+        tracked < 2 * std_eval::MAX_RULE_STATE_BYTES,
+        "50-column rule retained {tracked} bytes (>= 2x rule cap)"
+    );
+    assert!(
+        rule.exception_cnt.load(Ordering::Relaxed) >= 1,
+        "50-column rule must trip rule memory cap on first oversized message"
+    );
+}
+
+#[tokio::test]
+async fn test_concurrent_event_drain_slow_tenant_does_not_block_other_tenant() {
+    struct BlockingAThenPassBSink {
+        a_entered: Arc<tokio::sync::Notify>,
+        a_release: Arc<tokio::sync::Notify>,
+        b_seen: Arc<std::sync::Mutex<Vec<String>>>,
+        b_done: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl BrokerSink for BlockingAThenPassBSink {
+        async fn publish(
+            &self,
+            _topic: Topic,
+            _payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> Result<(), RuleEngineError> {
+            Ok(())
+        }
+
+        async fn publish_in_tenant(
+            &self,
+            tenant: &str,
+            _topic: Topic,
+            payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> Result<(), RuleEngineError> {
+            if tenant == "tenant-slow" {
+                self.a_entered.notify_one();
+                self.a_release.notified().await;
+            } else if tenant == "tenant-fast" {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&payload) {
+                    if let Some(cid) = v["clientid"].as_str() {
+                        self.b_seen.lock().unwrap().push(cid.to_string());
+                        self.b_done.notify_one();
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let engine = Arc::new(RuleEngine::new(16, BackpressurePolicy::DropOldest));
+    let a_entered = Arc::new(tokio::sync::Notify::new());
+    let a_release = Arc::new(tokio::sync::Notify::new());
+    let b_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let b_done = Arc::new(tokio::sync::Notify::new());
+    let sink: Arc<dyn BrokerSink> = Arc::new(BlockingAThenPassBSink {
+        a_entered: a_entered.clone(),
+        a_release: a_release.clone(),
+        b_seen: b_seen.clone(),
+        b_done: b_done.clone(),
+    });
+    engine.set_broker_sink(sink);
+    engine.start_event_drain_task();
+
+    let evt_filter = TopicFilter::new("$events/client_disconnected").unwrap();
+    let sql = Some(r#"SELECT clientid FROM "$events/client_disconnected""#.to_string());
+    engine
+        .create_rule_in_tenant(
+            "tenant-slow".to_string(),
+            "slow-a".to_string(),
+            evt_filter.clone(),
+            sql.clone(),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/a").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    engine
+        .create_rule_in_tenant(
+            "tenant-fast".to_string(),
+            "fast-b".to_string(),
+            evt_filter,
+            sql,
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/b").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    engine.fire_client_disconnected_in_tenant(
+        "tenant-slow",
+        ClientDisconnectedEvent {
+            client_id: "slow-cid".to_string(),
+            username: None,
+            peerhost: None,
+            reason: "tcp_close".to_string(),
+            disconnect_code: None,
+        },
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(1), a_entered.notified())
+        .await
+        .expect("tenant-slow event must start");
+
+    engine.fire_client_disconnected_in_tenant(
+        "tenant-fast",
+        ClientDisconnectedEvent {
+            client_id: "fast-cid".to_string(),
+            username: None,
+            peerhost: None,
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(1), b_done.notified())
+        .await
+        .expect("tenant-fast alert must arrive while tenant-slow is blocked");
+    assert_eq!(*b_seen.lock().unwrap(), vec!["fast-cid".to_string()]);
+    a_release.notify_one();
 }
 
 #[test]
@@ -1133,13 +1409,7 @@ async fn test_event_rules_reconnect_storm_in_tenant_a_does_not_drop_tenant_b() {
     );
     let sink = Arc::new(RecordingSink::default());
     let sink_obj: Arc<dyn BrokerSink> = sink.clone();
-    let disabled = engine.action_disabled_snapshot();
-    let action_metrics = engine.action_metrics_snapshot();
-    while engine
-        .drain_event_queue(&sink_obj, &disabled, &action_metrics)
-        .await
-        > 0
-    {}
+    engine.drain_events_with_sink(&sink_obj).await;
     let b_seen: Vec<String> = sink
         .published
         .lock()
@@ -1266,11 +1536,7 @@ async fn test_event_rules_scoped_per_tenant_and_global_rule_gets_both() {
 
     let sink = Arc::new(TenantSink::default());
     let sink_obj: Arc<dyn BrokerSink> = sink.clone();
-    let disabled = engine.action_disabled_snapshot();
-    let action_metrics = engine.action_metrics_snapshot();
-    engine
-        .drain_event_queue(&sink_obj, &disabled, &action_metrics)
-        .await;
+    engine.drain_events_with_sink(&sink_obj).await;
 
     let outs = sink.published.lock().unwrap().clone();
     let for_topic = |want: &str| -> Vec<(String, serde_json::Value)> {
@@ -1664,4 +1930,301 @@ async fn test_stateful_key_cap_catches_overflow_through_real_sql() {
             .load(Ordering::Relaxed)
             >= 1
     );
+}
+
+#[tokio::test]
+async fn test_stateful_broker_memory_cap_small_rule_survives_and_large_recovers() {
+    let engine = RuleEngine::new(16, BackpressurePolicy::DropOldest);
+    let sink = Arc::new(RecordingSink::default());
+    let sink_obj: Arc<dyn BrokerSink> = sink.clone();
+    let topic = Topic::new("sensors/s1").unwrap();
+    // 8 tenants x 8 rules x ~950 KiB = ~61 MiB, pushing broker near 64 MiB.
+    let big = "x".repeat(950 * 1024);
+    let payload = Bytes::from(serde_json::to_vec(&serde_json::json!({"v": big})).unwrap());
+    let mut created: Vec<(String, String)> = Vec::new();
+    for t in 0..8 {
+        let tenant = format!("tb-{t}");
+        for r in 0..8 {
+            let rule = engine
+                .create_rule_in_tenant(
+                    tenant.clone(),
+                    format!("tb-{t}-r-{r}"),
+                    TopicFilter::new("sensors/+").unwrap(),
+                    Some(r#"SELECT acc_collect(v) AS r FROM "sensors/+""#.to_string()),
+                    true,
+                    vec![RuleAction::Republish {
+                        topic: Topic::new("out/bcap").unwrap(),
+                        qos: QoS::AtMostOnce,
+                    }],
+                )
+                .unwrap();
+            created.push((tenant.clone(), rule.id));
+        }
+        engine
+            .dispatch_ingress_in_tenant(&tenant, &topic, &payload, QoS::AtMostOnce, &sink_obj)
+            .await;
+    }
+
+    // Tenant 9 creates a 9th-tenant large rule (pushes over 64 MiB) + small rule (< 64 KiB).
+    let large_9 = engine
+        .create_rule_in_tenant(
+            "tb-9".to_string(),
+            "tb-9-large".to_string(),
+            TopicFilter::new("sensors/+").unwrap(),
+            Some(r#"SELECT acc_collect(v) AS r FROM "sensors/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/bcap9").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    let small_9 = engine
+        .create_rule_in_tenant(
+            "tb-9".to_string(),
+            "tb-9-small".to_string(),
+            TopicFilter::new("small/+").unwrap(),
+            Some(r#"SELECT acc_sum(v) AS r FROM "small/+""#.to_string()),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("out/small9").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    // Small rule continues working uninterrupted even at the broker cap.
+    let small_topic = Topic::new("small/s1").unwrap();
+    engine
+        .dispatch_ingress_in_tenant(
+            "tb-9",
+            &small_topic,
+            &Bytes::from_static(br#"{"v":11}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    engine
+        .dispatch_ingress_in_tenant(
+            "tb-9",
+            &small_topic,
+            &Bytes::from_static(br#"{"v":19}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    let small_vals: Vec<i64> = sink
+        .published
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _, _, _)| t.as_str() == "out/small9")
+        .map(|(_, p, _, _)| {
+            serde_json::from_slice::<serde_json::Value>(p).unwrap()["r"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(small_vals, vec![11, 30]);
+
+    // Large rule in tenant 9 hits broker cap without permanently latching.
+    engine
+        .dispatch_ingress_in_tenant("tb-9", &topic, &payload, QoS::AtMostOnce, &sink_obj)
+        .await;
+    assert!(
+        large_9
+            .analytic_state
+            .as_ref()
+            .unwrap()
+            .lock()
+            .cap_error
+            .is_none(),
+        "broker pressure must not permanently latch large_9"
+    );
+    assert!(engine.stateful_global_bytes() <= std_eval::MAX_BROKER_STATE_BYTES);
+
+    // Free all 8 filler tenants; large_9 recovers automatically.
+    for (_, id) in created {
+        assert!(engine.remove_rule(&id).unwrap());
+    }
+    engine
+        .dispatch_ingress_in_tenant(
+            "tb-9",
+            &topic,
+            &Bytes::from_static(br#"{"v":"ok"}"#),
+            QoS::AtMostOnce,
+            &sink_obj,
+        )
+        .await;
+    assert!(large_9.passed_cnt.load(Ordering::Relaxed) >= 1);
+
+    let l9 = large_9.id.clone();
+    let s9 = small_9.id.clone();
+    drop(large_9);
+    drop(small_9);
+    assert!(engine.remove_rule(&l9).unwrap());
+    assert!(engine.remove_rule(&s9).unwrap());
+    assert_eq!(engine.stateful_global_bytes(), 0);
+}
+
+#[tokio::test]
+async fn test_event_drain_refreshes_action_disabled_snapshot_between_events() {
+    let engine = Arc::new(RuleEngine::new(16, BackpressurePolicy::DropOldest));
+    let conn_mgr = engine.connectors();
+    let sent_b = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    struct CountingConnector {
+        sent: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl broker_connectors::Sink for CountingConnector {
+        async fn send(
+            &self,
+            _topic: &Topic,
+            _payload: &Bytes,
+            _qos: QoS,
+        ) -> broker_connectors::Result<()> {
+            self.sent.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn kind(&self) -> &'static str {
+            "counting"
+        }
+    }
+
+    struct BlockingFirstSink {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl BrokerSink for BlockingFirstSink {
+        async fn publish(
+            &self,
+            _topic: Topic,
+            _payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> Result<(), RuleEngineError> {
+            Ok(())
+        }
+
+        async fn publish_in_tenant(
+            &self,
+            tenant: &str,
+            _topic: Topic,
+            _payload: Bytes,
+            _qos: QoS,
+            _retain: bool,
+        ) -> Result<(), RuleEngineError> {
+            if tenant == "t-block" {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            Ok(())
+        }
+    }
+
+    conn_mgr.register(
+        "action-b".to_string(),
+        Arc::new(CountingConnector {
+            sent: sent_b.clone(),
+        }),
+    );
+    conn_mgr.set_tenant("action-b", "t-b");
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let sink: Arc<dyn BrokerSink> = Arc::new(BlockingFirstSink {
+        entered: entered.clone(),
+        release: release.clone(),
+    });
+    engine.set_broker_sink(sink);
+    engine.start_event_drain_task();
+
+    let evt_filter = TopicFilter::new("$events/client_disconnected").unwrap();
+    let sql = Some(r#"SELECT clientid FROM "$events/client_disconnected""#.to_string());
+    engine
+        .create_rule_in_tenant(
+            "t-block".to_string(),
+            "block-a".to_string(),
+            evt_filter.clone(),
+            sql.clone(),
+            true,
+            vec![RuleAction::Republish {
+                topic: Topic::new("evt/a").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    engine
+        .create_rule_in_tenant(
+            "t-b".to_string(),
+            "rule-b".to_string(),
+            evt_filter,
+            sql,
+            true,
+            vec![RuleAction::ForwardConnector {
+                connector_id: "action-b".to_string(),
+            }],
+        )
+        .unwrap();
+
+    // Case 1: Block event 1 in t-block, disable action-b, then fire event for t-b.
+    engine.fire_client_disconnected_in_tenant(
+        "t-block",
+        ClientDisconnectedEvent {
+            client_id: "a-1".to_string(),
+            username: None,
+            peerhost: None,
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified())
+        .await
+        .expect("event 1 entered blocking sink");
+
+    engine.set_action_enabled("action-b", false);
+    engine.fire_client_disconnected_in_tenant(
+        "t-b",
+        ClientDisconnectedEvent {
+            client_id: "b-disabled".to_string(),
+            username: None,
+            peerhost: None,
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(
+        sent_b.load(Ordering::Relaxed),
+        0,
+        "disabled action-b must not receive send while event 1 is blocked"
+    );
+
+    // Case 2: Re-enable action-b while event 1 is still blocked, then fire event for t-b.
+    engine.set_action_enabled("action-b", true);
+    engine.fire_client_disconnected_in_tenant(
+        "t-b",
+        ClientDisconnectedEvent {
+            client_id: "b-enabled".to_string(),
+            username: None,
+            peerhost: None,
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    while sent_b.load(Ordering::Relaxed) < 1 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        sent_b.load(Ordering::Relaxed),
+        1,
+        "re-enabled action-b must receive send once enabled"
+    );
+    release.notify_one();
 }

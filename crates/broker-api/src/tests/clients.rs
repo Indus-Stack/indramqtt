@@ -365,6 +365,7 @@ async fn mqueue_lists_staged_offline_empty_and_unknown() {
         message_expiry_interval: None,
         v5_props: broker_session::StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     });
 
     let (status, body) = server
@@ -407,6 +408,7 @@ async fn mqueue_is_paged_with_w0_helper() {
             message_expiry_interval: None,
             v5_props: broker_session::StoredV5Props::default(),
             shared_group: None,
+            from_rule: false,
         });
     }
 

@@ -21,6 +21,7 @@ fn qm(topic: &str, qos: QoS, group: Option<&str>) -> QueuedMessage {
         message_expiry_interval: None,
         v5_props: broker_session::StoredV5Props::default(),
         shared_group: group.map(Arc::from),
+        from_rule: false,
     }
 }
 

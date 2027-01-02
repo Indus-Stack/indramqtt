@@ -351,6 +351,10 @@ pub const EVENT_QUEUE_PER_TENANT_CAP: usize = 128;
 /// Hard global ceiling across all tenants in the event queue.
 pub const EVENT_QUEUE_TOTAL_CAP: usize = 4096;
 
+/// Maximum number of tenants whose events may execute concurrently.
+/// At most one event runs per tenant at a time to preserve per-tenant order.
+pub const EVENT_DRAIN_CONCURRENCY: usize = 32;
+
 /// Bounded, round-robin fair queue for rule event sources (`$events/*`).
 /// One tenant hitting `EVENT_QUEUE_PER_TENANT_CAP` drops only its own newest
 /// events; dequeue rotates across tenants so no noisy tenant starves others.
@@ -381,8 +385,19 @@ impl PerTenantEventQueue {
         true
     }
 
-    fn try_dequeue(&mut self) -> Option<StreamEvent> {
-        while let Some(tenant_key) = self.order.pop_front() {
+    fn try_dequeue_excluding(
+        &mut self,
+        excluded: &HashSet<String>,
+    ) -> Option<(String, StreamEvent)> {
+        let len = self.order.len();
+        for _ in 0..len {
+            let Some(tenant_key) = self.order.pop_front() else {
+                break;
+            };
+            if excluded.contains(&tenant_key) {
+                self.order.push_back(tenant_key);
+                continue;
+            }
             let Some(queue) = self.queues.get_mut(&tenant_key) else {
                 continue;
             };
@@ -394,11 +409,16 @@ impl PerTenantEventQueue {
             if queue.is_empty() {
                 self.queues.remove(&tenant_key);
             } else {
-                self.order.push_back(tenant_key);
+                self.order.push_back(tenant_key.clone());
             }
-            return Some(event);
+            return Some((tenant_key, event));
         }
         None
+    }
+
+    fn try_dequeue(&mut self) -> Option<StreamEvent> {
+        let empty = HashSet::new();
+        self.try_dequeue_excluding(&empty).map(|(_, e)| e)
     }
 }
 
@@ -2579,8 +2599,11 @@ impl RuleEngine {
             .is_some_and(std_eval::stmt_has_stateful_fn);
         let analytic_state = has_stateful_fn.then(|| {
             let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
+            let fn_count = parsed_query
+                .as_ref()
+                .map_or(1, std_eval::count_stateful_fns);
             Arc::new(parking_lot::Mutex::new(
-                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr),
+                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr, fn_count),
             ))
         });
         let rule = Rule {
@@ -3068,12 +3091,21 @@ impl RuleEngine {
         let has_stateful_fn = parsed_query
             .as_ref()
             .is_some_and(std_eval::stmt_has_stateful_fn);
-        let analytic_state = has_stateful_fn.then(|| {
+        // Preserve live stateful rule state when only metadata/enabled/actions
+        // changed; reset only when `sql_query` or `topic_filter` changes.
+        let analytic_state = if !has_stateful_fn {
+            None
+        } else if old.sql_query == sql_query && old.topic_filter == topic_filter {
+            old.analytic_state.clone()
+        } else {
             let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
-            Arc::new(parking_lot::Mutex::new(
-                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr),
-            ))
-        });
+            let fn_count = parsed_query
+                .as_ref()
+                .map_or(1, std_eval::count_stateful_fns);
+            Some(Arc::new(parking_lot::Mutex::new(
+                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr, fn_count),
+            )))
+        };
         let rule = Rule {
             id: id.to_string(),
             name,
@@ -3254,17 +3286,15 @@ impl RuleEngine {
 
     /// Drain all currently queued event-source records through `sink`.
     pub async fn drain_events_with_sink(&self, sink: &Arc<dyn BrokerSink>) {
-        let disabled = self.action_disabled_snapshot();
-        let action_metrics = self.action_metrics_snapshot();
-        while self
-            .drain_event_queue(sink, &disabled, &action_metrics)
-            .await
-            > 0
-        {}
+        while self.drain_event_queue(sink).await > 0 {}
     }
 
-    /// Start the background event-drain task once (no-op if already started
-    /// or if no Tokio runtime is active). Exits automatically when the
+    /// Start the background event-drain dispatcher once (no-op if already
+    /// started or if no Tokio runtime is active). Dispatches different tenants
+    /// concurrently up to [`EVENT_DRAIN_CONCURRENCY`] while allowing at most
+    /// one running event per tenant to preserve per-tenant ordering. Each
+    /// event executes in its own spawned task so a slow action or panic in
+    /// one tenant never blocks other tenants. Exits automatically when the
     /// `RuleEngine` is dropped.
     pub fn start_event_drain_task(self: &Arc<Self>) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -3277,8 +3307,23 @@ impl RuleEngine {
         {
             return;
         }
+        struct TenantSlotGuard {
+            tenant: String,
+            in_flight: Arc<parking_lot::Mutex<HashSet<String>>>,
+            notify: Arc<tokio::sync::Notify>,
+            _permit: tokio::sync::OwnedSemaphorePermit,
+        }
+        impl Drop for TenantSlotGuard {
+            fn drop(&mut self) {
+                self.in_flight.lock().remove(&self.tenant);
+                self.notify.notify_one();
+            }
+        }
         let weak = Arc::downgrade(self);
         let notify = self.event_notify.clone();
+        let sem = Arc::new(tokio::sync::Semaphore::new(EVENT_DRAIN_CONCURRENCY));
+        let in_flight: Arc<parking_lot::Mutex<HashSet<String>>> =
+            Arc::new(parking_lot::Mutex::new(HashSet::new()));
         handle.spawn(async move {
             loop {
                 let notified = notify.notified();
@@ -3286,13 +3331,35 @@ impl RuleEngine {
                     break;
                 };
                 if let Some(sink) = engine.broker_sink() {
-                    let disabled = engine.action_disabled_snapshot();
-                    let action_metrics = engine.action_metrics_snapshot();
-                    while engine
-                        .drain_event_queue(&sink, &disabled, &action_metrics)
-                        .await
-                        > 0
-                    {}
+                    loop {
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            break;
+                        };
+                        let next = {
+                            let mut active = in_flight.lock();
+                            let picked = engine.event_queue.lock().try_dequeue_excluding(&active);
+                            if let Some((ref t, _)) = picked {
+                                active.insert(t.clone());
+                            }
+                            picked
+                        };
+                        let Some((event_tenant, event)) = next else {
+                            drop(permit);
+                            break;
+                        };
+                        let eng = engine.clone();
+                        let sink_c = sink.clone();
+                        let guard = TenantSlotGuard {
+                            tenant: event_tenant,
+                            in_flight: in_flight.clone(),
+                            notify: notify.clone(),
+                            _permit: permit,
+                        };
+                        tokio::spawn(async move {
+                            let _guard = guard;
+                            eng.process_single_event(&sink_c, event).await;
+                        });
+                    }
                 }
                 drop(engine);
                 notified.await;
@@ -4682,111 +4749,111 @@ impl RuleEngine {
         matched.len()
     }
 
-    /// Drain queued event-source events and run their rule actions.
-    /// `dispatch_ingress` calls this only when the gate is set.
-    /// It stays out of line so the hot path stays small.
-    /// Drain at most EVENT_DRAIN_LIMIT events per call.
-    /// Surplus events wait for the next ingress.
+    /// Drain up to `EVENT_DRAIN_LIMIT` queued event-source records through
+    /// `sink`. Used by [`RuleEngine::drain_events_with_sink`] for
+    /// deterministic draining; live brokers run events concurrently per tenant
+    /// via [`RuleEngine::start_event_drain_task`].
     #[inline(never)]
-    async fn drain_event_queue(
-        &self,
-        broker_sink: &Arc<dyn BrokerSink>,
-        disabled: &HashSet<String>,
-        action_metrics: &HashMap<String, Arc<ActionMetrics>>,
-    ) -> u32 {
-        // Drain queued per-tenant events fairly (round-robin). Each event
-        // matches rules in its own tenant plus global rules in `default`.
+    async fn drain_event_queue(&self, broker_sink: &Arc<dyn BrokerSink>) -> u32 {
         let mut drained = 0u32;
         while drained < EVENT_DRAIN_LIMIT {
             let next_event = self.event_queue.lock().try_dequeue();
             if let Some(event) = next_event {
-                let event_tenant = normalize_event_tenant(event.tenant.as_deref());
-                let matched_evt: Vec<Arc<Rule>> = {
-                    let rules = self.rules.read();
-                    rules
-                        .values()
-                        .filter(|r| {
-                            r.enabled
-                                && (r.tenant == event_tenant || r.tenant == "default")
-                                && rule_matches_ingress(r, &event.topic)
-                        })
-                        .cloned()
-                        .collect()
-                };
-                // Windowed event rules join the runtime bus per event.
-                let mut windowed_for_event: Vec<Arc<Rule>> = Vec::new();
-                for rule in &matched_evt {
-                    rule.matched_cnt.fetch_add(1, Ordering::Relaxed);
-                    if rule
-                        .parsed_query
-                        .as_ref()
-                        .is_some_and(|stmt| stmt.window.is_some())
-                    {
-                        windowed_for_event.push(rule.clone());
-                        continue;
-                    }
-                    let event_sender = IngressSenderMeta {
-                        clientid: event.client_id.clone(),
-                        ..Default::default()
-                    };
-                    let analytic_state = self.rule_analytic_state(rule);
-                    let outputs = match apply_rule(
-                        rule,
-                        &event.topic,
-                        &event.payload,
-                        QoS::AtMostOnce,
-                        &event_sender,
-                        analytic_state.as_ref(),
-                    ) {
-                        std_eval::RuleEvalOutcome::Rows(rows) => rows,
-                        std_eval::RuleEvalOutcome::NoResult => {
-                            rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                            rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
-                            continue;
-                        }
-                        std_eval::RuleEvalOutcome::Exception => {
-                            rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                            rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
-                            continue;
-                        }
-                    };
-                    rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
-                    for data in outputs {
-                        run_actions_in_tenant(
-                            &rule.id,
-                            &rule.tenant,
-                            &rule.actions,
-                            &event.topic,
-                            data,
-                            QoS::AtMostOnce,
-                            &self.connectors,
-                            Some(broker_sink),
-                            &ActionCounters::from_rule(rule),
-                            &self.forward_throttle,
-                            disabled,
-                            action_metrics,
-                            false,
-                            Some(event.payload.as_ref()),
-                        )
-                        .await;
-                    }
-                }
-                if !windowed_for_event.is_empty() {
-                    self.feed_rule_runtime(
-                        event_tenant,
-                        &windowed_for_event,
-                        &event.topic,
-                        &event.payload,
-                        QoS::AtMostOnce,
-                    )
-                    .await;
-                }
+                self.process_single_event(broker_sink, event).await;
                 drained += 1;
             } else {
                 break;
             }
         }
         drained
+    }
+
+    async fn process_single_event(&self, broker_sink: &Arc<dyn BrokerSink>, event: StreamEvent) {
+        let event_tenant = normalize_event_tenant(event.tenant.as_deref());
+        let matched_evt: Vec<Arc<Rule>> = {
+            let rules = self.rules.read();
+            rules
+                .values()
+                .filter(|r| {
+                    r.enabled
+                        && (r.tenant == event_tenant || r.tenant == "default")
+                        && rule_matches_ingress(r, &event.topic)
+                })
+                .cloned()
+                .collect()
+        };
+        let mut windowed_for_event: Vec<Arc<Rule>> = Vec::new();
+        for rule in &matched_evt {
+            rule.matched_cnt.fetch_add(1, Ordering::Relaxed);
+            if rule
+                .parsed_query
+                .as_ref()
+                .is_some_and(|stmt| stmt.window.is_some())
+            {
+                windowed_for_event.push(rule.clone());
+                continue;
+            }
+            let event_sender = IngressSenderMeta {
+                clientid: event.client_id.clone(),
+                ..Default::default()
+            };
+            let analytic_state = self.rule_analytic_state(rule);
+            let outputs = match apply_rule(
+                rule,
+                &event.topic,
+                &event.payload,
+                QoS::AtMostOnce,
+                &event_sender,
+                analytic_state.as_ref(),
+            ) {
+                std_eval::RuleEvalOutcome::Rows(rows) => rows,
+                std_eval::RuleEvalOutcome::NoResult => {
+                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                    rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                std_eval::RuleEvalOutcome::Exception => {
+                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                    rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            };
+            rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
+            for data in outputs {
+                // Re-read action enable/metrics snapshots right before dispatch
+                // so a toggle completed during an earlier event or async wait
+                // takes effect immediately.
+                let disabled = self.action_disabled_snapshot();
+                let action_metrics = self.action_metrics_snapshot();
+                run_actions_in_tenant(
+                    &rule.id,
+                    &rule.tenant,
+                    &rule.actions,
+                    &event.topic,
+                    data,
+                    QoS::AtMostOnce,
+                    &self.connectors,
+                    Some(broker_sink),
+                    &ActionCounters::from_rule(rule),
+                    &self.forward_throttle,
+                    &disabled,
+                    &action_metrics,
+                    false,
+                    Some(event.payload.as_ref()),
+                )
+                .await;
+            }
+        }
+        if !windowed_for_event.is_empty() {
+            self.feed_rule_runtime(
+                event_tenant,
+                &windowed_for_event,
+                &event.topic,
+                &event.payload,
+                QoS::AtMostOnce,
+            )
+            .await;
+        }
     }
 }
 
@@ -6467,6 +6534,7 @@ pub fn try_evaluate_in_tenant(
                                 std_eval::BoundedAnalyticState::new(
                                     Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                                     Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                                    std_eval::count_stateful_fns(&stmt),
                                 )
                             });
                         let msg_bytes = raw_payload.as_deref().map_or(0, str::len);

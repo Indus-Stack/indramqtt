@@ -100,6 +100,7 @@ fn queued_msg(
         message_expiry_interval,
         v5_props: StoredV5Props::default(),
         shared_group: shared_group.map(Arc::from),
+        from_rule: false,
     }
 }
 

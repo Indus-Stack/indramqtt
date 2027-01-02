@@ -187,6 +187,7 @@ fn make_queued(
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 
@@ -572,6 +573,7 @@ fn tc_061_empty_mqueue_handoff_stays_empty_and_uses_target_cap() {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
         ));
     }

@@ -360,6 +360,7 @@ fn tc_048_offline_queue_limit_configures_and_enforces_cap() {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
         );
         assert!(queued, "queue_offline must accept message {seq}");
@@ -400,6 +401,7 @@ fn tc_048_offline_queue_limit_configures_and_enforces_cap() {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
         ));
     }
@@ -422,6 +424,7 @@ fn tc_048_offline_queue_limit_configures_and_enforces_cap() {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
         ));
     }
