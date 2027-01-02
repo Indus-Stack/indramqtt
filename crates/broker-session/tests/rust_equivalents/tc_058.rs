@@ -370,6 +370,7 @@ fn tc_058_stale_sweep_purges_expired_and_ended_detached_sessions() {
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     };
     assert!(manager.queue_offline_in_tenant("tenant-purge", "local-dead", msg));
     *dead.ended_at_ms.write() = Some(0);

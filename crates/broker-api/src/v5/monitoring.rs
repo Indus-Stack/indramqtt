@@ -499,6 +499,10 @@ fn metrics_snapshot_value(state: &ApiState) -> serde_json::Value {
         serde_json::Value::from(snap.rules_executed),
     );
     body.insert(
+        "rules.event_queue_dropped".to_string(),
+        serde_json::Value::from(state.engine.event_queue_dropped()),
+    );
+    body.insert(
         "actions.executed".to_string(),
         serde_json::Value::from(actions_executed_total(state)),
     );

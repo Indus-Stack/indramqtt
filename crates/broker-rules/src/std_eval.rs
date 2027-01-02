@@ -135,11 +135,476 @@ pub(crate) fn set_nested_path(map: &mut Map<String, Value>, path: &[&str], value
     }
 }
 
+/// Returns `true` when `stmt` uses any stateful analytic function, including
+/// `changed_cols` (which `rekuiper_sql::Evaluator::stmt_has_analytic` omits).
+pub(crate) fn stmt_has_stateful_fn(stmt: &SelectStmt) -> bool {
+    Evaluator::stmt_has_analytic(stmt)
+        || stmt.fields.iter().any(expr_has_changed_cols)
+        || stmt
+            .where_clause
+            .as_ref()
+            .is_some_and(expr_has_changed_cols)
+}
+
+fn expr_has_changed_cols(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { name, args } => {
+            name.eq_ignore_ascii_case("changed_cols") || args.iter().any(expr_has_changed_cols)
+        }
+        Expr::Over {
+            call,
+            partition_by,
+            when,
+        } => {
+            expr_has_changed_cols(call)
+                || partition_by.as_deref().is_some_and(expr_has_changed_cols)
+                || when.as_deref().is_some_and(expr_has_changed_cols)
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            expr_has_changed_cols(left) || expr_has_changed_cols(right)
+        }
+        Expr::UnaryOp { expr, .. }
+        | Expr::IsNull { expr, .. }
+        | Expr::FieldAccess { parent: expr, .. } => expr_has_changed_cols(expr),
+        Expr::Index { base, index } => expr_has_changed_cols(base) || expr_has_changed_cols(index),
+        Expr::Slice { base, lo, hi } => {
+            expr_has_changed_cols(base)
+                || lo.as_deref().is_some_and(expr_has_changed_cols)
+                || hi.as_deref().is_some_and(expr_has_changed_cols)
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            expr_has_changed_cols(expr) || expr_has_changed_cols(low) || expr_has_changed_cols(high)
+        }
+        Expr::InList { expr, list, .. } => {
+            expr_has_changed_cols(expr) || list.iter().any(expr_has_changed_cols)
+        }
+        Expr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            operand.as_deref().is_some_and(expr_has_changed_cols)
+                || when_clauses
+                    .iter()
+                    .any(|(c, r)| expr_has_changed_cols(c) || expr_has_changed_cols(r))
+                || else_clause.as_deref().is_some_and(expr_has_changed_cols)
+        }
+        Expr::WildcardModified { replace, .. } => {
+            replace.iter().any(|(e, _)| expr_has_changed_cols(e))
+        }
+        Expr::Wildcard | Expr::Identifier(_) | Expr::Literal(_) => false,
+    }
+}
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// Maximum number of distinct state keys retained per stateful rule.
+/// Set one below `rekuiper_sql::RuleState::MAX_STATE_KEYS` (10,000) so the
+/// 10,000th distinct key is caught and latched here before `insert_bounded`
+/// can silently evict an existing key.
+pub const MAX_STATE_KEYS: usize = rekuiper_sql::RuleState::MAX_STATE_KEYS - 1;
+
+/// Maximum estimated state size in bytes retained per stateful rule (1 MiB).
+pub const MAX_RULE_STATE_BYTES: usize = 1024 * 1024;
+
+/// Maximum estimated state size in bytes retained per tenant across all rules (8 MiB).
+pub const MAX_TENANT_STATE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum estimated state size in bytes retained across the whole broker (64 MiB).
+pub const MAX_BROKER_STATE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Small-rule threshold (64 KiB). When a tenant or broker memory cap is full,
+/// rules holding at most this much state continue uninterrupted and are never
+/// cleared or poisoned by another rule's memory pressure.
+pub const SMALL_RULE_STATE_BYTES: usize = 64 * 1024;
+
+/// Conservative expansion factor from raw JSON bytes to in-memory
+/// `serde_json::Value` bytes (e.g. a 2-byte integer occupies 24 bytes).
+pub(crate) const JSON_EXPANSION_FACTOR: usize = 12;
+
+/// Maximum number of messages between exact state-byte reconciliations.
+/// Bounds synthetic expansion inside a rule (such as `repeat(...)`).
+pub(crate) const STATE_RECONCILE_INTERVAL: u32 = 64;
+
+/// Count stateful function calls (`acc_*`, `lag`, `had_changed`, `changed_col`,
+/// `changed_cols`) in `stmt` so byte accounting scales with column fan-out.
+pub(crate) fn count_stateful_fns(stmt: &SelectStmt) -> usize {
+    let mut n = 0usize;
+    for field in &stmt.fields {
+        count_stateful_expr(field, &mut n);
+    }
+    if let Some(cond) = stmt.where_clause.as_ref() {
+        count_stateful_expr(cond, &mut n);
+    }
+    n
+}
+
+fn count_stateful_expr(expr: &Expr, count: &mut usize) {
+    match expr {
+        Expr::Call { name, args } => {
+            if is_stateful_fn_name(name) {
+                *count = count.saturating_add(1);
+            }
+            for arg in args {
+                count_stateful_expr(arg, count);
+            }
+        }
+        Expr::Over {
+            call,
+            partition_by,
+            when,
+        } => {
+            count_stateful_expr(call, count);
+            if let Some(p) = partition_by.as_deref() {
+                count_stateful_expr(p, count);
+            }
+            if let Some(w) = when.as_deref() {
+                count_stateful_expr(w, count);
+            }
+        }
+        Expr::BinaryOp { left, right, .. } => {
+            count_stateful_expr(left, count);
+            count_stateful_expr(right, count);
+        }
+        Expr::UnaryOp { expr, .. }
+        | Expr::IsNull { expr, .. }
+        | Expr::FieldAccess { parent: expr, .. } => count_stateful_expr(expr, count),
+        Expr::Index { base, index } => {
+            count_stateful_expr(base, count);
+            count_stateful_expr(index, count);
+        }
+        Expr::Slice { base, lo, hi } => {
+            count_stateful_expr(base, count);
+            if let Some(l) = lo.as_deref() {
+                count_stateful_expr(l, count);
+            }
+            if let Some(h) = hi.as_deref() {
+                count_stateful_expr(h, count);
+            }
+        }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            count_stateful_expr(expr, count);
+            count_stateful_expr(low, count);
+            count_stateful_expr(high, count);
+        }
+        Expr::InList { expr, list, .. } => {
+            count_stateful_expr(expr, count);
+            for item in list {
+                count_stateful_expr(item, count);
+            }
+        }
+        Expr::Case {
+            operand,
+            when_clauses,
+            else_clause,
+        } => {
+            if let Some(op) = operand.as_deref() {
+                count_stateful_expr(op, count);
+            }
+            for (c, r) in when_clauses {
+                count_stateful_expr(c, count);
+                count_stateful_expr(r, count);
+            }
+            if let Some(el) = else_clause.as_deref() {
+                count_stateful_expr(el, count);
+            }
+        }
+        Expr::WildcardModified { replace, .. } => {
+            for (e, _) in replace {
+                count_stateful_expr(e, count);
+            }
+        }
+        Expr::Wildcard | Expr::Identifier(_) | Expr::Literal(_) => {}
+    }
+}
+
+#[inline]
+fn is_stateful_fn_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "acc_avg"
+            | "acc_count"
+            | "acc_map_agg"
+            | "acc_max"
+            | "acc_max_by"
+            | "acc_min"
+            | "acc_min_by"
+            | "acc_sum"
+            | "changed_col"
+            | "had_changed"
+            | "lag"
+            | "changed_cols"
+            | "acc_collect"
+            | "acc_distinct_collect"
+            | "distinct_acc"
+    )
+}
+
+/// Shared per-tenant and broker-wide byte counters for stateful rule state.
+#[derive(Default)]
+pub(crate) struct StateByteAccounting {
+    global_bytes: Arc<AtomicUsize>,
+    tenants: parking_lot::RwLock<HashMap<String, Arc<AtomicUsize>>>,
+}
+
+impl StateByteAccounting {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn global_bytes(&self) -> usize {
+        self.global_bytes.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn tenant_bytes(&self, tenant: &str) -> usize {
+        self.tenants
+            .read()
+            .get(tenant)
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn handles(&self, tenant: &str) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        if let Some(t) = self.tenants.read().get(tenant).cloned() {
+            return (t, self.global_bytes.clone());
+        }
+        let mut map = self.tenants.write();
+        let t = map
+            .entry(tenant.to_string())
+            .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
+            .clone();
+        (t, self.global_bytes.clone())
+    }
+}
+
+/// Per-rule bounded analytic state with amortized O(1) accounting and a
+/// fail-loud cap latch.
+///
+/// Tracks `tracked_bytes` against three ceilings:
+/// - [`MAX_RULE_STATE_BYTES`] (1 MiB per rule)
+/// - [`MAX_TENANT_STATE_BYTES`] (8 MiB per tenant)
+/// - [`MAX_BROKER_STATE_BYTES`] (64 MiB broker-wide)
+///
+/// On cap exceedance (key count or any byte ceiling), the rule state map is
+/// cleared immediately, `tracked_bytes` is subtracted from tenant and global
+/// counters, and `cap_error` is latched so every subsequent evaluation fails
+/// loudly (incrementing `failed` / `exception`) instead of returning silently
+/// truncated numbers. On [`Drop`], remaining `tracked_bytes` are reclaimed.
+pub(crate) struct BoundedAnalyticState {
+    pub(crate) inner: rekuiper_sql::RuleState,
+    pub(crate) cap_error: Option<String>,
+    pub(crate) tracked_bytes: usize,
+    pub(crate) unreconciled_bytes: usize,
+    pub(crate) msgs_since_reconcile: u32,
+    pub(crate) stateful_fn_count: usize,
+    tenant_counter: Arc<AtomicUsize>,
+    global_counter: Arc<AtomicUsize>,
+}
+
+impl std::fmt::Debug for BoundedAnalyticState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BoundedAnalyticState")
+            .field("tracked_bytes", &self.tracked_bytes)
+            .field("stateful_fn_count", &self.stateful_fn_count)
+            .field("cap_error", &self.cap_error)
+            .finish()
+    }
+}
+
+impl Drop for BoundedAnalyticState {
+    fn drop(&mut self) {
+        self.release_tracked();
+    }
+}
+
+impl BoundedAnalyticState {
+    pub(crate) fn new(
+        tenant_counter: Arc<AtomicUsize>,
+        global_counter: Arc<AtomicUsize>,
+        stateful_fn_count: usize,
+    ) -> Self {
+        Self {
+            inner: rekuiper_sql::RuleState::new(),
+            cap_error: None,
+            tracked_bytes: 0,
+            unreconciled_bytes: 0,
+            msgs_since_reconcile: 0,
+            stateful_fn_count: stateful_fn_count.max(1),
+            tenant_counter,
+            global_counter,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_isolated() -> Self {
+        Self::new(
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            1,
+        )
+    }
+
+    fn release_tracked(&mut self) {
+        if self.tracked_bytes > 0 {
+            let released = self.tracked_bytes;
+            self.tracked_bytes = 0;
+            subtract_sat(&self.tenant_counter, released);
+            subtract_sat(&self.global_counter, released);
+        }
+        self.unreconciled_bytes = 0;
+        self.msgs_since_reconcile = 0;
+    }
+
+    fn apply_delta(&self, old_bytes: usize, new_bytes: usize) {
+        if new_bytes >= old_bytes {
+            let delta = new_bytes - old_bytes;
+            self.tenant_counter.fetch_add(delta, Ordering::Relaxed);
+            self.global_counter.fetch_add(delta, Ordering::Relaxed);
+        } else {
+            let delta = old_bytes - new_bytes;
+            subtract_sat(&self.tenant_counter, delta);
+            subtract_sat(&self.global_counter, delta);
+        }
+    }
+
+    fn recount_bytes(&self) -> usize {
+        let guard = self.inner.state.read();
+        guard
+            .iter()
+            .map(|(k, v)| {
+                k.len()
+                    .saturating_add(48)
+                    .saturating_add(estimate_value_bytes(v))
+            })
+            .fold(0usize, usize::saturating_add)
+    }
+
+    pub(crate) fn check_and_latch(&mut self, msg_bytes: usize) -> Result<(), String> {
+        if let Some(err) = self.cap_error.as_ref() {
+            return Err(err.clone());
+        }
+        let keys = self.inner.state.read().len();
+        if keys > MAX_STATE_KEYS {
+            let msg = format!("stateful rule exceeded state key cap ({keys} > {MAX_STATE_KEYS})");
+            self.inner.state.write().clear();
+            self.release_tracked();
+            self.cap_error = Some(msg.clone());
+            tracing::warn!(error = %msg, "stateful rule hit key limit; cleared state and latched error");
+            return Err(msg);
+        }
+        let added_bound = msg_bytes
+            .saturating_add(64)
+            .saturating_mul(JSON_EXPANSION_FACTOR)
+            .saturating_mul(self.stateful_fn_count.max(1));
+        self.unreconciled_bytes = self.unreconciled_bytes.saturating_add(added_bound);
+        self.msgs_since_reconcile = self.msgs_since_reconcile.saturating_add(1);
+
+        let needs_reconcile = self.tracked_bytes == 0
+            || self.tracked_bytes.saturating_add(self.unreconciled_bytes) > MAX_RULE_STATE_BYTES
+            || self
+                .tenant_counter
+                .load(Ordering::Relaxed)
+                .saturating_add(self.unreconciled_bytes)
+                > MAX_TENANT_STATE_BYTES
+            || self
+                .global_counter
+                .load(Ordering::Relaxed)
+                .saturating_add(self.unreconciled_bytes)
+                > MAX_BROKER_STATE_BYTES
+            || self.msgs_since_reconcile >= STATE_RECONCILE_INTERVAL;
+
+        if !needs_reconcile {
+            return Ok(());
+        }
+
+        let new_bytes = self.recount_bytes();
+        let old_bytes = self.tracked_bytes;
+        self.apply_delta(old_bytes, new_bytes);
+        self.tracked_bytes = new_bytes;
+        self.unreconciled_bytes = 0;
+        self.msgs_since_reconcile = 0;
+
+        let tenant_total = self.tenant_counter.load(Ordering::Relaxed);
+        let global_total = self.global_counter.load(Ordering::Relaxed);
+        // Only the rule's own 1 MiB ceiling latches permanently.
+        if new_bytes > MAX_RULE_STATE_BYTES {
+            let msg = format!(
+                "stateful rule exceeded rule memory cap ({new_bytes} > {MAX_RULE_STATE_BYTES} bytes)"
+            );
+            self.inner.state.write().clear();
+            self.release_tracked();
+            self.cap_error = Some(msg.clone());
+            tracing::warn!(error = %msg, "stateful rule hit memory limit; cleared state and latched error");
+            return Err(msg);
+        }
+        // Tenant/broker pressure never poisons small rules and never latches
+        // permanently: large rules reset temporarily and resume once memory frees.
+        if tenant_total > MAX_TENANT_STATE_BYTES && new_bytes > SMALL_RULE_STATE_BYTES {
+            let msg = format!(
+                "stateful rule temporarily reset due to tenant memory cap ({tenant_total} > {MAX_TENANT_STATE_BYTES} bytes)"
+            );
+            self.inner.state.write().clear();
+            self.release_tracked();
+            tracing::warn!(error = %msg, "stateful rule reset due to tenant memory pressure");
+            return Err(msg);
+        }
+        if global_total > MAX_BROKER_STATE_BYTES && new_bytes > SMALL_RULE_STATE_BYTES {
+            let msg = format!(
+                "stateful rule temporarily reset due to broker memory cap ({global_total} > {MAX_BROKER_STATE_BYTES} bytes)"
+            );
+            self.inner.state.write().clear();
+            self.release_tracked();
+            tracing::warn!(error = %msg, "stateful rule reset due to broker memory pressure");
+            return Err(msg);
+        }
+        Ok(())
+    }
+}
+
+fn subtract_sat(counter: &AtomicUsize, amount: usize) {
+    let mut cur = counter.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(amount);
+        match counter.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// Fast, allocation-free estimate of a 64-bit `serde_json::Value` footprint in bytes.
+pub(crate) fn estimate_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 24,
+        Value::String(s) => 24usize.saturating_add(s.len()),
+        Value::Array(items) => items
+            .iter()
+            .map(estimate_value_bytes)
+            .fold(24usize, usize::saturating_add),
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| {
+                48usize
+                    .saturating_add(k.len())
+                    .saturating_add(estimate_value_bytes(v))
+            })
+            .fold(24usize, usize::saturating_add),
+    }
+}
+
 /// Evaluate one standard-dialect `SELECT` statement against one record.
 ///
 /// Returns `Ok(None)` when `WHERE` filters the row out or division by zero
 /// drops the row, `Ok(Some(row))` on match, or `Err(msg)` when a function
-/// raises a runtime evaluation error.
+/// raises a runtime evaluation error or hits the per-rule/tenant/broker state cap.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_std_select(
     stmt: &SelectStmt,
     record: &Map<String, Value>,
@@ -148,6 +613,8 @@ pub(crate) fn eval_std_select(
     has_wildcard: bool,
     explicit_keys: &[String],
     payload_is_object: bool,
+    analytic_state: Option<&mut BoundedAnalyticState>,
+    msg_bytes: usize,
 ) -> Result<Option<Value>, String> {
     if crate::std_eval_sql::can_eval(stmt) {
         return crate::std_eval_sql::eval_std_select(
@@ -159,6 +626,25 @@ pub(crate) fn eval_std_select(
             explicit_keys,
             payload_is_object,
         );
+    }
+    if let Some(state) = analytic_state {
+        if let Some(err) = state.cap_error.as_ref() {
+            return Err(err.clone());
+        }
+        let eval_res =
+            Evaluator::eval_select_filtered_stateful_fallible(stmt, record, &state.inner);
+        let stdlib_failed = stdlib::current_eval_failed();
+        state.check_and_latch(msg_bytes)?;
+        let projected = eval_res?;
+        if stdlib_failed {
+            return Err(eval_error_message());
+        }
+        let _ = payload_is_object;
+        return Ok(projected.map(|row| {
+            let mut map: Map<String, Value> = row.into_iter().collect();
+            strip_injected_keys(&mut map, has_wildcard, explicit_keys, injected, false);
+            Value::Object(map)
+        }));
     }
     if uses_engine_select(stmt) {
         let projected = Evaluator::eval_select(stmt, record);

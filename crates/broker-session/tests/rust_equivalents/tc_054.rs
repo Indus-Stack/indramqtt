@@ -37,6 +37,7 @@ fn make_inflight(packet_id: u16, topic: &str, payload: &'static [u8]) -> Infligh
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }
 }
 
@@ -63,6 +64,7 @@ fn make_queued(topic: &str, qos: QoS, payload: &'static [u8]) -> QueuedMessage {
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 

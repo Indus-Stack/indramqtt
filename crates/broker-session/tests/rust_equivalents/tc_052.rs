@@ -62,6 +62,7 @@ fn outbound_qos1_entry(packet_id: u16, topic: &str, payload: &'static [u8]) -> I
         publish_at_ms: None,
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }
 }
 

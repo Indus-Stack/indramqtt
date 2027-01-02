@@ -92,6 +92,7 @@ fn make_queued(topic: &str, qos: QoS, retain: bool, payload: String) -> QueuedMe
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 

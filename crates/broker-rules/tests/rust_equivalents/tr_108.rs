@@ -86,10 +86,7 @@ fn add_event_select_all_rule(engine: &RuleEngine, source: &str, out_topic: &str)
 
 async fn drain_events(engine: &RuleEngine, sink: &Arc<RecordingSink>) -> Vec<(String, Value)> {
     let sink_obj: Arc<dyn BrokerSink> = sink.clone();
-    let probe = Topic::new("probe/event-drain").expect("probe topic");
-    let _ = engine
-        .dispatch_ingress(&probe, &Bytes::new(), QoS::AtMostOnce, &sink_obj)
-        .await;
+    engine.drain_events_with_sink(&sink_obj).await;
     sink.drain_rows()
 }
 

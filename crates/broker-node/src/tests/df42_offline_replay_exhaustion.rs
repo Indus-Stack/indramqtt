@@ -25,6 +25,7 @@ fn replay_queued_offline_locked_id_exhaustion() {
             publish_at_ms: Some(Instant::now().elapsed().as_millis() as u64),
             message_expiry_interval: None,
             v5_props: broker_session::StoredV5Props::default(),
+            from_rule: false,
         };
         let _ = session.track_inflight_or_spill(entry);
     }
@@ -40,6 +41,7 @@ fn replay_queued_offline_locked_id_exhaustion() {
         publish_at_ms: Some(Instant::now().elapsed().as_millis() as u64),
         message_expiry_interval: None,
         v5_props: broker_session::StoredV5Props::default(),
+        from_rule: false,
     };
     let _ = session.track_inflight_or_spill(spill_entry);
 

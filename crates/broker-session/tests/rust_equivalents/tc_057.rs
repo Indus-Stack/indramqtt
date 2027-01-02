@@ -127,6 +127,7 @@ fn make_queued_message(topic: &str, payload: &'static [u8]) -> QueuedMessage {
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 
@@ -141,6 +142,7 @@ fn make_inflight_message(packet_id: u16, topic: &str, payload: &'static [u8]) ->
         publish_at_ms: Some(now_ms()),
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }
 }
 

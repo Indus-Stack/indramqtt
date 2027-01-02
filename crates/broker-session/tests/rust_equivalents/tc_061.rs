@@ -187,6 +187,7 @@ fn make_queued(
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 
@@ -201,6 +202,7 @@ fn make_inflight(packet_id: u16, topic: &str, payload: &'static [u8]) -> Infligh
         publish_at_ms: Some(now_ms()),
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }
 }
 
@@ -571,6 +573,7 @@ fn tc_061_empty_mqueue_handoff_stays_empty_and_uses_target_cap() {
                 message_expiry_interval: None,
                 v5_props: StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
         ));
     }

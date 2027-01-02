@@ -46,6 +46,7 @@ fn inflight_entry(packet_id: u16) -> InflightMessage {
         publish_at_ms: Some(now_ms()),
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }
 }
 
@@ -350,6 +351,7 @@ fn tc_051_packet_id_exhaustion_returns_none_without_hanging() {
             publish_at_ms: Some(now_ms()),
             message_expiry_interval: None,
             v5_props: StoredV5Props::default(),
+            from_rule: false,
         };
         assert!(
             matches!(
@@ -371,6 +373,7 @@ fn tc_051_packet_id_exhaustion_returns_none_without_hanging() {
         publish_at_ms: Some(now_ms()),
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     };
     assert_eq!(
         session.track_inflight_or_spill(spill_entry),

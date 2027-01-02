@@ -107,6 +107,7 @@ fn make_queued(
         message_expiry_interval,
         v5_props: StoredV5Props::default(),
         shared_group: shared_group.map(Arc::from),
+        from_rule: false,
     }
 }
 
@@ -127,6 +128,7 @@ fn make_inflight(
         publish_at_ms,
         message_expiry_interval,
         v5_props: StoredV5Props::default(),
+        from_rule: false,
     }
 }
 

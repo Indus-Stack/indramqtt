@@ -369,19 +369,30 @@ pub(crate) fn mv02b_bulk_reply(body: &[u8]) -> Vec<u8> {
 pub(crate) struct Mv02bFake {
     pub(crate) port: u16,
     pub(crate) received: std::sync::Arc<std::sync::Mutex<Vec<Mv02bCaptured>>>,
-    pub(crate) _task: tokio::task::JoinHandle<()>,
+    pub(crate) _task: Option<tokio::task::JoinHandle<()>>,
 }
 
 #[cfg(test)]
 impl Drop for Mv02bFake {
     #[cfg(test)]
     fn drop(&mut self) {
-        self._task.abort();
+        if let Some(task) = self._task.take() {
+            task.abort();
+        }
     }
 }
 
 #[cfg(test)]
 impl Mv02bFake {
+    /// Abort the accept loop and await its exit so the port is closed before
+    /// the caller sends the down-server request.
+    #[cfg(test)]
+    pub(crate) async fn shutdown(mut self) {
+        if let Some(task) = self._task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
     #[cfg(test)]
     pub(crate) async fn start(status: u16, body: &'static str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -501,7 +512,7 @@ impl Mv02bFake {
         Self {
             port,
             received,
-            _task: task,
+            _task: Some(task),
         }
     }
 

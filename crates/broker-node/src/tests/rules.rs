@@ -528,6 +528,7 @@ async fn rq04_publish(shared: &Shared, conn_id: u64, seq: u64, topic: &str, payl
     let frame = publish_frame(conn_id, seq, meta, bytes);
     let (_, deliveries) = apply_publish(&frame, shared).await;
     route_publish_out_deliveries(shared, &frame, deliveries);
+    shared.engine.drain_events_with_sink(&shared.sink).await;
 }
 
 /// Encode one `UnsubscribeIn` frame. Mirrors the edge contract.
@@ -1157,5 +1158,433 @@ async fn subscribe_router_full_0x97_does_not_leave_deferred_retained() {
         session.pending_retained_len(),
         0,
         "rejected 0x97 subscribe must not leave orphaned deferred retained entries"
+    );
+}
+
+async fn wait_for_outputs(
+    shared: &Shared,
+    conn_id: u64,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<BrokerFrame>,
+    out_topic: &str,
+    want: usize,
+) -> Vec<serde_json::Value> {
+    let mut got = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    while got.len() < want && tokio::time::Instant::now() < deadline {
+        got.extend(rq04_collect_outputs(shared, conn_id, rx, out_topic));
+        if got.len() >= want {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    got
+}
+
+#[tokio::test]
+async fn disconnect_event_delivers_without_any_publish_in_under_one_second() {
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+    let mut rx = rq04_mailbox(&shared, 5100);
+    rq04_bind(&shared, 5100, 1, "alert-watcher").await;
+    rq04_subscribe(&shared, 5100, 2, "alert-watcher", "alerts/disc").await;
+
+    let _target_rx = rq04_mailbox(&shared, 5101);
+    rq04_bind(&shared, 5101, 1, "target-dev").await;
+
+    shared
+        .engine
+        .create_rule(
+            "disc-no-pub".to_string(),
+            TopicFilter::new("$events/client_disconnected").unwrap(),
+            Some(r#"SELECT clientid, reason FROM "$events/client_disconnected""#.to_string()),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("alerts/disc").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    // Disconnect target-dev with NO publish anywhere.
+    apply_unbind(&unbind_frame(5101, 2, "target-dev"), &shared);
+
+    let outs = wait_for_outputs(&shared, 5100, &mut rx, "alerts/disc", 1).await;
+    assert_eq!(outs.len(), 1, "expected disconnect alert without publish");
+    assert_eq!(outs[0]["clientid"], "target-dev");
+}
+
+#[tokio::test]
+async fn two_tenant_event_rules_isolated_and_global_gets_both() {
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+
+    // Watchers in tenant-a, tenant-b, and default (global).
+    let mut rx_a = rq04_mailbox(&shared, 5201);
+    let mut rx_b = rq04_mailbox(&shared, 5202);
+    let mut rx_g = rq04_mailbox(&shared, 5203);
+
+    rq04_bind(&shared, 5201, 1, "watch-a").await;
+    shared
+        .sessions
+        .get("watch-a")
+        .unwrap()
+        .set_tenant_id("tenant-a".to_string());
+    rq04_subscribe(&shared, 5201, 2, "watch-a", "evt/a").await;
+
+    rq04_bind(&shared, 5202, 1, "watch-b").await;
+    shared
+        .sessions
+        .get("watch-b")
+        .unwrap()
+        .set_tenant_id("tenant-b".to_string());
+    rq04_subscribe(&shared, 5202, 2, "watch-b", "evt/b").await;
+
+    rq04_bind(&shared, 5203, 1, "watch-g").await;
+    rq04_subscribe(&shared, 5203, 2, "watch-g", "evt/g").await;
+
+    let evt_filter = TopicFilter::new("$events/client_disconnected").unwrap();
+    let sql = Some(r#"SELECT clientid FROM "$events/client_disconnected""#.to_string());
+    shared
+        .engine
+        .create_rule_in_tenant(
+            "tenant-a".to_string(),
+            "disc-a".to_string(),
+            evt_filter.clone(),
+            sql.clone(),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/a").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    shared
+        .engine
+        .create_rule_in_tenant(
+            "tenant-b".to_string(),
+            "disc-b".to_string(),
+            evt_filter.clone(),
+            sql.clone(),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/b").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+    shared
+        .engine
+        .create_rule_in_tenant(
+            "default".to_string(),
+            "disc-g".to_string(),
+            evt_filter,
+            sql,
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/g").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    // Ensure target sessions exist in tenant-a and tenant-b with distinct cids.
+    shared.engine.fire_client_disconnected_in_tenant(
+        "tenant-a",
+        broker_rules::ClientDisconnectedEvent {
+            client_id: "cid-t-a".to_string(),
+            username: Some("u-a".to_string()),
+            peerhost: Some("10.0.1.1".to_string()),
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+    shared.engine.fire_client_disconnected_in_tenant(
+        "tenant-b",
+        broker_rules::ClientDisconnectedEvent {
+            client_id: "cid-t-b".to_string(),
+            username: Some("u-b".to_string()),
+            peerhost: Some("10.0.2.1".to_string()),
+            reason: "normal".to_string(),
+            disconnect_code: None,
+        },
+    );
+
+    let a_outs = wait_for_outputs(&shared, 5201, &mut rx_a, "evt/a", 1).await;
+    let b_outs = wait_for_outputs(&shared, 5202, &mut rx_b, "evt/b", 1).await;
+    let g_outs = wait_for_outputs(&shared, 5203, &mut rx_g, "evt/g", 2).await;
+
+    assert_eq!(a_outs.len(), 1);
+    assert_eq!(a_outs[0]["clientid"], "cid-t-a");
+    assert_eq!(b_outs.len(), 1);
+    assert_eq!(b_outs[0]["clientid"], "cid-t-b");
+    let mut g_cids: Vec<&str> = g_outs
+        .iter()
+        .map(|v| v["clientid"].as_str().unwrap())
+        .collect();
+    g_cids.sort();
+    assert_eq!(g_cids, vec!["cid-t-a", "cid-t-b"]);
+}
+
+#[tokio::test]
+async fn rule_republish_does_not_fire_acked_dropped_or_delivery_dropped() {
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+    let mut watch_rx = rq04_mailbox(&shared, 5300);
+    rq04_bind(&shared, 5300, 1, "sub-live").await;
+    rq04_subscribe(&shared, 5300, 2, "sub-live", "out/rule").await;
+    // Also subscribe a detached clean session on `out/rule` (would fire message_dropped).
+    let _clean_rx = rq04_mailbox(&shared, 5301);
+    rq04_bind(&shared, 5301, 1, "sub-clean").await;
+    rq04_subscribe(&shared, 5301, 2, "sub-clean", "out/rule").await;
+    let _ = shared.sessions.unbind_connection("sub-clean", 5301);
+
+    // Event rules watching acked, dropped, and delivery_dropped.
+    for (id, src, out) in [
+        ("watch-ack", "$events/message_acked", "evt/ack"),
+        ("watch-drop", "$events/message_dropped", "evt/drop"),
+        ("watch-ddrop", "$events/delivery_dropped", "evt/ddrop"),
+    ] {
+        shared
+            .engine
+            .create_rule(
+                id.to_string(),
+                TopicFilter::new(src).unwrap(),
+                Some(format!(r#"SELECT topic FROM "{src}""#)),
+                true,
+                vec![broker_rules::RuleAction::Republish {
+                    topic: Topic::new(out).unwrap(),
+                    qos: QoS::AtMostOnce,
+                }],
+            )
+            .unwrap();
+    }
+
+    // Rule republishing QoS 1 to out/rule from in/trigger.
+    shared
+        .engine
+        .create_rule(
+            "repub-q1".to_string(),
+            TopicFilter::new("in/trigger").unwrap(),
+            Some(r#"SELECT v FROM "in/trigger""#.to_string()),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("out/rule").unwrap(),
+                qos: QoS::AtLeastOnce,
+            }],
+        )
+        .unwrap();
+
+    // Publish into in/trigger; rule republishes to out/rule via InMemoryBrokerSink::fan_out.
+    shared
+        .sink
+        .publish_in_tenant(
+            "default",
+            Topic::new("out/rule").unwrap(),
+            Bytes::from_static(br#"{"v":1}"#),
+            QoS::AtLeastOnce,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Simulate PUBACK from sub-live for its QoS 1 rule-originated inflight entry.
+    let pid = shared
+        .sessions
+        .get("sub-live")
+        .unwrap()
+        .inflight
+        .read()
+        .front()
+        .map(|m| m.packet_id)
+        .unwrap_or(0);
+    if pid != 0 {
+        let puback = BrokerFrame::new(
+            OpCode::PubAckIn,
+            5300,
+            3,
+            Bytes::from(pid.to_be_bytes().to_vec()),
+            Bytes::new(),
+        )
+        .unwrap();
+        apply_puback(&puback, &shared);
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        rq04_collect_outputs(&shared, 5300, &mut watch_rx, "evt/ack").is_empty(),
+        "rule republish must not fire message_acked"
+    );
+    assert!(
+        rq04_collect_outputs(&shared, 5300, &mut watch_rx, "evt/drop").is_empty(),
+        "rule republish must not fire message_dropped"
+    );
+    assert!(
+        rq04_collect_outputs(&shared, 5300, &mut watch_rx, "evt/ddrop").is_empty(),
+        "rule republish must not fire delivery_dropped"
+    );
+}
+
+#[tokio::test]
+async fn validate_republish_failure_does_not_fire_schema_validation_failed_event() {
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+    let mut watch_rx = rq04_mailbox(&shared, 5400);
+    rq04_bind(&shared, 5400, 1, "sv-watcher").await;
+    rq04_subscribe(&shared, 5400, 2, "sv-watcher", "evt/sv").await;
+
+    shared
+        .engine
+        .create_rule(
+            "watch-sv".to_string(),
+            TopicFilter::new("$events/schema_validation_failed").unwrap(),
+            Some(r#"SELECT topic FROM "$events/schema_validation_failed""#.to_string()),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/sv").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    // Register a failing SQL validation on topic `sv/fail`.
+    let store = broker_api::v5::schema_validation::SchemaValidationStore::global();
+    let vname = "rev159-no-loop";
+    let _ = store.create(broker_api::v5::schema_validation::ValidationPayload {
+        name: vname.to_string(),
+        topics: vec!["sv/fail".to_string()],
+        checks: vec![broker_api::v5::schema_validation::ValidationCheck {
+            check_type: "sql".to_string(),
+            sql: Some("payload.must_exist = true".to_string()),
+            schema: None,
+            message_type: None,
+        }],
+        strategy: "all_pass".to_string(),
+        failure_action: "drop".to_string(),
+        enable: true,
+        description: None,
+        log_failure: None,
+        tags: vec![],
+    });
+
+    let before_failed = shared.metrics.snapshot().validation_failed;
+    let res = crate::schema_validation::validate_republish(
+        "default",
+        "sv/fail",
+        br#"{"wrong":true}"#,
+        &shared.metrics,
+        &shared.engine,
+    )
+    .await;
+    assert!(
+        res.is_err(),
+        "invalid republish payload must fail validation"
+    );
+    assert_eq!(
+        shared.metrics.snapshot().validation_failed,
+        before_failed + 1,
+        "validation_failed metric must still increment"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        rq04_collect_outputs(&shared, 5400, &mut watch_rx, "evt/sv").is_empty(),
+        "validate_republish must not fire $events/schema_validation_failed"
+    );
+    let _ = store.delete(vname);
+}
+
+#[tokio::test]
+async fn queued_rule_message_ack_with_receive_max_one_does_not_fire_message_acked() {
+    let shared = test_shared();
+    shared.engine.start_event_drain_task();
+    let mut watch_rx = rq04_mailbox(&shared, 5500);
+    rq04_bind(&shared, 5500, 1, "sub-rm1").await;
+    {
+        let sess = shared.sessions.get("sub-rm1").unwrap();
+        sess.set_protocol_version(5);
+        sess.set_client_receive_maximum(1);
+    }
+    let sub_frame = subscribe_frame(
+        5500,
+        2,
+        encode_subscribe_meta(1, "sub-rm1", &[("out/rm1", 1)]),
+    );
+    apply_subscribe(&sub_frame, &shared)
+        .await
+        .0
+        .expect("QoS 1 subscribe replies");
+    rq04_subscribe(&shared, 5500, 3, "sub-rm1", "evt/rm1-ack").await;
+
+    shared
+        .engine
+        .create_rule(
+            "watch-rm1-ack".to_string(),
+            TopicFilter::new("$events/message_acked").unwrap(),
+            Some(r#"SELECT topic FROM "$events/message_acked""#.to_string()),
+            true,
+            vec![broker_rules::RuleAction::Republish {
+                topic: Topic::new("evt/rm1-ack").unwrap(),
+                qos: QoS::AtMostOnce,
+            }],
+        )
+        .unwrap();
+
+    // Deliver two QoS 1 rule-originated messages; message 1 fills the Receive
+    // Maximum = 1 window, message 2 must queue in live_mqueue with from_rule = true.
+    for msg in [br#"{"n":1}"#, br#"{"n":2}"#] {
+        shared
+            .sink
+            .publish_in_tenant(
+                "default",
+                Topic::new("out/rm1").unwrap(),
+                Bytes::from_static(msg),
+                QoS::AtLeastOnce,
+                false,
+            )
+            .await
+            .unwrap();
+    }
+
+    let sess = shared.sessions.get("sub-rm1").unwrap();
+    assert_eq!(
+        sess.offline_len(),
+        1,
+        "second QoS 1 message must be queued when receive window (1) is full"
+    );
+
+    // ACK message 1, which replays the queued message 2 into inflight.
+    let pid1 = sess.inflight.read().front().unwrap().packet_id;
+    let puback1 = BrokerFrame::new(
+        OpCode::PubAckIn,
+        5500,
+        4,
+        Bytes::from(pid1.to_be_bytes().to_vec()),
+        Bytes::new(),
+    )
+    .unwrap();
+    apply_puback(&puback1, &shared);
+
+    // ACK the replayed rule-originated message 2.
+    let pid2 = sess
+        .inflight
+        .read()
+        .front()
+        .expect("queued rule message must move to inflight after first PUBACK")
+        .packet_id;
+    assert_ne!(pid2, pid1);
+    let puback2 = BrokerFrame::new(
+        OpCode::PubAckIn,
+        5500,
+        5,
+        Bytes::from(pid2.to_be_bytes().to_vec()),
+        Bytes::new(),
+    )
+    .unwrap();
+    apply_puback(&puback2, &shared);
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        rq04_collect_outputs(&shared, 5500, &mut watch_rx, "evt/rm1-ack").is_empty(),
+        "acking queued rule message under receive maximum 1 must not fire message_acked"
     );
 }

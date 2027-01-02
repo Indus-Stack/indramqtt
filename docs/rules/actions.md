@@ -40,6 +40,8 @@ Create a rule through `POST /api/v1/rules` with `name`, `topic_filter`, an optio
 
 Templates in the `republish` function use `${name}` placeholders. Available names are the result-row fields with dotted paths, plus `payload` for the raw payload, `topic` for the input topic, `qos`, and `retain`. A missing variable in `payload` renders as `undefined`. A missing variable in `topic` is an error. A missing `qos` gives 0. Each template holds at most 65536 bytes.
 
+A republish action sends the message to subscribers only and does not trigger other rules, which prevents loops.
+
 ## Tested example
 
 This rule filters hot readings and republishes them. A subscriber on `docs/out` receives the publish sent to `docs/in`.

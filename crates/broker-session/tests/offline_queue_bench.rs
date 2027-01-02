@@ -39,6 +39,7 @@ fn offline_queue_disconnect_reconnect_bench() {
                 message_expiry_interval: None,
                 v5_props: broker_session::StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             },
             None,
         );

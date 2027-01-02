@@ -323,6 +323,9 @@ pub struct StreamEvent {
     pub payload: Bytes,
     pub timestamp_millis: i64,
     pub client_id: Option<String>,
+    /// Tenant of the client that produced this event. `None` normalizes to
+    /// the default tenant.
+    pub tenant: Option<String>,
 }
 
 impl StreamEvent {
@@ -336,8 +339,95 @@ impl StreamEvent {
             payload,
             timestamp_millis,
             client_id: None,
+            tenant: None,
         }
     }
+}
+
+/// Per-tenant event cap so a reconnect storm in one tenant cannot fill the
+/// shared event queue for other tenants.
+pub const EVENT_QUEUE_PER_TENANT_CAP: usize = 128;
+
+/// Hard global ceiling across all tenants in the event queue.
+pub const EVENT_QUEUE_TOTAL_CAP: usize = 4096;
+
+/// Maximum number of tenants whose events may execute concurrently.
+/// At most one event runs per tenant at a time to preserve per-tenant order.
+pub const EVENT_DRAIN_CONCURRENCY: usize = 32;
+
+/// Bounded, round-robin fair queue for rule event sources (`$events/*`).
+/// One tenant hitting `EVENT_QUEUE_PER_TENANT_CAP` drops only its own newest
+/// events; dequeue rotates across tenants so no noisy tenant starves others.
+#[derive(Default)]
+struct PerTenantEventQueue {
+    queues: HashMap<String, VecDeque<StreamEvent>>,
+    order: VecDeque<String>,
+    total_len: usize,
+}
+
+impl PerTenantEventQueue {
+    fn try_push(&mut self, tenant: &str, mut event: StreamEvent) -> bool {
+        if self.total_len >= EVENT_QUEUE_TOTAL_CAP {
+            return false;
+        }
+        let tenant_key = normalize_event_tenant(Some(tenant));
+        let queue = self.queues.entry(tenant_key.to_string()).or_default();
+        if queue.len() >= EVENT_QUEUE_PER_TENANT_CAP {
+            return false;
+        }
+        let was_empty = queue.is_empty();
+        event.tenant = Some(tenant_key.to_string());
+        queue.push_back(event);
+        self.total_len += 1;
+        if was_empty {
+            self.order.push_back(tenant_key.to_string());
+        }
+        true
+    }
+
+    fn try_dequeue_excluding(
+        &mut self,
+        excluded: &HashSet<String>,
+    ) -> Option<(String, StreamEvent)> {
+        let len = self.order.len();
+        for _ in 0..len {
+            let Some(tenant_key) = self.order.pop_front() else {
+                break;
+            };
+            if excluded.contains(&tenant_key) {
+                self.order.push_back(tenant_key);
+                continue;
+            }
+            let Some(queue) = self.queues.get_mut(&tenant_key) else {
+                continue;
+            };
+            let Some(event) = queue.pop_front() else {
+                self.queues.remove(&tenant_key);
+                continue;
+            };
+            self.total_len = self.total_len.saturating_sub(1);
+            if queue.is_empty() {
+                self.queues.remove(&tenant_key);
+            } else {
+                self.order.push_back(tenant_key.clone());
+            }
+            return Some((tenant_key, event));
+        }
+        None
+    }
+
+    fn try_dequeue(&mut self) -> Option<StreamEvent> {
+        let empty = HashSet::new();
+        self.try_dequeue_excluding(&empty).map(|(_, e)| e)
+    }
+}
+
+#[inline]
+fn normalize_event_tenant(tenant: Option<&str>) -> &str {
+    tenant
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or("default")
 }
 
 #[async_trait]
@@ -1035,6 +1125,17 @@ pub struct Rule {
     /// survive the wildcard strip.
     #[serde(skip_serializing)]
     pub std_explicit_keys: Vec<String>,
+    /// Cached at compile time: true when the rule SQL uses any stateful
+    /// analytic function (`acc_*`, `lag`, `had_changed`, `changed_col`,
+    /// `changed_cols`). Lets stateless rules skip the state map completely.
+    #[serde(skip_serializing)]
+    pub has_stateful_fn: bool,
+    /// Bounded per-rule state owned directly by this `Rule`. Replacing or
+    /// deleting the rule or tenant drops the `Rule` and its state so an
+    /// in-flight evaluation on the old `Arc<Rule>` can never recreate state
+    /// for a new or deleted rule.
+    #[serde(skip_serializing)]
+    pub(crate) analytic_state: Option<Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>,
     pub tier: RuleTier,
     pub enabled: bool,
     pub actions: Vec<RuleAction>,
@@ -1453,6 +1554,16 @@ pub struct RuleEngine {
     ingress_sender: StreamSender,
     /// One live rule task per windowed rule (see [`RuleTask`]).
     rule_tasks: RwLock<HashMap<String, RuleTask>>,
+    /// Shared per-tenant and broker-wide byte counters for stateful rule state.
+    state_accounting: std_eval::StateByteAccounting,
+    /// Bounded, round-robin fair queue for `$events/*` records isolated per tenant.
+    event_queue: parking_lot::Mutex<PerTenantEventQueue>,
+    /// Wake signal for the background event-drain task.
+    event_notify: Arc<tokio::sync::Notify>,
+    /// Guards against spawning duplicate background event-drain tasks.
+    event_drain_started: AtomicBool,
+    /// Total `$events/*` records dropped because the tenant or global cap was reached.
+    event_dropped_total: AtomicU64,
     /// Windowed ingress records dropped because runtime admission failed
     /// (the rule task closed mid-admission). Counted with a warning; bus
     /// backpressure awaits capacity instead of dropping on full.
@@ -1500,6 +1611,12 @@ pub struct RuleEngine {
     /// `set_rule_enabled` and `seed_from_snapshot`. Its length is
     /// [`EventSource`]'s variant count, not a second hardcoded number.
     event_flags: [AtomicBool; EventSource::COUNT],
+    /// Bitmask of event sources selected by enabled default-tenant (global) rules.
+    global_event_mask: std::sync::atomic::AtomicU16,
+    /// Bitmask of event sources selected by any enabled rule in any tenant.
+    any_event_mask: std::sync::atomic::AtomicU16,
+    /// Per-tenant event-source bitmasks for non-default tenants.
+    tenant_event_masks: RwLock<HashMap<String, u16>>,
     /// Aggregate drain gate (RQ-04): true when at least one event source is
     /// selected by an enabled rule. Lets `dispatch_ingress` skip the
     /// event-queue drain on the publish hot path with one relaxed load and
@@ -1935,6 +2052,11 @@ impl RuleEngine {
             stream_bus,
             ingress_sender,
             rule_tasks: RwLock::new(HashMap::new()),
+            state_accounting: std_eval::StateByteAccounting::new(),
+            event_queue: parking_lot::Mutex::new(PerTenantEventQueue::default()),
+            event_notify: Arc::new(tokio::sync::Notify::new()),
+            event_drain_started: AtomicBool::new(false),
+            event_dropped_total: AtomicU64::new(0),
             window_executor: RwLock::new(None),
             runtime_feed_dropped: AtomicU64::new(0),
             window_channel_depth: AtomicUsize::new(window_channel_depth.max(1)),
@@ -1947,6 +2069,9 @@ impl RuleEngine {
             transforms: Arc::new(arc_swap::ArcSwap::from(Arc::new(Vec::new()))),
             transform_metrics,
             event_flags: std::array::from_fn(|_| AtomicBool::new(false)),
+            global_event_mask: std::sync::atomic::AtomicU16::new(0),
+            any_event_mask: std::sync::atomic::AtomicU16::new(0),
+            tenant_event_masks: RwLock::new(HashMap::new()),
             event_any_selected: AtomicBool::new(false),
         }
     }
@@ -1990,6 +2115,11 @@ impl RuleEngine {
             stream_bus,
             ingress_sender,
             rule_tasks: RwLock::new(HashMap::new()),
+            state_accounting: std_eval::StateByteAccounting::new(),
+            event_queue: parking_lot::Mutex::new(PerTenantEventQueue::default()),
+            event_notify: Arc::new(tokio::sync::Notify::new()),
+            event_drain_started: AtomicBool::new(false),
+            event_dropped_total: AtomicU64::new(0),
             window_executor: RwLock::new(None),
             runtime_feed_dropped: AtomicU64::new(0),
             window_channel_depth: AtomicUsize::new(window_channel_depth.max(1)),
@@ -2002,6 +2132,9 @@ impl RuleEngine {
             transforms: Arc::new(arc_swap::ArcSwap::from(Arc::new(Vec::new()))),
             transform_metrics,
             event_flags: std::array::from_fn(|_| AtomicBool::new(false)),
+            global_event_mask: std::sync::atomic::AtomicU16::new(0),
+            any_event_mask: std::sync::atomic::AtomicU16::new(0),
+            tenant_event_masks: RwLock::new(HashMap::new()),
             event_any_selected: AtomicBool::new(false),
         }
     }
@@ -2461,6 +2594,18 @@ impl RuleEngine {
             _ => RuleTier::Community,
         };
         let std_topic_filters = compile_std_topic_filters(&std_sources);
+        let has_stateful_fn = parsed_query
+            .as_ref()
+            .is_some_and(std_eval::stmt_has_stateful_fn);
+        let analytic_state = has_stateful_fn.then(|| {
+            let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
+            let fn_count = parsed_query
+                .as_ref()
+                .map_or(1, std_eval::count_stateful_fns);
+            Arc::new(parking_lot::Mutex::new(
+                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr, fn_count),
+            ))
+        });
         let rule = Rule {
             id: id.clone(),
             name,
@@ -2475,6 +2620,8 @@ impl RuleEngine {
             std_topic_filters,
             std_has_wildcard,
             std_explicit_keys,
+            has_stateful_fn,
+            analytic_state,
             tier,
             enabled,
             actions,
@@ -2648,6 +2795,9 @@ impl RuleEngine {
         for flag in &self.event_flags {
             flag.store(false, Ordering::Relaxed);
         }
+        self.global_event_mask.store(0, Ordering::Relaxed);
+        self.any_event_mask.store(0, Ordering::Relaxed);
+        self.tenant_event_masks.write().clear();
         self.event_any_selected.store(false, Ordering::Relaxed);
         for entry in &conf.rules {
             let topic_filter = TopicFilter::new(&entry.topic_filter).map_err(|e| {
@@ -2938,6 +3088,29 @@ impl RuleEngine {
             )));
         }
         let std_topic_filters = compile_std_topic_filters(&std_sources);
+        let has_stateful_fn = parsed_query
+            .as_ref()
+            .is_some_and(std_eval::stmt_has_stateful_fn);
+        // Preserve live stateful rule state when only metadata/enabled/actions
+        // changed; reset when `sql_query` or `topic_filter` changes, or when
+        // the existing state latched a permanent per-rule `cap_error`.
+        let old_capped = old
+            .analytic_state
+            .as_ref()
+            .is_some_and(|s| s.lock().cap_error.is_some());
+        let analytic_state = if !has_stateful_fn {
+            None
+        } else if old.sql_query == sql_query && old.topic_filter == topic_filter && !old_capped {
+            old.analytic_state.clone()
+        } else {
+            let (tenant_ctr, global_ctr) = self.state_accounting.handles(&tenant);
+            let fn_count = parsed_query
+                .as_ref()
+                .map_or(1, std_eval::count_stateful_fns);
+            Some(Arc::new(parking_lot::Mutex::new(
+                std_eval::BoundedAnalyticState::new(tenant_ctr, global_ctr, fn_count),
+            )))
+        };
         let rule = Rule {
             id: id.to_string(),
             name,
@@ -2952,6 +3125,8 @@ impl RuleEngine {
             std_topic_filters,
             std_has_wildcard,
             std_explicit_keys,
+            has_stateful_fn,
+            analytic_state,
             tier,
             enabled,
             actions,
@@ -3024,17 +3199,34 @@ impl RuleEngine {
     /// Runs on rule mutations only, never on the publish path.
     fn refresh_event_flags(&self) {
         let mut selected = [false; EventSource::COUNT];
+        let mut global_mask = 0u16;
+        let mut any_mask = 0u16;
+        let mut tenant_masks: HashMap<String, u16> = HashMap::new();
         {
             let rules = self.rules.read();
             for rule in rules.values() {
                 if !rule.enabled {
                     continue;
                 }
+                let mut rule_mask = 0u16;
+                if let Some(es) = EventSource::parse(rule.topic_filter.as_str()) {
+                    selected[es as usize] = true;
+                    rule_mask |= 1u16 << (es as u16);
+                }
                 for source in &rule.std_sources {
                     if let StdSource::Event(name) = source {
                         if let Some(es) = EventSource::parse(name) {
                             selected[es as usize] = true;
+                            rule_mask |= 1u16 << (es as u16);
                         }
+                    }
+                }
+                if rule_mask != 0 {
+                    any_mask |= rule_mask;
+                    if rule.tenant == "default" {
+                        global_mask |= rule_mask;
+                    } else {
+                        *tenant_masks.entry(rule.tenant.clone()).or_insert(0) |= rule_mask;
                     }
                 }
             }
@@ -3042,6 +3234,9 @@ impl RuleEngine {
         for (flag, on) in self.event_flags.iter().zip(selected) {
             flag.store(on, Ordering::Relaxed);
         }
+        self.global_event_mask.store(global_mask, Ordering::Relaxed);
+        self.any_event_mask.store(any_mask, Ordering::Relaxed);
+        *self.tenant_event_masks.write() = tenant_masks;
         self.event_any_selected
             .store(selected.iter().any(|b| *b), Ordering::Relaxed);
     }
@@ -3053,6 +3248,24 @@ impl RuleEngine {
         self.event_flags[source as usize].load(Ordering::Relaxed)
     }
 
+    /// Check whether any enabled rule in `tenant` (or global `default`)
+    /// selects `source`. Fast-rejects with two atomic loads when unused.
+    #[inline]
+    pub fn is_event_source_selected_for_tenant(&self, tenant: &str, source: EventSource) -> bool {
+        let bit = 1u16 << (source as u16);
+        if self.global_event_mask.load(Ordering::Relaxed) & bit != 0 {
+            return true;
+        }
+        if self.any_event_mask.load(Ordering::Relaxed) & bit == 0 {
+            return false;
+        }
+        let key = normalize_event_tenant(Some(tenant));
+        self.tenant_event_masks
+            .read()
+            .get(key)
+            .is_some_and(|m| m & bit != 0)
+    }
+
     /// True when at least one enabled rule selects any event source.
     /// Public so the kernel skips all event work on the publish path
     /// with one relaxed load when no event rule exists.
@@ -3061,14 +3274,113 @@ impl RuleEngine {
         self.event_any_selected.load(Ordering::Relaxed)
     }
 
-    /// Build and fire an event record for the given source.
-    /// Returns early if no rule selects this source (zero cost).
-    /// The `build_record` closure is only called when the flag is set.
-    fn fire_event<F>(&self, source: EventSource, build_record: F)
+    /// Total `$events/*` records dropped by the bounded per-tenant event queue.
+    pub fn event_queue_dropped(&self) -> u64 {
+        self.event_dropped_total.load(Ordering::Relaxed)
+    }
+
+    /// Current estimated stateful-rule memory usage in bytes (broker-wide).
+    pub fn stateful_global_bytes(&self) -> usize {
+        self.state_accounting.global_bytes()
+    }
+
+    /// Current estimated stateful-rule memory usage in bytes for one tenant.
+    pub fn stateful_tenant_bytes(&self, tenant: &str) -> usize {
+        self.state_accounting.tenant_bytes(tenant)
+    }
+
+    /// Drain all currently queued event-source records through `sink`.
+    pub async fn drain_events_with_sink(&self, sink: &Arc<dyn BrokerSink>) {
+        while self.drain_event_queue(sink).await > 0 {}
+    }
+
+    /// Start the background event-drain dispatcher once (no-op if already
+    /// started or if no Tokio runtime is active). Dispatches different tenants
+    /// concurrently up to [`EVENT_DRAIN_CONCURRENCY`] while allowing at most
+    /// one running event per tenant to preserve per-tenant ordering. Each
+    /// event executes in its own spawned task so a slow action or panic in
+    /// one tenant never blocks other tenants. Exits automatically when the
+    /// `RuleEngine` is dropped.
+    pub fn start_event_drain_task(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if self
+            .event_drain_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        struct TenantSlotGuard {
+            tenant: String,
+            in_flight: Arc<parking_lot::Mutex<HashSet<String>>>,
+            notify: Arc<tokio::sync::Notify>,
+            permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        }
+        impl Drop for TenantSlotGuard {
+            fn drop(&mut self) {
+                self.in_flight.lock().remove(&self.tenant);
+                drop(self.permit.take());
+                self.notify.notify_one();
+            }
+        }
+        let weak = Arc::downgrade(self);
+        let notify = self.event_notify.clone();
+        let sem = Arc::new(tokio::sync::Semaphore::new(EVENT_DRAIN_CONCURRENCY));
+        let in_flight: Arc<parking_lot::Mutex<HashSet<String>>> =
+            Arc::new(parking_lot::Mutex::new(HashSet::new()));
+        handle.spawn(async move {
+            loop {
+                let notified = notify.notified();
+                let Some(engine) = weak.upgrade() else {
+                    break;
+                };
+                if let Some(sink) = engine.broker_sink() {
+                    loop {
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            break;
+                        };
+                        let next = {
+                            let mut active = in_flight.lock();
+                            let picked = engine.event_queue.lock().try_dequeue_excluding(&active);
+                            if let Some((ref t, _)) = picked {
+                                active.insert(t.clone());
+                            }
+                            picked
+                        };
+                        let Some((event_tenant, event)) = next else {
+                            drop(permit);
+                            break;
+                        };
+                        let eng = engine.clone();
+                        let sink_c = sink.clone();
+                        let guard = TenantSlotGuard {
+                            tenant: event_tenant,
+                            in_flight: in_flight.clone(),
+                            notify: notify.clone(),
+                            permit: Some(permit),
+                        };
+                        tokio::spawn(async move {
+                            let _guard = guard;
+                            eng.process_single_event(&sink_c, event).await;
+                        });
+                    }
+                }
+                drop(engine);
+                notified.await;
+            }
+        });
+    }
+
+    /// Build and fire a tenant-scoped event record for the given source.
+    /// Returns early if no rule in `tenant` (or global `default`) selects this source.
+    /// The `build_record` closure is only called when selected.
+    fn fire_event_in_tenant<F>(&self, tenant: &str, source: EventSource, build_record: F)
     where
         F: FnOnce() -> serde_json::Map<String, serde_json::Value>,
     {
-        if !self.is_event_source_selected(source) {
+        if !self.is_event_source_selected_for_tenant(tenant, source) {
             return;
         }
         let record = build_record();
@@ -3078,14 +3390,25 @@ impl RuleEngine {
         // INVARIANT: event record is a broker-constructed map containing only JSON-serializable values.
         #[allow(clippy::expect_used)]
         let payload = Bytes::from(serde_json::to_vec(&record).expect("event record serializes"));
-        // Enqueue for deferred action execution only: matching, matchedCnt
-        // accounting and rule actions all happen once, in the drain loop of
-        // dispatch_ingress (the broker's publish path). fire_event itself
-        // stays synchronous and never snapshots the rule table.
-        let event = StreamEvent::new(topic, payload);
-        // Push to the bounded ingress queue for durability and deferred
-        // action execution; try_push never blocks.
-        let _ = self.input.try_push(event);
+        let mut event = StreamEvent::new(topic, payload);
+        event.client_id = record
+            .get("clientid")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        if self.event_queue.lock().try_push(tenant, event) {
+            self.event_notify.notify_one();
+        } else {
+            self.event_dropped_total.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Fire `$events/schema_validation_failed` inside the given tenant.
+    pub fn fire_schema_validation_failed_in_tenant(
+        &self,
+        tenant: &str,
+        record: serde_json::Map<String, serde_json::Value>,
+    ) {
+        self.fire_event_in_tenant(tenant, EventSource::SchemaValidationFailed, || record);
     }
 
     /// List all event sources served by this broker (RQ-04).
@@ -3106,7 +3429,12 @@ impl RuleEngine {
 
     /// Fire $events/client_connected
     pub fn fire_client_connected(&self, event: ClientConnectedEvent) {
-        self.fire_event(EventSource::ClientConnected, || {
+        self.fire_client_connected_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_connected inside a specific tenant.
+    pub fn fire_client_connected_in_tenant(&self, tenant: &str, event: ClientConnectedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientConnected, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3144,7 +3472,12 @@ impl RuleEngine {
 
     /// Fire $events/client_disconnected
     pub fn fire_client_disconnected(&self, event: ClientDisconnectedEvent) {
-        self.fire_event(EventSource::ClientDisconnected, || {
+        self.fire_client_disconnected_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_disconnected inside a specific tenant.
+    pub fn fire_client_disconnected_in_tenant(&self, tenant: &str, event: ClientDisconnectedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientDisconnected, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3172,7 +3505,12 @@ impl RuleEngine {
 
     /// Fire $events/client_connack
     pub fn fire_client_connack(&self, event: ClientConnackEvent) {
-        self.fire_event(EventSource::ClientConnack, || {
+        self.fire_client_connack_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_connack inside a specific tenant.
+    pub fn fire_client_connack_in_tenant(&self, tenant: &str, event: ClientConnackEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientConnack, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3198,7 +3536,16 @@ impl RuleEngine {
 
     /// Fire $events/client_check_authz_complete
     pub fn fire_client_check_authz_complete(&self, event: ClientCheckAuthzCompleteEvent) {
-        self.fire_event(EventSource::ClientCheckAuthzComplete, || {
+        self.fire_client_check_authz_complete_in_tenant("default", event);
+    }
+
+    /// Fire $events/client_check_authz_complete inside a specific tenant.
+    pub fn fire_client_check_authz_complete_in_tenant(
+        &self,
+        tenant: &str,
+        event: ClientCheckAuthzCompleteEvent,
+    ) {
+        self.fire_event_in_tenant(tenant, EventSource::ClientCheckAuthzComplete, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3233,7 +3580,12 @@ impl RuleEngine {
 
     /// Fire $events/session_subscribed
     pub fn fire_session_subscribed(&self, event: SessionSubscribedEvent) {
-        self.fire_event(EventSource::SessionSubscribed, || {
+        self.fire_session_subscribed_in_tenant("default", event);
+    }
+
+    /// Fire $events/session_subscribed inside a specific tenant.
+    pub fn fire_session_subscribed_in_tenant(&self, tenant: &str, event: SessionSubscribedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::SessionSubscribed, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3262,7 +3614,16 @@ impl RuleEngine {
 
     /// Fire $events/session_unsubscribed
     pub fn fire_session_unsubscribed(&self, event: SessionUnsubscribedEvent) {
-        self.fire_event(EventSource::SessionUnsubscribed, || {
+        self.fire_session_unsubscribed_in_tenant("default", event);
+    }
+
+    /// Fire $events/session_unsubscribed inside a specific tenant.
+    pub fn fire_session_unsubscribed_in_tenant(
+        &self,
+        tenant: &str,
+        event: SessionUnsubscribedEvent,
+    ) {
+        self.fire_event_in_tenant(tenant, EventSource::SessionUnsubscribed, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3281,7 +3642,12 @@ impl RuleEngine {
 
     /// Fire $events/message_delivered
     pub fn fire_message_delivered(&self, event: MessageDeliveredEvent) {
-        self.fire_event(EventSource::MessageDelivered, || {
+        self.fire_message_delivered_in_tenant("default", event);
+    }
+
+    /// Fire $events/message_delivered inside a specific tenant.
+    pub fn fire_message_delivered_in_tenant(&self, tenant: &str, event: MessageDeliveredEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::MessageDelivered, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3312,7 +3678,12 @@ impl RuleEngine {
 
     /// Fire $events/message_acked
     pub fn fire_message_acked(&self, event: MessageAckedEvent) {
-        self.fire_event(EventSource::MessageAcked, || {
+        self.fire_message_acked_in_tenant("default", event);
+    }
+
+    /// Fire $events/message_acked inside a specific tenant.
+    pub fn fire_message_acked_in_tenant(&self, tenant: &str, event: MessageAckedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::MessageAcked, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3339,7 +3710,12 @@ impl RuleEngine {
 
     /// Fire $events/message_dropped
     pub fn fire_message_dropped(&self, event: MessageDroppedEvent) {
-        self.fire_event(EventSource::MessageDropped, || {
+        self.fire_message_dropped_in_tenant("default", event);
+    }
+
+    /// Fire $events/message_dropped inside a specific tenant.
+    pub fn fire_message_dropped_in_tenant(&self, tenant: &str, event: MessageDroppedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::MessageDropped, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -3369,7 +3745,12 @@ impl RuleEngine {
 
     /// Fire $events/delivery_dropped
     pub fn fire_delivery_dropped(&self, event: DeliveryDroppedEvent) {
-        self.fire_event(EventSource::DeliveryDropped, || {
+        self.fire_delivery_dropped_in_tenant("default", event);
+    }
+
+    /// Fire $events/delivery_dropped inside a specific tenant.
+    pub fn fire_delivery_dropped_in_tenant(&self, tenant: &str, event: DeliveryDroppedEvent) {
+        self.fire_event_in_tenant(tenant, EventSource::DeliveryDropped, || {
             let mut m = serde_json::Map::new();
             m.insert(
                 "clientid".to_string(),
@@ -4099,6 +4480,13 @@ async fn rule_sink_loop(mut sink_rx: mpsc::Receiver<SinkRow>, bridge: BrokerRule
 const EVENT_DRAIN_LIMIT: u32 = 64;
 
 impl RuleEngine {
+    fn rule_analytic_state(
+        &self,
+        rule: &Rule,
+    ) -> Option<Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>> {
+        rule.analytic_state.clone()
+    }
+
     /// Execute every enabled rule whose filter matches `topic` in the
     /// default tenant. Pre-tenancy callers use this; it keeps their
     /// behaviour. Tenant callers use `dispatch_ingress_in_tenant`.
@@ -4293,19 +4681,21 @@ impl RuleEngine {
             let Some(sender) = sender_meta.as_ref() else {
                 continue;
             };
-            let outputs = match apply_rule(rule, topic, payload, qos, sender) {
-                std_eval::RuleEvalOutcome::Rows(rows) => rows,
-                std_eval::RuleEvalOutcome::NoResult => {
-                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                    rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-                std_eval::RuleEvalOutcome::Exception => {
-                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                    rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-            };
+            let analytic_state = self.rule_analytic_state(rule);
+            let outputs =
+                match apply_rule(rule, topic, payload, qos, sender, analytic_state.as_ref()) {
+                    std_eval::RuleEvalOutcome::Rows(rows) => rows,
+                    std_eval::RuleEvalOutcome::NoResult => {
+                        rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                        rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    std_eval::RuleEvalOutcome::Exception => {
+                        rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                        rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                };
             rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
             for data in outputs {
                 run_actions_in_tenant(
@@ -4327,17 +4717,9 @@ impl RuleEngine {
                 .await;
             }
         }
-        // Drain pending event-source events so their rule actions run
-        // on the publish path. The gate uses the loads above. The
-        // drain body lives in a cold helper so the hot path keeps
-        // no event code inline. Drain at most EVENT_DRAIN_LIMIT
-        // events per call. Surplus events wait for the next ingress.
-        // Memory-only engines only; spill-backed engines drain
-        // via the spill driver.
-        if events_selected && !spill {
-            self.drain_event_queue(broker_sink, &disabled, &action_metrics)
-                .await;
-        }
+        // Events drain on the dedicated background event-drain task woken by
+        // `event_notify`, never on the publish hot path.
+        let _ = events_selected;
         if !windowed.is_empty() {
             self.feed_rule_runtime(tenant, &windowed, topic, payload, qos)
                 .await;
@@ -4373,106 +4755,110 @@ impl RuleEngine {
         matched.len()
     }
 
-    /// Drain queued event-source events and run their rule actions.
-    /// `dispatch_ingress` calls this only when the gate is set.
-    /// It stays out of line so the hot path stays small.
-    /// Drain at most EVENT_DRAIN_LIMIT events per call.
-    /// Surplus events wait for the next ingress.
+    /// Drain up to `EVENT_DRAIN_LIMIT` queued event-source records through
+    /// `sink`. Used by [`RuleEngine::drain_events_with_sink`] for
+    /// deterministic draining; live brokers run events concurrently per tenant
+    /// via [`RuleEngine::start_event_drain_task`].
     #[inline(never)]
-    async fn drain_event_queue(
-        &self,
-        broker_sink: &Arc<dyn BrokerSink>,
-        disabled: &HashSet<String>,
-        action_metrics: &HashMap<String, Arc<ActionMetrics>>,
-    ) {
-        // Kernel events carry no tenant. Only rules of the default
-        // tenant react to them, so a tenant rule never sees them.
-        let tenant = "default";
+    async fn drain_event_queue(&self, broker_sink: &Arc<dyn BrokerSink>) -> u32 {
         let mut drained = 0u32;
         while drained < EVENT_DRAIN_LIMIT {
-            if let Some(event) = self.input.try_dequeue().await {
-                let matched_evt: Vec<Arc<Rule>> = {
-                    let rules = self.rules.read();
-                    rules
-                        .values()
-                        .filter(|r| {
-                            r.enabled
-                                && (r.tenant == tenant || r.tenant == "default")
-                                && rule_matches_ingress(r, &event.topic)
-                        })
-                        .cloned()
-                        .collect()
-                };
-                // Windowed event rules join the runtime bus per event.
-                let mut windowed_for_event: Vec<Arc<Rule>> = Vec::new();
-                for rule in &matched_evt {
-                    rule.matched_cnt.fetch_add(1, Ordering::Relaxed);
-                    if rule
-                        .parsed_query
-                        .as_ref()
-                        .is_some_and(|stmt| stmt.window.is_some())
-                    {
-                        windowed_for_event.push(rule.clone());
-                        continue;
-                    }
-                    let event_sender = IngressSenderMeta {
-                        clientid: event.client_id.clone(),
-                        ..Default::default()
-                    };
-                    let outputs = match apply_rule(
-                        rule,
-                        &event.topic,
-                        &event.payload,
-                        QoS::AtMostOnce,
-                        &event_sender,
-                    ) {
-                        std_eval::RuleEvalOutcome::Rows(rows) => rows,
-                        std_eval::RuleEvalOutcome::NoResult => {
-                            rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                            rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
-                            continue;
-                        }
-                        std_eval::RuleEvalOutcome::Exception => {
-                            rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
-                            rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
-                            continue;
-                        }
-                    };
-                    rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
-                    for data in outputs {
-                        run_actions_in_tenant(
-                            &rule.id,
-                            &rule.tenant,
-                            &rule.actions,
-                            &event.topic,
-                            data,
-                            QoS::AtMostOnce,
-                            &self.connectors,
-                            Some(broker_sink),
-                            &ActionCounters::from_rule(rule),
-                            &self.forward_throttle,
-                            disabled,
-                            action_metrics,
-                            false,
-                            Some(event.payload.as_ref()),
-                        )
-                        .await;
-                    }
-                }
-                if !windowed_for_event.is_empty() {
-                    self.feed_rule_runtime(
-                        tenant,
-                        &windowed_for_event,
-                        &event.topic,
-                        &event.payload,
-                        QoS::AtMostOnce,
-                    )
-                    .await;
-                }
+            let next_event = self.event_queue.lock().try_dequeue();
+            if let Some(event) = next_event {
+                self.process_single_event(broker_sink, event).await;
                 drained += 1;
             } else {
                 break;
             }
+        }
+        drained
+    }
+
+    async fn process_single_event(&self, broker_sink: &Arc<dyn BrokerSink>, event: StreamEvent) {
+        let event_tenant = normalize_event_tenant(event.tenant.as_deref());
+        let matched_evt: Vec<Arc<Rule>> = {
+            let rules = self.rules.read();
+            rules
+                .values()
+                .filter(|r| {
+                    r.enabled
+                        && (r.tenant == event_tenant || r.tenant == "default")
+                        && rule_matches_ingress(r, &event.topic)
+                })
+                .cloned()
+                .collect()
+        };
+        let mut windowed_for_event: Vec<Arc<Rule>> = Vec::new();
+        for rule in &matched_evt {
+            rule.matched_cnt.fetch_add(1, Ordering::Relaxed);
+            if rule
+                .parsed_query
+                .as_ref()
+                .is_some_and(|stmt| stmt.window.is_some())
+            {
+                windowed_for_event.push(rule.clone());
+                continue;
+            }
+            let event_sender = IngressSenderMeta {
+                clientid: event.client_id.clone(),
+                ..Default::default()
+            };
+            let analytic_state = self.rule_analytic_state(rule);
+            let outputs = match apply_rule(
+                rule,
+                &event.topic,
+                &event.payload,
+                QoS::AtMostOnce,
+                &event_sender,
+                analytic_state.as_ref(),
+            ) {
+                std_eval::RuleEvalOutcome::Rows(rows) => rows,
+                std_eval::RuleEvalOutcome::NoResult => {
+                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                    rule.no_result_cnt.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                std_eval::RuleEvalOutcome::Exception => {
+                    rule.failed_cnt.fetch_add(1, Ordering::Relaxed);
+                    rule.exception_cnt.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            };
+            rule.passed_cnt.fetch_add(1, Ordering::Relaxed);
+            for data in outputs {
+                // Re-read action enable/metrics snapshots right before dispatch
+                // so a toggle completed during an earlier event or async wait
+                // takes effect immediately.
+                let disabled = self.action_disabled_snapshot();
+                let action_metrics = self.action_metrics_snapshot();
+                run_actions_in_tenant(
+                    &rule.id,
+                    &rule.tenant,
+                    &rule.actions,
+                    &event.topic,
+                    data,
+                    QoS::AtMostOnce,
+                    &self.connectors,
+                    Some(broker_sink),
+                    &ActionCounters::from_rule(rule),
+                    &self.forward_throttle,
+                    &disabled,
+                    &action_metrics,
+                    false,
+                    Some(event.payload.as_ref()),
+                )
+                .await;
+            }
+        }
+        if !windowed_for_event.is_empty() {
+            self.feed_rule_runtime(
+                event_tenant,
+                &windowed_for_event,
+                &event.topic,
+                &event.payload,
+                QoS::AtMostOnce,
+            )
+            .await;
         }
     }
 }
@@ -6149,6 +6535,15 @@ pub fn try_evaluate_in_tenant(
                     };
                     let _guard = stdlib::RuleContextGuard::enter(ctx);
                     if is_std {
+                        let mut ephemeral_state =
+                            std_eval::stmt_has_stateful_fn(&stmt).then(|| {
+                                std_eval::BoundedAnalyticState::new(
+                                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                                    std_eval::count_stateful_fns(&stmt),
+                                )
+                            });
+                        let msg_bytes = raw_payload.as_deref().map_or(0, str::len);
                         match std_eval::eval_std_select(
                             &stmt,
                             &record,
@@ -6157,6 +6552,8 @@ pub fn try_evaluate_in_tenant(
                             has_wildcard,
                             &explicit_keys,
                             payload_is_object,
+                            ephemeral_state.as_mut(),
+                            msg_bytes,
                         )? {
                             Some(value) => Ok((true, Some(value))),
                             None => Ok((false, None)),
@@ -6344,6 +6741,7 @@ fn apply_rule(
     payload: &Bytes,
     qos: QoS,
     sender: &IngressSenderMeta,
+    analytic_state: Option<&Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>,
 ) -> std_eval::RuleEvalOutcome {
     let stmt = match rule.parsed_query.as_ref() {
         Some(stmt) => stmt,
@@ -6377,11 +6775,18 @@ fn apply_rule(
         }
         let mut out = Vec::with_capacity(rows.len());
         for mut row in rows {
-            for key in ["clientid", "username", "id", "peerhost"] {
-                if injected.iter().any(|k| k == key)
-                    && !rule.std_explicit_keys.iter().any(|k| k == key)
-                {
-                    row.shift_remove(key);
+            // When `DO` is present, `expand_foreach_rows` builds a fresh row
+            // containing only the fields the user named, so every user-aliased
+            // field (including `id`, `clientid`, `username`, `topic`, `qos`,
+            // `payload`, `peerhost`) must stay. Only strip injected sender
+            // metadata when `DO` is omitted.
+            if plan.fields.is_none() {
+                for key in ["clientid", "username", "id", "peerhost"] {
+                    if injected.iter().any(|k| k == key)
+                        && !rule.std_explicit_keys.iter().any(|k| k == key)
+                    {
+                        row.shift_remove(key);
+                    }
                 }
             }
             if let Ok(bytes) = serde_json::to_vec(&serde_json::Value::Object(row)) {
@@ -6403,6 +6808,7 @@ fn apply_rule(
             &rule.tenant,
             Some(topic),
             Some(qos),
+            analytic_state,
         );
     }
     let (record, injected, payload_is_object) =
@@ -6428,6 +6834,7 @@ fn apply_rule(
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
+    let mut state_guard = analytic_state.map(|s| s.lock());
     let value = match std_eval::eval_std_select(
         stmt,
         &record,
@@ -6436,6 +6843,8 @@ fn apply_rule(
         rule.std_has_wildcard,
         &rule.std_explicit_keys,
         payload_is_object,
+        state_guard.as_deref_mut(),
+        payload.len(),
     ) {
         Ok(Some(val)) => val,
         Ok(None) => return std_eval::RuleEvalOutcome::NoResult,
@@ -6488,6 +6897,7 @@ fn apply_sql(
     tenant: &str,
     topic: Option<&Topic>,
     qos: Option<QoS>,
+    analytic_state: Option<&Arc<parking_lot::Mutex<std_eval::BoundedAnalyticState>>>,
 ) -> std_eval::RuleEvalOutcome {
     let stmt = match parsed {
         None => return std_eval::RuleEvalOutcome::Rows(vec![payload.clone()]),
@@ -6509,7 +6919,28 @@ fn apply_sql(
         ..Default::default()
     };
     let _guard = stdlib::RuleContextGuard::enter(ctx);
-    let projected = Evaluator::eval_select(stmt, &record);
+    let projected = if let Some(state_lock) = analytic_state {
+        let mut state = state_lock.lock();
+        if state.cap_error.is_some() {
+            return std_eval::RuleEvalOutcome::Exception;
+        }
+        let eval_res =
+            Evaluator::eval_select_filtered_stateful_fallible(stmt, &record, &state.inner);
+        let stdlib_failed = stdlib::current_eval_failed();
+        if state.check_and_latch(payload.len()).is_err() {
+            return std_eval::RuleEvalOutcome::Exception;
+        }
+        let row = match eval_res {
+            Ok(row) => row,
+            Err(_) => return std_eval::RuleEvalOutcome::Exception,
+        };
+        if stdlib_failed {
+            return std_eval::RuleEvalOutcome::Exception;
+        }
+        row
+    } else {
+        Evaluator::eval_select(stmt, &record)
+    };
     if stdlib::current_eval_failed() {
         return std_eval::RuleEvalOutcome::Exception;
     }

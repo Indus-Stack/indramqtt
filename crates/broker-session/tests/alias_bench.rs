@@ -62,6 +62,7 @@ fn publish_deliver_no_alias_bench() {
                 message_expiry_interval: None,
                 v5_props: broker_session::StoredV5Props::default(),
                 shared_group: None,
+                from_rule: false,
             });
             let got = session.drain_offline();
             delivered += got.len();

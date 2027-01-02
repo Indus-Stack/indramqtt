@@ -628,6 +628,7 @@ fn tc_050_restored_durable_session_starts_disconnected() {
             message_expiry_interval: None,
             v5_props: StoredV5Props::default(),
             shared_group: None,
+            from_rule: false,
         },
     );
     assert!(queued);

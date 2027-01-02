@@ -239,6 +239,7 @@ fn tc_062_session_zone_config_applies_to_new_restored_and_reconfigured_sessions(
             message_expiry_interval: None,
             v5_props: StoredV5Props::default(),
             shared_group: None,
+            from_rule: false,
         },
     );
     assert!(queued);

@@ -72,6 +72,7 @@ fn make_queued_static(topic: &str, qos: QoS, payload: &'static [u8]) -> QueuedMe
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 
@@ -85,6 +86,7 @@ fn make_queued_bytes(topic: &str, qos: QoS, payload: Vec<u8>) -> QueuedMessage {
         message_expiry_interval: None,
         v5_props: StoredV5Props::default(),
         shared_group: None,
+        from_rule: false,
     }
 }
 
